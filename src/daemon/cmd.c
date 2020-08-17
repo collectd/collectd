@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
    */
   int status = sigaction(SIGCHLD,
                          &(struct sigaction){
-                             .sa_handler = SIG_IGN,
+                             .sa_handler = SIG_DFL,
                          },
                          NULL);
   if (status != 0) {
