@@ -348,6 +348,7 @@ static int wg_flush_nolock(cdtime_t timeout, wg_callback_t *cb) /* {{{ */
 
   int status = wg_call_timeseries_write(cb, payload);
   wg_reset_buffer(cb);
+  sfree(payload);
   return status;
 } /* }}} wg_flush_nolock */
 
