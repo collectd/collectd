@@ -888,10 +888,15 @@ static int parse_part_number(void **ret_buffer, size_t *ret_buffer_len,
   buffer += sizeof(tmp16);
   pkg_length = ntohs(tmp16);
 
+  /* The pointer is advanced by exp_size below, so the length announced in
+   * the header must match exactly. Otherwise *ret_buffer_len gets out of
+   * sync with the actual buffer and later parts are read out of bounds. */
   if (pkg_length != exp_size) {
     WARNING("network plugin: parse_part_number: "
-            "Invalid packet length: %" PRIu16 " (expected %" PRIsz ").",
-            pkg_length, exp_size);
+            "Invalid part length: "
+            "Chunk of size %" PRIsz " expected, "
+            "but header claims %" PRIu16 " bytes.",
+            exp_size, pkg_length);
     return -1;
   }
 
