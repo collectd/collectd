@@ -239,8 +239,59 @@ DEF_TEST(parse_packet) {
   return 0;
 }
 
+DEF_TEST(parse_part_number) {
+  struct {
+    uint8_t data[12];
+    int want_status;
+  } cases[] = {
+      /* valid TIME part */
+      {{0x00, 0x01, 0x00, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0x2a}, 0},
+      /* header claims fewer bytes than are consumed */
+      {{0x00, 0x01, 0x00, 0x04, 0, 0, 0, 0, 0, 0, 0, 0x2a}, -1},
+      /* header claims more bytes than are consumed */
+      {{0x00, 0x01, 0x00, 0x0d, 0, 0, 0, 0, 0, 0, 0, 0x2a}, -1},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    void *buffer = cases[i].data;
+    size_t buffer_size = sizeof(cases[i].data);
+    uint64_t value = 0;
+
+    EXPECT_EQ_INT(cases[i].want_status,
+                  parse_part_number(&buffer, &buffer_size, &value));
+    if (cases[i].want_status == 0) {
+      EXPECT_EQ_UINT64(42, value);
+      EXPECT_EQ_UINT64(0, buffer_size);
+    }
+  }
+
+  return 0;
+}
+
+/* A packet consisting of TIME parts whose header claims a length of 4 bytes
+ * used to make parse_packet() read past the end of the receive buffer. Use an
+ * exactly sized heap allocation so ASan / valgrind catch regressions. */
+DEF_TEST(parse_packet_short_number_part) {
+  sockent_t se = {0};
+  uint8_t const part[] = {0x00, 0x01, 0x00, 0x04, 0, 0, 0, 0, 0, 0, 0, 0};
+  size_t const num_parts = 16;
+  size_t const buffer_size = num_parts * sizeof(part);
+
+  uint8_t *buffer = malloc(buffer_size);
+  CHECK_NOT_NULL(buffer);
+  for (size_t i = 0; i < num_parts; i++)
+    memcpy(buffer + i * sizeof(part), part, sizeof(part));
+
+  EXPECT_EQ_INT(-1, parse_packet(&se, buffer, buffer_size, 0, NULL, NULL));
+
+  free(buffer);
+  return 0;
+}
+
 int main() {
   RUN_TEST(parse_packet);
+  RUN_TEST(parse_part_number);
+  RUN_TEST(parse_packet_short_number_part);
 
   END_TEST;
 }
