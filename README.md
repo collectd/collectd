@@ -764,8 +764,8 @@ Operation
     package or somewhere near `/usr/share/doc/collectd` in most distributions.
     Please be aware that those script are meant as a starting point for your
     own experiments. Some of them require the `RRDs` Perl module.
-    (`librrds-perl` on Debian) If you have written a more sophisticated
-    solution please share it with us.
+    (`librrds-perl` on Debian, `perl-rrdtool` on openSUSE) If you have
+    written a more sophisticated solution please share it with us.
 
   * The RRAs of the automatically created RRD files depend on the `step`
     and `heartbeat` settings given. If change these settings you may need to
@@ -795,7 +795,8 @@ Prerequisites
     mixed declarations, and therefore requires a C99 compatible compiler.
 
     On Debian and Ubuntu, the "build-essential" package should pull in
-    everything that's necessary.
+    everything that's necessary. On openSUSE, install the "devel_basis"
+    pattern: `sudo zypper install -t pattern devel_basis`.
 
   * A POSIX-threads (pthread) implementation.
     Since gathering some statistics is slow (network connections, slow devices,
