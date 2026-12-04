@@ -436,7 +436,17 @@ static int dpdk_helper_link_status_get(dpdk_helper_ctx_t *phc) {
     if (ec->config.link_status.enabled_port_mask & (1 << i)) {
       struct rte_eth_link link;
       ec->link_info[i].read_time = cdtime();
+#if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
       rte_eth_link_get_nowait(i, &link);
+#else
+      int status = rte_eth_link_get_nowait(i, &link);
+      if (status < 0) {
+        DPDK_CHILD_LOG(
+            "dpdkevent-helper: Failed to get link status for port %d: %d\n", i,
+            status);
+        continue;
+      }
+#endif
       if ((link.link_status == ETH_LINK_NA) ||
           (link.link_status != ec->link_info[i].link_status)) {
         ec->link_info[i].link_status = link.link_status;
