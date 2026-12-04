@@ -1,0 +1,22 @@
+{
+  "branches": [
+    "collectd-6.0"
+  ],
+  "tagFormat": "collectd-${version}",
+  "plugins": [
+    [
+      "@bobvanderlinden/semantic-release-pull-request-analyzer",
+      {
+        "labels": {
+          "Breaking": "major",
+          "Feature": "minor",
+          "New plugin": "minor",
+          "Bug": "patch",
+          "Fix": "patch",
+          "Patch": "patch"
+        }
+      }
+    ],
+    "@semantic-release/github"
+  ]
+}
