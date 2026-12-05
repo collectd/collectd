@@ -143,29 +143,29 @@ static void time_calc(struct timespec *ts_dest, /* {{{ */
 
 static int ping_dispatch_all(pingobj_t *pingobj) /* {{{ */
 {
-  hostlist_t *hl;
-  int status;
+  pingobj_iter_t *next = NULL;
 
   for (pingobj_iter_t *iter = ping_iterator_get(pingobj); iter != NULL;
-       iter = ping_iterator_next(iter)) { /* {{{ */
-    char userhost[NI_MAXHOST];
-    double latency;
-    size_t param_size;
+       iter = next) {
+    /* iter may be freed by ping_host_remove() */
+    next = ping_iterator_next(iter);
 
-    param_size = sizeof(userhost);
-    status = ping_iterator_get_info(iter,
+    char userhost[NI_MAXHOST] = "";
+    size_t param_size = sizeof(userhost);
+    int status = ping_iterator_get_info(iter,
 #ifdef PING_INFO_USERNAME
-                                    PING_INFO_USERNAME,
+                                        PING_INFO_USERNAME,
 #else
-                                    PING_INFO_HOSTNAME,
+                                        PING_INFO_HOSTNAME,
 #endif
-                                    userhost, &param_size);
+                                        userhost, &param_size);
     if (status != 0) {
       WARNING("ping plugin: ping_iterator_get_info failed: %s",
               ping_get_error(pingobj));
       continue;
     }
 
+    hostlist_t *hl = NULL;
     for (hl = hostlist_head; hl != NULL; hl = hl->next)
       if (strcmp(userhost, hl->host) == 0)
         break;
@@ -175,7 +175,9 @@ static int ping_dispatch_all(pingobj_t *pingobj) /* {{{ */
       continue;
     }
 
+    double latency = NAN;
     param_size = sizeof(latency);
+
     status = ping_iterator_get_info(iter, PING_INFO_LATENCY, (void *)&latency,
                                     &param_size);
     if (status != 0) {
@@ -218,7 +220,7 @@ static int ping_dispatch_all(pingobj_t *pingobj) /* {{{ */
           ERROR("ping plugin: ping_host_add (%s) failed.", hl->host);
       }
     } /* }}} ping_max_missed */
-  }   /* }}} for (iter) */
+  }
 
   return 0;
 } /* }}} int ping_dispatch_all */
