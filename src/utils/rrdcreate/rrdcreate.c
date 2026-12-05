@@ -28,6 +28,7 @@
 
 #include "utils/common/common.h"
 #include "utils/rrdcreate/rrdcreate.h"
+#include "utils/strbuf/strbuf.h"
 
 #include <pthread.h>
 #include <rrd.h>
@@ -229,30 +230,10 @@ static int rra_get(char ***ret, metric_t const *m,
   return rra_num;
 } /* }}} int rra_get */
 
-static void ds_free(int ds_num, char **ds_def) /* {{{ */
-{
-  for (int i = 0; i < ds_num; i++)
-    if (ds_def[i] != NULL)
-      free(ds_def[i]);
-  free(ds_def);
-} /* }}} void ds_free */
-
-static int ds_get(char ***ret, /* {{{ */
-                  metric_t const *m, const rrdcreate_config_t *cfg) {
-  metric_family_t *fam = m->family;
-
-  char **ds_def;
-
-  char buffer[128];
-
-  ds_def = calloc(1, sizeof(*ds_def));
-  if (ds_def == NULL) {
-    P_ERROR("ds_get: calloc failed: %s", STRERRNO);
-    return -1;
-  }
-
-  const char *type;
-  int status;
+static int ds_get(strbuf_t *ret, /* {{{ */
+                  metric_t const *m, rrdcreate_config_t const *cfg) {
+  metric_family_t const *fam = m->family;
+  char const *type;
 
   if (fam->type == METRIC_TYPE_COUNTER)
     type = "COUNTER";
@@ -260,20 +241,13 @@ static int ds_get(char ***ret, /* {{{ */
     type = "GAUGE";
   else {
     P_ERROR("ds_get: Unknown DS type: %i", fam->type);
-    return 0;
+    return EINVAL;
   }
 
-  status = ssnprintf(buffer, sizeof(buffer), "DS:%s:%s:%i:U:U", fam->name, type,
-                     (cfg->heartbeat > 0)
-                         ? cfg->heartbeat
-                         : (int)CDTIME_T_TO_TIME_T(2 * m->interval));
-  if ((status < 1) || ((size_t)status >= sizeof(buffer)))
-    return 0;
-
-  ds_def[0] = sstrdup(buffer);
-
-  *ret = ds_def;
-  return 1;
+  return strbuf_printf(ret, "DS:%s:%s:%i:U:U", fam->name, type,
+                       (cfg->heartbeat > 0)
+                           ? cfg->heartbeat
+                           : (int)CDTIME_T_TO_TIME_T(2 * m->interval));
 } /* }}} int ds_get */
 
 #if HAVE_THREADSAFE_LIBRRD
@@ -543,8 +517,7 @@ int cu_rrd_create_file(const char *filename, /* {{{ */
   int argc;
   char **rra_def = NULL;
   int rra_num;
-  char **ds_def = NULL;
-  int ds_num;
+  strbuf_t ds_def = STRBUF_CREATE;
   int status = 0;
   time_t last_up;
   unsigned long stepsize;
@@ -557,24 +530,25 @@ int cu_rrd_create_file(const char *filename, /* {{{ */
     return -1;
   }
 
-  if ((ds_num = ds_get(&ds_def, m, cfg)) < 1) {
+  if (ds_get(&ds_def, m, cfg) != 0) {
     P_ERROR("cu_rrd_create_file failed: Could not calculate DSes");
+    STRBUF_DESTROY(ds_def);
     rra_free(rra_num, rra_def);
     return -1;
   }
 
-  argc = ds_num + rra_num;
+  argc = 1 + rra_num;
 
   if ((argv = malloc(sizeof(*argv) * (argc + 1))) == NULL) {
     P_ERROR("cu_rrd_create_file failed: %s", STRERRNO);
     rra_free(rra_num, rra_def);
-    ds_free(ds_num, ds_def);
+    STRBUF_DESTROY(ds_def);
     return -1;
   }
 
-  memcpy(argv, ds_def, ds_num * sizeof(char *));
-  memcpy(argv + ds_num, rra_def, rra_num * sizeof(char *));
-  argv[ds_num + rra_num] = NULL;
+  argv[0] = ds_def.ptr;
+  memcpy(argv + 1, rra_def, rra_num * sizeof(char *));
+  argv[argc] = NULL;
 
   last_up = CDTIME_T_TO_TIME_T(m->time);
   if (last_up <= 0)
@@ -618,7 +592,7 @@ int cu_rrd_create_file(const char *filename, /* {{{ */
   }
 
   free(argv);
-  ds_free(ds_num, ds_def);
+  STRBUF_DESTROY(ds_def);
   rra_free(rra_num, rra_def);
 
   return status;
