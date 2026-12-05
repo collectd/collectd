@@ -29,6 +29,7 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/rrdcreate/rrdcreate.h"
+#include "utils/strbuf/strbuf.h"
 #include "utils_random.h"
 
 #include <rrd.h>
@@ -163,96 +164,53 @@ static int srrd_update(char *filename, char *template, int argc,
 } /* int srrd_update */
 #endif /* !HAVE_THREADSAFE_LIBRRD */
 
-static int metric_to_string(char *buffer, int buffer_size, metric_t const *m) {
-  int status;
+static int metric_to_string(strbuf_t *buf, metric_t const *m) {
   time_t tt = CDTIME_T_TO_TIME_T(m->time);
-  metric_type_t type = m->family->type;
 
-  switch (type) {
+  switch (m->family->type) {
   case METRIC_TYPE_GAUGE:
-    status = ssnprintf(buffer, buffer_size, "%u:" GAUGE_FORMAT, (unsigned)tt,
-                       m->value.gauge);
-    break;
+    return strbuf_printf(buf, "%u:" GAUGE_FORMAT, (unsigned)tt, m->value.gauge);
   case METRIC_TYPE_COUNTER:
-    status = ssnprintf(buffer, buffer_size, "%u:%" PRIu64, (unsigned)tt,
-                       m->value.counter);
-    break;
+    return strbuf_printf(buf, "%u:%" PRIu64, (unsigned)tt, m->value.counter);
   case METRIC_TYPE_COUNTER_FP:
-    status = ssnprintf(buffer, buffer_size, "%u:%lf", (unsigned)tt,
-                       m->value.counter_fp);
-    break;
+    return strbuf_printf(buf, "%u:%lf", (unsigned)tt, m->value.counter_fp);
   case METRIC_TYPE_UP_DOWN:
-    status = ssnprintf(buffer, buffer_size, "%u:%" PRIi64, (unsigned)tt,
-                       m->value.up_down);
-    break;
+    return strbuf_printf(buf, "%u:%" PRIi64, (unsigned)tt, m->value.up_down);
   case METRIC_TYPE_UP_DOWN_FP:
-    status = ssnprintf(buffer, buffer_size, "%u:%lf", (unsigned)tt,
-                       m->value.up_down_fp);
-    break;
+    return strbuf_printf(buf, "%u:%lf", (unsigned)tt, m->value.up_down_fp);
   default:
     return EINVAL;
   }
-
-  if ((status < 1) || (status >= buffer_size))
-    return ENOMEM;
-
-  return 0;
 } /* int metric_to_string */
 
-static int metric_to_filename(char *buffer, size_t buffer_size,
-                              metric_t const *m) {
+static int metric_to_filename(strbuf_t *buf, metric_t const *m) {
   // FIXME: escape label values ("/" -> ?)
 
-  char const suffix[] = ".rrd";
-  int status;
-  label_set_t const *resource = &m->family->resource;
-  label_set_t const *label = &m->label;
-
   if (datadir != NULL) {
-    size_t datadir_len = strlen(datadir) + 1;
-
-    if (datadir_len >= buffer_size)
-      return ENOMEM;
-
-    sstrncpy(buffer, datadir, buffer_size);
-    buffer[datadir_len - 1] = '/';
-    buffer[datadir_len] = 0;
-
-    buffer += datadir_len;
-    buffer_size -= datadir_len;
+    int status = strbuf_printf(buf, "%s/", datadir);
+    if (status != 0)
+      return status;
   }
 
-  status = ssnprintf(buffer, buffer_size, "%s", m->family->name);
-  if ((status < 1) || (status >= buffer_size))
-    return ENOMEM;
+  int status = strbuf_print(buf, m->family->name);
+  if (status != 0)
+    return status;
 
-  buffer += status;
-  buffer_size -= status;
-
+  label_set_t const *resource = &m->family->resource;
   for (size_t i = 0; i < resource->num; ++i) {
-    status = ssnprintf(buffer, buffer_size, "/%s", resource->ptr[i].value);
-    if ((status < 1) || (status >= buffer_size))
-      return ENOMEM;
-
-    buffer += status;
-    buffer_size -= status;
+    status = strbuf_printf(buf, "/%s", resource->ptr[i].value);
+    if (status != 0)
+      return status;
   }
 
+  label_set_t const *label = &m->label;
   for (size_t i = 0; i < label->num; ++i) {
-    status = ssnprintf(buffer, buffer_size, "/%s", label->ptr[i].value);
-    if ((status < 1) || (status >= buffer_size))
-      return ENOMEM;
-
-    buffer += status;
-    buffer_size -= status;
+    status = strbuf_printf(buf, "/%s", label->ptr[i].value);
+    if (status != 0)
+      return status;
   }
 
-  if (buffer_size <= sizeof(suffix))
-    return ENOMEM;
-
-  memcpy(buffer, suffix, sizeof(suffix));
-
-  return 0;
+  return strbuf_print(buf, ".rrd");
 } /* int metric_to_filename */
 
 static void *rrd_queue_thread(void __attribute__((unused)) * data) {
@@ -766,14 +724,16 @@ static int rrd_write(metric_family_t const *fam,
   struct stat statbuf = {0};
 
   for (size_t i = 0; i < fam->metric.num; ++i) {
-    const metric_t *m = &fam->metric.ptr[i];
+    metric_t const *m = &fam->metric.ptr[i];
+    strbuf_t filename_buf = STRBUF_CREATE_FIXED(filename, sizeof(filename));
+    strbuf_t values_buf = STRBUF_CREATE_FIXED(values, sizeof(values));
 
-    if (metric_to_filename(filename, sizeof(filename), m) != 0) {
+    if (metric_to_filename(&filename_buf, m) != 0) {
       ERROR("rrdtool plugin: failed to build filename");
       return -1;
     }
 
-    if (metric_to_string(values, sizeof(values), m) != 0) {
+    if (metric_to_string(&values_buf, m) != 0) {
       ERROR("rrdtool plugin: failed to build values string");
       return -1;
     }
