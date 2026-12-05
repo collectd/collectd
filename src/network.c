@@ -888,6 +888,13 @@ static int parse_part_number(void **ret_buffer, size_t *ret_buffer_len,
   buffer += sizeof(tmp16);
   pkg_length = ntohs(tmp16);
 
+  if (pkg_length != exp_size) {
+    WARNING("network plugin: parse_part_number: "
+            "Invalid packet length: %" PRIu16 " (expected %" PRIsz ").",
+            pkg_length, exp_size);
+    return -1;
+  }
+
   memcpy((void *)&tmp64, buffer, sizeof(tmp64));
   buffer += sizeof(tmp64);
   *value = ntohll(tmp64);
