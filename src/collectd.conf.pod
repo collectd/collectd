@@ -11320,6 +11320,106 @@ doesn't disappear periodically.
 
 =back
 
+=head2 Plugin C<write_homeassistant>
+
+The I<write_homeassistant> plugin publishes metrics to an MQTT broker in the
+format expected by Home Assistant's MQTT discovery. Each host (taken from the
+C<host.name> resource attribute, falling back to the local hostname) becomes a
+device and each metric becomes a sensor (or binary sensor) under that device,
+announced with a retained discovery message and updated on a state topic of its
+own.
+
+B<Synopsis:>
+
+ <Plugin "write_homeassistant">
+   <Node "example">
+     Host "localhost"
+     Port 1883
+     ClientId "collectd-ha-localhost"
+     User "user"
+     Password "secret"
+     QoS 0
+     Prefix "collectd"
+     DiscoveryPrefix "homeassistant"
+     StoreRates true
+     Retain false
+     <Metric "example_metric">
+       Unit "ppm"
+       DeviceClass "carbon_dioxide"
+       Binary false
+     </Metric>
+   </Node>
+ </Plugin>
+
+The following options are supported inside each B<Node> block:
+
+=over 4
+
+=item B<Host> I<Hostname>
+
+Hostname or IP address of the MQTT broker. Defaults to C<localhost>.
+
+=item B<Port> I<Port>
+
+TCP port of the MQTT broker. Defaults to C<1883>.
+
+=item B<ClientId> I<Id>
+
+Client identifier sent to the broker. Defaults to C<collectd-ha-E<lt>hostnameE<gt>>.
+
+=item B<User> I<Username>
+
+=item B<Password> I<Password>
+
+Credentials used when authenticating with the broker.
+
+=item B<QoS> B<0>|B<1>|B<2>
+
+MQTT quality of service level. Defaults to B<0>.
+
+=item B<Prefix> I<Prefix>
+
+Topic prefix for state and availability topics. State topics are formatted as
+C<E<lt>PrefixE<gt>/E<lt>hostE<gt>/E<lt>metricE<gt>[/E<lt>label_valuesE<gt>...]>.
+Defaults to C<collectd>.
+
+=item B<DiscoveryPrefix> I<Prefix>
+
+MQTT discovery prefix configured in Home Assistant. Defaults to
+C<homeassistant>.
+
+=item B<StoreRates> B<true>|B<false>
+
+If set to B<true> (the default), counter metrics are converted to rates using
+C<uc_get_rate()>. If set to B<false>, raw counter values are published with
+Home Assistant C<state_class> set to C<total_increasing> (for monotonic
+counters) or C<total> (for up-down counters).
+
+=item B<Retain> B<true>|B<false>
+
+Whether state messages are published with the MQTT retain flag. Discovery and
+availability messages are always retained. Defaults to B<false>.
+
+=item B<CACert> I<File>
+
+=item B<CertificateFile> I<File>
+
+=item B<CertificateKeyFile> I<File>
+
+=item B<TLSProtocol> I<Protocol>
+
+=item B<CipherSuite> I<Ciphers>
+
+TLS configuration passed to C<libmosquitto>. Setting B<CACert> enables TLS.
+
+=item B<Metric> I<Name>
+
+Optional block overriding Home Assistant metadata for a metric family I<Name>:
+B<Unit> (string, overrides C<metric_family_t.unit>), B<DeviceClass> (string),
+and B<Binary> (boolean, announces a C<binary_sensor>).
+
+=back
+
 =head2 Plugin C<write_http>
 
 This output plugin submits values to an HTTP server using POST requests and

@@ -237,6 +237,7 @@
 #@BUILD_PLUGIN_VSERVER_TRUE@LoadPlugin vserver
 #@BUILD_PLUGIN_WIRELESS_TRUE@LoadPlugin wireless
 #@BUILD_PLUGIN_WRITE_GRAPHITE_TRUE@LoadPlugin write_graphite
+#@BUILD_PLUGIN_WRITE_HOMEASSISTANT_TRUE@LoadPlugin write_homeassistant
 #@BUILD_PLUGIN_WRITE_HTTP_TRUE@LoadPlugin write_http
 #@BUILD_PLUGIN_WRITE_INFLUXDB_UDP_TRUE@LoadPlugin write_influxdb_udp
 #@BUILD_PLUGIN_WRITE_KAFKA_TRUE@LoadPlugin write_kafka
@@ -2032,6 +2033,31 @@
 #    DropDuplicateFields false
 #    ReverseHost false
 #  </Node>
+#</Plugin>
+
+#<Plugin write_homeassistant>
+#	<Node "example">
+#		Host "localhost"
+#		Port 1883
+#		ClientId "collectd-ha-localhost"
+#		User "user"
+#		Password "secret"
+#		QoS 0
+#		Prefix "collectd"
+#		DiscoveryPrefix "homeassistant"
+#		StoreRates true
+#		Retain false
+#		CACert "/etc/ssl/ca.crt"
+#		CertificateFile "/etc/ssl/client.crt"
+#		CertificateKeyFile "/etc/ssl/client.pem"
+#		TLSProtocol "tlsv1.2"
+#		CipherSuite "ciphers"
+#		<Metric "example_metric">
+#			Unit "ppm"
+#			DeviceClass "carbon_dioxide"
+#			Binary false
+#		</Metric>
+#	</Node>
 #</Plugin>
 
 #<Plugin write_http>
