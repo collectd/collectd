@@ -1,9 +1,10 @@
 name: Semantic Release
 
 on:
-  push:
-    branches:
-      - collectd-6.0
+  schedule:
+    # Run every Monday at 06:42 UTC
+    - cron: '42 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,6 +19,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Setup Node.js
