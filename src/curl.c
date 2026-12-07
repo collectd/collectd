@@ -337,7 +337,7 @@ static int cc_page_init_curl(web_page_t *wp) /* {{{ */
   curl_easy_setopt(wp->curl, CURLOPT_ERRORBUFFER, wp->curl_errbuf);
   curl_easy_setopt(wp->curl, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(wp->curl, CURLOPT_MAXREDIRS, 50L);
-  curl_easy_setopt(wp->curl, CURLOPT_IPRESOLVE, wp->address_family);
+  curl_easy_setopt(wp->curl, CURLOPT_IPRESOLVE, (long)wp->address_family);
 
   if (wp->user != NULL) {
 #ifdef HAVE_CURLOPT_USERNAME
