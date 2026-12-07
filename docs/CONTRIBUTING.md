@@ -28,6 +28,12 @@ Please open a [GitHub Pull Request](https://github.com/collectd/collectd/pulls)
 (PR) to contribute bug fixes, features, cleanups, new plugins, … Patches sent to
 the mailing list have a tendency to fall through the cracks.
 
+*   *Target branch:*
+    *   `main`: The primary development branch for **collectd 6**. All new
+        features, performance improvements, and new plugins must target `main`.
+    *   `v5/main`: The maintenance branch for **collectd 5**. Only bug fixes are
+        accepted for collectd 5; feature development is expected to target
+        collectd 6 (`main`).
 *   *Focus:* Fix *one thing* in your PR. The smaller your change, the faster it
     will be reviewed and merged.
 *   *Coding style:* Please run `clang-format -style=file -i $FILE` after editing
@@ -44,7 +50,7 @@ the mailing list have a tendency to fall through the cracks.
     best do a very casual review for failing PRs.
 *   *Don't rebase:* Rebasing your branch destroys the review history. If a
     review takes a long time, we may ask you to rebase on a more recent commit
-    on the *main* branch, but please don't do that without being asked.
+    on the target branch, but please don't do that without being asked.
 *   *types.db:* One of the most common mistakes made by new contributors is the
     addition of (many) new *types* in the file `src/types.db`. The majority of
     usecases can be met with one of the existing entries. If you plan to add new
@@ -59,7 +65,8 @@ PRs need to be categorized into one of three categories:
 
     The code has new behavior. Performance improvements are typically
     considered features. These changes would typically go into a "feature
-    release".
+    release". Note: Feature development must target collectd 6 (`main`);
+    `v5/main` only accepts bug fixes.
 *   **Fix**
 
     The code fixes a bug, regression, or otherwise unintended behavior.
