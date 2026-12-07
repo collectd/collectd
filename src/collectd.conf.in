@@ -2038,6 +2038,7 @@
 #		<Type "gauge">
 #			Plugin "connectivity"
 #			TypeInstance "interface_status"
+#			DataSource "value"
 #			Unit ""
 #			DeviceClass "connectivity"
 #			Binary true

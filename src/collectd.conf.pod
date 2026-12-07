@@ -11347,15 +11347,17 @@ and C<COUNTER> types the built-in units describe the rate and are therefore
 only used if B<StoreRates> is enabled, while units configured here are used as
 they are.
 
-A block applies to all values of the type unless B<Plugin> or B<TypeInstance>
-restrict it, and there may be several blocks for the same type which differ in
-these. The most specific block applies to a value: one with B<Plugin> rather
-than one with only B<TypeInstance>, and either rather than one with neither.
-That holds for what is built in as well, so a block for all values of a type
-does not change the values of one plugin for which a more specific block is
-built in. Options which are not given in a block keep what is built in for the
-values it applies to, so a block for the values of one plugin still has the
-unit which is built in for the type.
+A block applies to all values of the type, unless it has B<Plugin>,
+B<TypeInstance> or B<DataSource>, each of which makes it apply only to the
+values which match. There may be several blocks for the same type which differ
+in these. The most specific block applies to a value: one with
+B<Plugin> rather than one without, then one with B<TypeInstance>, then one with
+B<DataSource>. That holds for what is built in as well, so a block for all
+values of a type does not change the values of one plugin for which a more
+specific block is built in. Options which are not given in a block are taken
+from the closest less specific block which applies to all the same values, be
+that configured or built in. So a block which only names the values of one
+plugin, or one data source, still has the unit of the type.
 
 =over 4
 
@@ -11366,6 +11368,12 @@ Only apply this block to values of the plugin I<Plugin>.
 =item B<TypeInstance> I<TypeInstance>
 
 Only apply this block to values with the type instance I<TypeInstance>.
+
+=item B<DataSource> I<Name>
+
+Only apply this block to the data source I<Name> of the type, e.g.
+C<shortterm> of the C<load> type. Each data source of a value is a sensor of
+its own.
 
 =item B<Unit> I<Unit>
 
@@ -11408,8 +11416,26 @@ C<%{type_instance}> and C<%{ds_name}> are replaced with the fields of the
 value and the name of the data source. The object ID has to be unique among
 the values of a host, so for a type with more than one data source it needs
 C<%{ds_name}>. Characters which are not allowed in an object ID are replaced
-with underscores. For example, this is the block which is built in for the
-link state:
+with underscores. For example, this names the three sensors of the I<load
+plugin>, and rounds them all:
+
+ <Type "load">
+   AccuracyDecimals 2
+ </Type>
+ <Type "load">
+   DataSource "shortterm"
+   EntityNameFormat "Load (1 min)"
+ </Type>
+ <Type "load">
+   DataSource "midterm"
+   EntityNameFormat "Load (5 min)"
+ </Type>
+ <Type "load">
+   DataSource "longterm"
+   EntityNameFormat "Load (15 min)"
+ </Type>
+
+And this is the block which is built in for the link state:
 
  <Type "gauge">
    Plugin "connectivity"

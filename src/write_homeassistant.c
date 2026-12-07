@@ -73,13 +73,16 @@ struct wha_type_s {
   char *unit;
   char *device_class;
   bool binary; /* a gauge which is either zero or not */
+  bool has_binary;
   /* The number of decimals which gauges and rates are rounded to. */
   bool has_accuracy_decimals;
   int accuracy_decimals;
-  /* Restrict the entry to the values of one plugin, or to one type instance,
-   * where the type alone doesn't tell what a value is. */
+  /* Restrict the entry to the values of one plugin, to one type instance, or
+   * to one data source of the type, where the type alone doesn't tell what a
+   * value is. */
   char *plugin;
   char *type_instance;
+  char *data_source;
   /* Templates for the object ID and the name of the entity, to replace the
    * defaults which are made of the whole identifier. */
   char *id_format;
@@ -306,7 +309,8 @@ static wha_state_class_t wha_state_class(int ds_type, bool store_rates) {
 
 /* How much an entry narrows down what it applies to. */
 static int wha_type_specificity(wha_type_t const *t) {
-  return ((t->plugin != NULL) ? 2 : 0) + ((t->type_instance != NULL) ? 1 : 0);
+  return ((t->plugin != NULL) ? 4 : 0) + ((t->type_instance != NULL) ? 2 : 0) +
+         ((t->data_source != NULL) ? 1 : 0);
 }
 
 static int wha_strcmp_null(char const *a, char const *b) {
@@ -333,7 +337,11 @@ static int wha_type_cmp(void const *a, void const *b) {
   if (status != 0)
     return status;
 
-  return wha_strcmp_null(ta->type_instance, tb->type_instance);
+  status = wha_strcmp_null(ta->type_instance, tb->type_instance);
+  if (status != 0)
+    return status;
+
+  return wha_strcmp_null(ta->data_source, tb->data_source);
 }
 
 static int wha_type_key_cmp(void const *key, void const *elem) {
@@ -341,10 +349,11 @@ static int wha_type_key_cmp(void const *key, void const *elem) {
   return strcmp(key, t->type);
 }
 
-/* Returns the most specific entry of a sorted array which applies to "vl". */
+/* Returns the most specific entry of a sorted array which applies to the data
+ * source "ds_name" of "vl". */
 static wha_type_t const *wha_find_type(wha_type_t const *types,
-                                       size_t types_num,
-                                       value_list_t const *vl) {
+                                       size_t types_num, value_list_t const *vl,
+                                       char const *ds_name) {
   if (types_num == 0)
     return NULL;
 
@@ -363,6 +372,8 @@ static wha_type_t const *wha_find_type(wha_type_t const *types,
     if ((t->type_instance != NULL) &&
         (strcmp(vl->type_instance, t->type_instance) != 0))
       continue;
+    if ((t->data_source != NULL) && (strcmp(ds_name, t->data_source) != 0))
+      continue;
     return t;
   }
 
@@ -371,16 +382,17 @@ static wha_type_t const *wha_find_type(wha_type_t const *types,
 
 static wha_type_t const *wha_lookup_type(wha_conf_t const *conf,
                                          value_list_t const *vl,
+                                         char const *ds_name,
                                          wha_state_class_t state_class) {
   wha_type_t const *configured =
-      wha_find_type(conf->types, conf->types_num, vl);
+      wha_find_type(conf->types, conf->types_num, vl, ds_name);
 
   /* What is built in describes gauges and rates. */
   if (state_class != WHA_STATE_CLASS_MEASUREMENT)
     return configured;
 
   wha_type_t const *builtin = wha_find_type(
-      wha_builtin_types, STATIC_ARRAY_SIZE(wha_builtin_types), vl);
+      wha_builtin_types, STATIC_ARRAY_SIZE(wha_builtin_types), vl, ds_name);
   if ((configured == NULL) || (builtin == NULL))
     return (configured != NULL) ? configured : builtin;
 
@@ -394,7 +406,8 @@ static wha_type_t const *wha_ds_type(wha_conf_t const *conf,
                                      data_set_t const *ds,
                                      value_list_t const *vl, size_t ds_index) {
   return wha_lookup_type(
-      conf, vl, wha_state_class(ds->ds[ds_index].type, conf->store_rates));
+      conf, vl, ds->ds[ds_index].name,
+      wha_state_class(ds->ds[ds_index].type, conf->store_rates));
 }
 
 /* Returns the number of decimals to round a value to, or -1 to publish it as
@@ -557,7 +570,7 @@ static int wha_format_discovery(char *buf, size_t buf_size,
 
   int ds_type = ds->ds[ds_index].type;
   wha_state_class_t state_class = wha_state_class(ds_type, conf->store_rates);
-  wha_type_t const *type = wha_lookup_type(conf, vl, state_class);
+  wha_type_t const *type = wha_ds_type(conf, ds, vl, ds_index);
   wha_kind_t kind = wha_entity_kind(conf, ds, vl, ds_index);
 
   int status = wha_format_ids(node_id, sizeof(node_id), object_id,
@@ -885,6 +898,7 @@ static void wha_type_free(wha_type_t *type) {
   sfree(type->device_class);
   sfree(type->plugin);
   sfree(type->type_instance);
+  sfree(type->data_source);
   sfree(type->id_format);
   sfree(type->name_format);
 }
@@ -1107,37 +1121,92 @@ static int wha_write(data_set_t const *ds, value_list_t const *vl,
  * Configuration
  */
 
-/* Returns what is built in for the values which a block applies to: the most
- * specific entry which is not restricted to anything the block is not. */
-static wha_type_t const *wha_builtin_for_block(wha_type_t const *type) {
-  for (size_t i = 0; i < STATIC_ARRAY_SIZE(wha_builtin_types); i++) {
-    wha_type_t const *builtin = wha_builtin_types + i;
-
-    if (strcmp(type->type, builtin->type) != 0)
-      continue;
-    if ((builtin->plugin != NULL) &&
-        (wha_strcmp_null(type->plugin, builtin->plugin) != 0))
-      continue;
-    if ((builtin->type_instance != NULL) &&
-        (wha_strcmp_null(type->type_instance, builtin->type_instance) != 0))
-      continue;
-    return builtin;
-  }
-
-  return NULL;
+/* Whether "general" applies to all the values that "specific" applies to. */
+static bool wha_type_covers(wha_type_t const *general,
+                            wha_type_t const *specific) {
+  if (strcmp(general->type, specific->type) != 0)
+    return false;
+  if ((general->plugin != NULL) &&
+      (wha_strcmp_null(specific->plugin, general->plugin) != 0))
+    return false;
+  if ((general->type_instance != NULL) &&
+      (wha_strcmp_null(specific->type_instance, general->type_instance) != 0))
+    return false;
+  if ((general->data_source != NULL) &&
+      (wha_strcmp_null(specific->data_source, general->data_source) != 0))
+    return false;
+  return true;
 }
 
-static int wha_strdup_opt(char **dest, char const *src) {
-  if (src == NULL)
+static int wha_strdup_unset(char **dest, char const *src) {
+  if ((*dest != NULL) || (src == NULL))
     return 0;
   *dest = strdup(src);
   return (*dest != NULL) ? 0 : ENOMEM;
+}
+
+/* Options which are not given in a block are those of the closest block which
+ * applies to all its values, be that configured or built in. So a block which
+ * names the percentages of one plugin, or one data source of a type, still has
+ * the unit. Sorts the blocks, which wha_find_type() relies on. */
+static int wha_resolve_types(wha_conf_t *conf) {
+  if (conf->types_num == 0)
+    return 0;
+
+  qsort(conf->types, conf->types_num, sizeof(*conf->types), wha_type_cmp);
+  for (size_t i = 1; i < conf->types_num; i++) {
+    if (wha_type_cmp(conf->types + i - 1, conf->types + i) != 0)
+      continue;
+    ERROR("write_homeassistant plugin: There is more than one \"Type\" "
+          "block for \"%s\" in node \"%s\".",
+          conf->types[i].type, conf->name);
+    return EINVAL;
+  }
+
+  /* From the least to the most specific block of each type, so that what a
+   * block inherits from is complete already. */
+  for (size_t i = conf->types_num; i-- > 0;) {
+    wha_type_t *type = conf->types + i;
+    wha_type_t const *parent = NULL;
+
+    for (size_t j = i + 1; (parent == NULL) && (j < conf->types_num); j++)
+      if (wha_type_covers(conf->types + j, type))
+        parent = conf->types + j;
+
+    for (size_t j = 0; j < STATIC_ARRAY_SIZE(wha_builtin_types); j++) {
+      wha_type_t const *builtin = wha_builtin_types + j;
+      if (!wha_type_covers(builtin, type))
+        continue;
+      /* The first one is the most specific of them. */
+      if ((parent == NULL) ||
+          (wha_type_specificity(builtin) > wha_type_specificity(parent)))
+        parent = builtin;
+      break;
+    }
+    if (parent == NULL)
+      continue;
+
+    if (!type->has_binary)
+      type->binary = parent->binary;
+    if (!type->has_accuracy_decimals) {
+      type->has_accuracy_decimals = parent->has_accuracy_decimals;
+      type->accuracy_decimals = parent->accuracy_decimals;
+    }
+    if ((wha_strdup_unset(&type->unit, parent->unit) != 0) ||
+        (wha_strdup_unset(&type->device_class, parent->device_class) != 0) ||
+        (wha_strdup_unset(&type->id_format, parent->id_format) != 0) ||
+        (wha_strdup_unset(&type->name_format, parent->name_format) != 0))
+      return ENOMEM;
+  }
+
+  return 0;
 }
 
 /*
  * <Type "gauge">
  *   Plugin "connectivity"
  *   TypeInstance "interface_status"
+ *   DataSource "value"
  *   Unit ""
  *   DeviceClass "connectivity"
  *   Binary true
@@ -1151,7 +1220,6 @@ static int wha_config_type(wha_conf_t *conf, oconfig_item_t *ci) {
 
   int status = cf_util_get_string(ci, &type.type);
 
-  /* What the block applies to. */
   for (int i = 0; (status == 0) && (i < ci->children_num); i++) {
     oconfig_item_t *child = ci->children + i;
 
@@ -1159,36 +1227,16 @@ static int wha_config_type(wha_conf_t *conf, oconfig_item_t *ci) {
       status = cf_util_get_string(child, &type.plugin);
     else if (strcasecmp("TypeInstance", child->key) == 0)
       status = cf_util_get_string(child, &type.type_instance);
-  }
-
-  /* Options which are not given keep what is built in for these values, e.g.
-   * a block for the percentages of one plugin still has the unit. */
-  wha_type_t const *builtin =
-      (status == 0) ? wha_builtin_for_block(&type) : NULL;
-  if (builtin != NULL) {
-    type.binary = builtin->binary;
-    type.has_accuracy_decimals = builtin->has_accuracy_decimals;
-    type.accuracy_decimals = builtin->accuracy_decimals;
-    if ((wha_strdup_opt(&type.unit, builtin->unit) != 0) ||
-        (wha_strdup_opt(&type.device_class, builtin->device_class) != 0) ||
-        (wha_strdup_opt(&type.id_format, builtin->id_format) != 0) ||
-        (wha_strdup_opt(&type.name_format, builtin->name_format) != 0))
-      status = ENOMEM;
-  }
-
-  for (int i = 0; (status == 0) && (i < ci->children_num); i++) {
-    oconfig_item_t *child = ci->children + i;
-
-    if ((strcasecmp("Plugin", child->key) == 0) ||
-        (strcasecmp("TypeInstance", child->key) == 0))
-      continue;
+    else if (strcasecmp("DataSource", child->key) == 0)
+      status = cf_util_get_string(child, &type.data_source);
     else if (strcasecmp("Unit", child->key) == 0)
       status = cf_util_get_string(child, &type.unit);
     else if (strcasecmp("DeviceClass", child->key) == 0)
       status = cf_util_get_string(child, &type.device_class);
-    else if (strcasecmp("Binary", child->key) == 0)
+    else if (strcasecmp("Binary", child->key) == 0) {
       status = cf_util_get_boolean(child, &type.binary);
-    else if (strcasecmp("AccuracyDecimals", child->key) == 0) {
+      type.has_binary = true;
+    } else if (strcasecmp("AccuracyDecimals", child->key) == 0) {
       status = cf_util_get_int(child, &type.accuracy_decimals);
       if ((status == 0) &&
           ((type.accuracy_decimals < 0) || (type.accuracy_decimals > 15))) {
@@ -1337,20 +1385,8 @@ static int wha_config_node(oconfig_item_t *ci) {
     status = EINVAL;
   }
 
-  /* wha_find_type() relies on the order, and returns the first of two blocks
-   * which apply to the same values. */
-  if ((status == 0) && (conf->types_num > 1)) {
-    qsort(conf->types, conf->types_num, sizeof(*conf->types), wha_type_cmp);
-    for (size_t i = 1; i < conf->types_num; i++) {
-      if (wha_type_cmp(conf->types + i - 1, conf->types + i) != 0)
-        continue;
-      ERROR("write_homeassistant plugin: There is more than one \"Type\" "
-            "block for \"%s\" in node \"%s\".",
-            conf->types[i].type, conf->name);
-      status = EINVAL;
-      break;
-    }
-  }
+  if (status == 0)
+    status = wha_resolve_types(conf);
 
   if (status != 0) {
     wha_free(conf);

@@ -251,7 +251,7 @@ DEF_TEST(lookup_type) {
              sizeof(vl.type_instance));
 
     wha_type_t const *t =
-        wha_lookup_type(&no_types, &vl, WHA_STATE_CLASS_MEASUREMENT);
+        wha_lookup_type(&no_types, &vl, "value", WHA_STATE_CLASS_MEASUREMENT);
     printf("# %s/%s-%s\n", cases[i].plugin, cases[i].type,
            cases[i].type_instance);
     if (cases[i].unit == NULL) {
@@ -269,7 +269,7 @@ DEF_TEST(lookup_type) {
   /* A configured type applies whatever the plugin is. */
   value_list_t vl = {.plugin = "battery", .type = "gauge"};
   wha_type_t const *t =
-      wha_lookup_type(&conf, &vl, WHA_STATE_CLASS_MEASUREMENT);
+      wha_lookup_type(&conf, &vl, "value", WHA_STATE_CLASS_MEASUREMENT);
   OK(t != NULL);
   EXPECT_EQ_STR("ppm", t->unit);
 
@@ -494,44 +494,95 @@ DEF_TEST(builtin_types_sorted) {
   return 0;
 }
 
-/* What a <Type> block starts from. */
-DEF_TEST(builtin_for_block) {
+/* What is not given in a <Type> block. */
+DEF_TEST(resolve_types) {
+  wha_type_t types[] = {
+      {.type = strdup("percent"), .plugin = strdup("nut")},
+      {.type = strdup("load"),
+       .data_source = strdup("shortterm"),
+       .name_format = strdup("Load (1 min)")},
+      {.type = strdup("percent"),
+       .plugin = strdup("nut"),
+       .type_instance = strdup("charge"),
+       .name_format = strdup("Battery")},
+      {.type = strdup("load"),
+       .has_accuracy_decimals = true,
+       .accuracy_decimals = 1},
+      {.type = strdup("percent"),
+       .plugin = strdup("cpu"),
+       .unit = strdup("percent"),
+       .has_accuracy_decimals = true},
+      {.type = strdup("percent"),
+       .plugin = strdup("cpu"),
+       .type_instance = strdup("idle"),
+       .binary = true,
+       .has_binary = true},
+      {.type = strdup("pressure")},
+  };
+  wha_conf_t c = conf;
+  c.types = types;
+  c.types_num = STATIC_ARRAY_SIZE(types);
+  CHECK_ZERO(wha_resolve_types(&c));
+
   struct {
-    wha_type_t block;
+    wha_type_t key;
     char const *unit;
     char const *device_class;
+    char const *name_format;
+    int accuracy_decimals;
+    bool binary;
   } cases[] = {
-      {{"percent"}, "%", NULL},
-      /* A block for one plugin keeps what is built in for all of them, */
-      {{"percent", .plugin = "cpu"}, "%", NULL},
-      {{"percent", .type_instance = "idle"}, "%", NULL},
-      {{"temperature", .plugin = "sensors", .type_instance = "temp1"},
-       "°C",
-       "temperature"},
-      /* or what is built in for just the values it applies to, */
-      {{"percent", .plugin = "nut", .type_instance = "charge"}, "%", "battery"},
-      /* but not what is built in for only some of them. */
-      {{"percent", .plugin = "nut"}, "%", NULL},
-      {{"percent", .type_instance = "charge"}, "%", NULL},
-      {{"pressure"}, NULL, NULL},
-      {{"pressure", .plugin = "barometer"}, "hPa", "atmospheric_pressure"},
-      {{"gauge", .plugin = "connectivity"}, NULL, NULL},
+      /* What is configured for all values of the type, */
+      {{"load", .data_source = "shortterm"}, NULL, NULL, "Load (1 min)", 1},
+      {{"load"}, NULL, NULL, NULL, 1},
+      /* what is built in for all values of the type, */
+      {{"percent", .plugin = "nut"}, "%", NULL, NULL, -1},
+      /* or for just these values, */
+      {{"percent", .plugin = "nut", .type_instance = "charge"},
+       "%",
+       "battery",
+       "Battery",
+       -1},
+      /* or the closest block which is configured. */
+      {{"percent", .plugin = "cpu"}, "percent", NULL, NULL, 0},
+      {{"percent", .plugin = "cpu", .type_instance = "idle"},
+       "percent",
+       NULL,
+       NULL,
+       0,
+       true},
+      /* What is built in for only some of the values is not for all. */
+      {{"pressure"}, NULL, NULL, NULL, -1},
   };
-
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
-    wha_type_t const *t = wha_builtin_for_block(&cases[i].block);
-    printf("# %zu: %s\n", i, cases[i].block.type);
-    if (cases[i].unit == NULL) {
-      OK(t == NULL);
-      continue;
-    }
+    wha_type_t const *t =
+        bsearch(&cases[i].key, types, STATIC_ARRAY_SIZE(types), sizeof(*types),
+                wha_type_cmp);
+    printf("# %zu: %s\n", i, cases[i].key.type);
     OK(t != NULL);
-    EXPECT_EQ_STR(cases[i].unit, t->unit);
-    if (cases[i].device_class == NULL)
-      OK(t->device_class == NULL);
-    else
-      EXPECT_EQ_STR(cases[i].device_class, t->device_class);
+#define EXPECT_EQ_STR_NULL(want, got)                                          \
+  do {                                                                         \
+    if ((want) == NULL)                                                        \
+      OK((got) == NULL);                                                       \
+    else                                                                       \
+      EXPECT_EQ_STR((want), (got));                                            \
+  } while (0)
+    EXPECT_EQ_STR_NULL(cases[i].unit, t->unit);
+    EXPECT_EQ_STR_NULL(cases[i].device_class, t->device_class);
+    EXPECT_EQ_STR_NULL(cases[i].name_format, t->name_format);
+    EXPECT_EQ_INT(cases[i].accuracy_decimals,
+                  t->has_accuracy_decimals ? t->accuracy_decimals : -1);
+    EXPECT_EQ_INT(cases[i].binary, t->binary);
   }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(types); i++)
+    wha_type_free(types + i);
+
+  /* Two blocks for the same values. */
+  wha_type_t duplicates[] = {{"load"}, {"percent"}, {"load"}};
+  c.types = duplicates;
+  c.types_num = STATIC_ARRAY_SIZE(duplicates);
+  EXPECT_EQ_INT(EINVAL, wha_resolve_types(&c));
 
   return 0;
 }
@@ -550,6 +601,9 @@ DEF_TEST(formats) {
       {"if_octets", "B/s", "data_rate", .plugin = "interface",
        .id_format = "%{plugin}_%{plugin_instance}_%{ds_name}",
        .name_format = "%{host} %{type} %{ds_name}%{type_instance}"},
+      {"load", .data_source = "midterm", .name_format = "Load (5 min)"},
+      {"load", .data_source = "shortterm", .name_format = "Load (1 min)"},
+      {"load", .has_accuracy_decimals = true, .accuracy_decimals = 1},
   };
   wha_conf_t fmt = conf;
   fmt.types = types;
@@ -589,6 +643,34 @@ DEF_TEST(formats) {
                                   &vl_if_octets, 1));
   OK(strstr(buf, "{\"name\":\"host.example.com if_octets tx\",") == buf);
 
+  /* A block may be for one data source of a type. */
+  data_source_t dsrc_load[] = {{"shortterm", DS_TYPE_GAUGE, 0, 5000},
+                               {"midterm", DS_TYPE_GAUGE, 0, 5000},
+                               {"longterm", DS_TYPE_GAUGE, 0, 5000}};
+  data_set_t ds_load = {"load", 3, dsrc_load};
+  value_list_t vl_load = {
+      .values = (value_t[]){{.gauge = 1.25}, {.gauge = 2.25}, {.gauge = 3.25}},
+      .values_len = 3,
+      .interval = TIME_T_TO_CDTIME_T_STATIC(10),
+      .host = "host.example.com",
+      .plugin = "load",
+      .type = "load",
+  };
+  char const *load_names[] = {"Load (1 min)", "Load (5 min)", "load longterm"};
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(load_names); i++) {
+    char want[64];
+    snprintf(want, sizeof(want), "{\"name\":\"%s\",", load_names[i]);
+    CHECK_ZERO(
+        wha_format_discovery(buf, sizeof(buf), &fmt, &ds_load, &vl_load, i));
+    OK(strstr(buf, want) == buf);
+  }
+  /* The ID is the default. */
+  CHECK_ZERO(wha_format_discovery_topic(buf, sizeof(buf), &fmt, &ds_load,
+                                        &vl_load, 0));
+  EXPECT_EQ_STR("homeassistant/sensor/host_example_com/load_load_shortterm/"
+                "config",
+                buf);
+
   /* Other plugins keep the default ID and name. */
   value_list_t vl_other = vl_if_octets;
   sstrncpy(vl_other.plugin, "netlink", sizeof(vl_other.plugin));
@@ -621,7 +703,7 @@ int main(void) {
   RUN_TEST(value);
   RUN_TEST(state_class);
   RUN_TEST(builtin_types_sorted);
-  RUN_TEST(builtin_for_block);
+  RUN_TEST(resolve_types);
   RUN_TEST(formats);
   RUN_TEST(json_string);
 
