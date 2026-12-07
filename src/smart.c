@@ -294,8 +294,9 @@ static int get_vendor_id(const char *dev, char const *name) {
   }
 
   /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for the
-   * Linux kernel >=5.19-rc1 possible buffer overruns.
+   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
+   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
+   * https://github.com/collectd/collectd/pull/3974
    */
   err = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
               &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_IDENTIFY,
@@ -342,8 +343,9 @@ static int smart_read_nvme_disk(const char *dev, char const *name) {
    */
 
   /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for the
-   * Linux kernel >=5.19-rc1 possible buffer overruns.
+   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
+   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
+   * https://github.com/collectd/collectd/pull/3974
    */
   status = ioctl(
       fd, NVME_IOCTL_ADMIN_CMD,
@@ -408,9 +410,6 @@ static int smart_read_nvme_disk(const char *dev, char const *name) {
 }
 
 static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
-  DEBUG("name = %s", name);
-  DEBUG("dev = %s", dev);
-
   struct nvme_additional_smart_log intel_smart_log = {0};
   union {
     uint32_t placeholder;
@@ -429,8 +428,9 @@ static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
    */
 
   /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for the
-   * Linux kernel >=5.19-rc1 possible buffer overruns.
+   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
+   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
+   * https://github.com/collectd/collectd/pull/3974
    */
   int status = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
                      &(struct nvme_admin_cmd){
