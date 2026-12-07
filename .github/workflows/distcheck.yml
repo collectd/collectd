@@ -2,9 +2,9 @@ name: Check the Distribution
 
 on:
   push:
-    branches: [ collectd-6.0 ]
+    branches: [ main ]
   pull_request:
-    branches: [ collectd-6.0 ]
+    branches: [ main ]
 
 permissions:
   contents: read

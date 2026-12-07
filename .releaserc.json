@@ -1,6 +1,6 @@
 {
   "branches": [
-    "collectd-6.0"
+    "main"
   ],
   "tagFormat": "collectd-${version}",
   "plugins": [
