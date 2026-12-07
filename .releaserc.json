@@ -9,7 +9,6 @@
       "@bobvanderlinden/semantic-release-pull-request-analyzer",
       {
         "labels": {
-          "Breaking": "major",
           "Feature": "minor",
           "New plugin": "minor",
           "Bug": "patch",
