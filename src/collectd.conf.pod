@@ -11390,10 +11390,12 @@ C<homeassistant>.
 
 =item B<StoreRates> B<true>|B<false>
 
-If set to B<true> (the default), counter metrics are converted to rates using
-C<uc_get_rate()>. If set to B<false>, raw counter values are published with
-Home Assistant C<state_class> set to C<total_increasing> (for monotonic
-counters) or C<total> (for up-down counters).
+Controls whether counter metrics are converted to a rate before sending.
+Defaults to B<true>. Rates and gauge metrics are announced with the state class
+C<measurement>. Calculated rates are rounded to two decimal places unless
+configured otherwise (see B<AccuracyDecimals> below). If set to B<false>, raw
+counter values are published as they are and announced with the state class
+C<total_increasing> (for monotonic counters) or C<total>.
 
 =item B<Retain> B<true>|B<false>
 
@@ -11414,9 +11416,51 @@ TLS configuration passed to C<libmosquitto>. Setting B<CACert> enables TLS.
 
 =item B<Metric> I<Name>
 
-Optional block overriding Home Assistant metadata for a metric family I<Name>:
-B<Unit> (string, overrides C<metric_family_t.unit>), B<DeviceClass> (string),
-and B<Binary> (boolean, announces a C<binary_sensor>).
+Optional block overriding Home Assistant metadata for a metric family I<Name>.
+The following options are supported:
+
+=over 4
+
+=item B<Unit> I<Unit>
+
+The unit of measurement, e.g. C<W>. Overrides C<metric_family_t.unit>. An empty
+string announces the sensor without a unit.
+
+=item B<DeviceClass> I<Class>
+
+The I<Home Assistant> device class of the sensor, e.g. C<power>. I<Home
+Assistant> only accepts a device class together with a unit that is valid for
+it. An empty string announces the sensor without a device class.
+
+=item B<Binary> B<false>|B<true>
+
+If set to B<true>, gauge metrics of this family are announced as a I<binary
+sensor>, which is on if the value is not zero, rather than as a number. Defaults
+to B<false>.
+
+=item B<AccuracyDecimals> I<Decimals>
+
+Rounds gauge values and rates to I<Decimals> decimal places, between B<0> and
+B<15>, and announces that as the suggested display precision. This is what
+C<accuracy_decimals> is for an I<ESPHome> sensor. Values which only differ
+beyond that are published as the same state, rather than as a change which
+consumers would record and act on. Trailing zeros are not published. By
+default, gauge values are published as they are and rates are rounded to B<2>
+decimal places. Raw counter values are not affected.
+
+=item B<IDFormat> I<Format>
+
+=item B<EntityNameFormat> I<Format>
+
+Set the object ID and the name of the entity. By default both are made of the
+metric family name and label values, e.g.
+C<collectd_sensors_temperature_coretemp-isa-0000_temp1> and
+C<collectd_sensors_temperature coretemp-isa-0000 temp1>. In I<Format>, the
+placeholders C<%{host}>, C<%{name}> and any label names (such as C<%{interface}>)
+are replaced with the corresponding values. Characters which are not allowed in
+an object ID are replaced with underscores.
+
+=back
 
 =back
 

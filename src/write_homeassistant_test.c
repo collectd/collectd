@@ -28,8 +28,16 @@
 #include "write_homeassistant.c"
 
 static wha_metric_t test_metrics[] = {
+    {.name = "collectd_connectivity_interface_status",
+     .device_class = "connectivity",
+     .binary = true,
+     .id_format = "connectivity_%{interface}",
+     .entity_name_format = "%{interface}"},
     {.name = "custom_co2", .unit = "ppm", .device_class = "carbon_dioxide"},
     {.name = "custom_flag", .binary = true},
+    {.name = "custom_rounded",
+     .has_accuracy_decimals = true,
+     .accuracy_decimals = 1},
 };
 
 static wha_conf_t test_conf = {
@@ -99,13 +107,25 @@ static metric_t m_link = {
     .interval = TIME_T_TO_CDTIME_T(10),
 };
 
+static metric_family_t fam_rounded = {
+    .name = "custom_rounded",
+    .type = METRIC_TYPE_GAUGE,
+    .resource = {.ptr = res_host, .num = STATIC_ARRAY_SIZE(res_host)},
+};
+
+static metric_t m_rounded = {
+    .family = &fam_rounded,
+    .value = {.gauge = 136.425},
+    .interval = TIME_T_TO_CDTIME_T(10),
+};
+
 DEF_TEST(state_topic) {
   strbuf_t buf = STRBUF_CREATE;
 
   CHECK_ZERO(wha_format_state_topic(&buf, &test_conf, &m_temp));
-  EXPECT_EQ_STR(
-      "collectd/host.example.com/collectd_sensors_temperature/coretemp-isa-0000/temp1",
-      buf.ptr);
+  EXPECT_EQ_STR("collectd/host.example.com/collectd_sensors_temperature/"
+                "coretemp-isa-0000/temp1",
+                buf.ptr);
 
   /* Wildcards are replaced in topics. */
   strbuf_reset(&buf);
@@ -132,10 +152,12 @@ DEF_TEST(discovery_topic) {
                 "collectd_interface_rx_bytes_total_eth_0__x_/config",
                 buf.ptr);
 
+  /* Custom IDFormat on connectivity: "connectivity_%{interface}" ->
+   * "connectivity_eth0" */
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com/"
-                "collectd_connectivity_interface_status_eth0/config",
+                "connectivity_eth0/config",
                 buf.ptr);
 
   STRBUF_DESTROY(buf);
@@ -145,7 +167,7 @@ DEF_TEST(discovery_topic) {
 DEF_TEST(discovery_payload) {
   strbuf_t buf = STRBUF_CREATE;
 
-  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_temp, /* is_rate = */ true));
+  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_temp));
   EXPECT_EQ_STR(
       "{\"name\":\"collectd_sensors_temperature coretemp-isa-0000 temp1\","
       "\"unique_id\":\"collectd_host_example_com_"
@@ -163,8 +185,10 @@ DEF_TEST(discovery_payload) {
       buf.ptr);
 
   /* Raw counter (StoreRates false) uses total_increasing. */
+  wha_conf_t raw_conf = test_conf;
+  raw_conf.store_rates = false;
   strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_if, /* is_rate = */ false));
+  CHECK_ZERO(wha_format_discovery(&buf, &raw_conf, &m_if));
   EXPECT_EQ_STR(
       "{\"name\":\"collectd_interface_rx_bytes_total eth+0#\\\"x\\\"\","
       "\"unique_id\":\"collectd_host_example_com_"
@@ -181,13 +205,13 @@ DEF_TEST(discovery_payload) {
       "\",\"support_url\":\"https://collectd.org/\"}}",
       buf.ptr);
 
-  /* Connectivity binary sensor. */
+  /* Connectivity binary sensor with custom name and ID format. */
   strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_link, /* is_rate = */ true));
+  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR(
-      "{\"name\":\"collectd_connectivity_interface_status eth0\","
+      "{\"name\":\"eth0\","
       "\"unique_id\":\"collectd_host_example_com_"
-      "collectd_connectivity_interface_status_eth0\","
+      "connectivity_eth0\","
       "\"state_topic\":\"collectd/host.example.com/"
       "collectd_connectivity_interface_status/eth0\","
       "\"availability_topic\":\"collectd/example.com/status\","
@@ -200,29 +224,44 @@ DEF_TEST(discovery_payload) {
       "\",\"support_url\":\"https://collectd.org/\"}}",
       buf.ptr);
 
+  /* AccuracyDecimals produces suggested_display_precision. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_rounded));
+  OK(strstr(buf.ptr, "\"suggested_display_precision\":1") != NULL);
+
   STRBUF_DESTROY(buf);
   return 0;
 }
 
 DEF_TEST(format_value) {
   strbuf_t buf = STRBUF_CREATE;
-  bool is_rate = false;
 
-  CHECK_ZERO(wha_format_value(&buf, &test_conf, &m_temp, &is_rate));
-  EXPECT_EQ_INT(true, is_rate);
+  CHECK_ZERO(wha_format_value(&buf, &test_conf, &m_temp));
+  EXPECT_EQ_STR("42.5", buf.ptr);
 
   strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_value(&buf, &test_conf, &m_link, &is_rate));
+  CHECK_ZERO(wha_format_value(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR("1", buf.ptr);
+
+  /* AccuracyDecimals rounds and drops trailing zeros. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(wha_format_value(&buf, &test_conf, &m_rounded));
+  EXPECT_EQ_STR("136.4", buf.ptr);
 
   wha_conf_t raw_conf = test_conf;
   raw_conf.store_rates = false;
   strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_value(&buf, &raw_conf, &m_if, &is_rate));
-  EXPECT_EQ_INT(false, is_rate);
+  CHECK_ZERO(wha_format_value(&buf, &raw_conf, &m_if));
   EXPECT_EQ_STR("123456", buf.ptr);
 
   STRBUF_DESTROY(buf);
+  return 0;
+}
+
+DEF_TEST(lookup_metric) {
+  EXPECT_EQ_PTR((void *)(test_metrics + 0),
+                (void *)wha_lookup_metric(&test_conf, &fam_link));
+  EXPECT_EQ_PTR(NULL, (void *)wha_lookup_metric(&test_conf, &fam_temp));
   return 0;
 }
 
@@ -231,6 +270,7 @@ int main(void) {
   RUN_TEST(discovery_topic);
   RUN_TEST(discovery_payload);
   RUN_TEST(format_value);
+  RUN_TEST(lookup_metric);
 
   END_TEST;
 }

@@ -2052,10 +2052,13 @@
 #		CertificateKeyFile "/etc/ssl/client.pem"
 #		TLSProtocol "tlsv1.2"
 #		CipherSuite "ciphers"
-#		<Metric "example_metric">
-#			Unit "ppm"
-#			DeviceClass "carbon_dioxide"
-#			Binary false
+#		<Metric "collectd_connectivity_interface_status">
+#			Unit ""
+#			DeviceClass "connectivity"
+#			Binary true
+#			AccuracyDecimals 0
+#			IDFormat "connectivity_%{interface}"
+#			EntityNameFormat "%{interface}"
 #		</Metric>
 #	</Node>
 #</Plugin>

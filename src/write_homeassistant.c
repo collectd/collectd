@@ -35,6 +35,7 @@
 
 #include "collectd.h"
 
+#include "daemon/utils_subst.h"
 #include "plugin.h"
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
@@ -42,6 +43,7 @@
 #include "utils_cache.h"
 #include "utils_complain.h"
 
+#include <math.h>
 #include <mosquitto.h>
 
 #if LIBMOSQUITTO_MAJOR == 0
@@ -71,6 +73,10 @@ struct wha_metric_s {
   char *unit;
   char *device_class;
   bool binary;
+  bool has_accuracy_decimals;
+  int accuracy_decimals;
+  char *id_format;
+  char *entity_name_format;
 };
 typedef struct wha_metric_s wha_metric_t;
 
@@ -78,15 +84,22 @@ typedef struct wha_metric_s wha_metric_t;
 enum wha_kind_e {
   WHA_KIND_SENSOR, /* a number */
   WHA_KIND_BINARY, /* a binary sensor, on if the value is not zero */
-  WHA_KIND_LINK,   /* interface link state */
 };
 typedef enum wha_kind_e wha_kind_t;
+
+enum wha_state_class_e {
+  WHA_STATE_CLASS_MEASUREMENT,
+  WHA_STATE_CLASS_TOTAL,
+  WHA_STATE_CLASS_TOTAL_INCREASING,
+};
+typedef enum wha_state_class_e wha_state_class_t;
 
 struct wha_conf_s {
   char *name;
 
   struct mosquitto *mosq;
   bool connected;
+  bool available;            /* "online" has been published */
   cdtime_t connect_deadline; /* end of the grace period, zero once over */
 
   char *host;
@@ -171,23 +184,33 @@ static char const *wha_host_name(metric_family_t const *fam) {
   return hostname_g;
 }
 
-static wha_metric_t const *wha_lookup_metric(wha_conf_t const *conf,
-                                             metric_family_t const *fam) {
-  for (size_t i = 0; i < conf->metrics_num; i++) {
-    if (strcmp(fam->name, conf->metrics[i].name) == 0)
-      return conf->metrics + i;
-  }
-  return NULL;
+static int wha_metric_cmp(void const *a, void const *b) {
+  wha_metric_t const *ma = a;
+  wha_metric_t const *mb = b;
+  return strcmp(ma->name, mb->name);
 }
 
-static wha_kind_t wha_entity_kind(wha_conf_t const *conf,
-                                  metric_t const *m) {
+static wha_metric_t const *wha_lookup_metric(wha_conf_t const *conf,
+                                             metric_family_t const *fam) {
+  if (conf->metrics_num == 0)
+    return NULL;
+  wha_metric_t key = {.name = (char *)fam->name};
+  return bsearch(&key, conf->metrics, conf->metrics_num, sizeof(*conf->metrics),
+                 wha_metric_cmp);
+}
+
+static wha_state_class_t wha_state_class(metric_type_t type, bool store_rates) {
+  if ((type == METRIC_TYPE_GAUGE) || store_rates)
+    return WHA_STATE_CLASS_MEASUREMENT;
+
+  return IS_MONOTONIC(type) ? WHA_STATE_CLASS_TOTAL_INCREASING
+                            : WHA_STATE_CLASS_TOTAL;
+}
+
+static wha_kind_t wha_entity_kind(wha_conf_t const *conf, metric_t const *m) {
   metric_family_t const *fam = m->family;
   if (fam->type != METRIC_TYPE_GAUGE)
     return WHA_KIND_SENSOR;
-
-  if (strcmp(fam->name, "collectd_connectivity_interface_status") == 0)
-    return WHA_KIND_LINK;
 
   wha_metric_t const *metric = wha_lookup_metric(conf, fam);
   if ((metric != NULL) && metric->binary)
@@ -196,13 +219,26 @@ static wha_kind_t wha_entity_kind(wha_conf_t const *conf,
   return WHA_KIND_SENSOR;
 }
 
+static int wha_accuracy_decimals(wha_conf_t const *conf, metric_t const *m) {
+  metric_family_t const *fam = m->family;
+
+  if (wha_state_class(fam->type, conf->store_rates) !=
+      WHA_STATE_CLASS_MEASUREMENT)
+    return -1;
+
+  wha_metric_t const *metric = wha_lookup_metric(conf, fam);
+  if ((metric != NULL) && metric->has_accuracy_decimals)
+    return metric->accuracy_decimals;
+
+  return (fam->type == METRIC_TYPE_GAUGE) ? -1 : WHA_RATE_PRECISION;
+}
+
 /*
  * Formatting of topics and of the discovery message
  */
 
 static int wha_append_label_values(strbuf_t *b, char const *sep,
-                                   label_set_t labels,
-                                   char const *skip_name) {
+                                   label_set_t labels, char const *skip_name) {
   for (size_t i = 0; i < labels.num; i++) {
     if ((skip_name != NULL) && (strcmp(labels.ptr[i].name, skip_name) == 0))
       continue;
@@ -213,7 +249,44 @@ static int wha_append_label_values(strbuf_t *b, char const *sep,
   return 0;
 }
 
-/* State topic: <prefix>/<host>/<metric>[/<resource_values>...][/<label_values>...] */
+static int wha_subst(strbuf_t *buf, char const *format, metric_t const *m) {
+  char temp[1024];
+  char res[1024];
+  metric_family_t const *fam = m->family;
+
+  sstrncpy(res, format, sizeof(res));
+  if (strchr(res, '%') == NULL)
+    return strbuf_print(buf, res);
+
+  char const *host = wha_host_name(fam);
+  if (subst_string(temp, sizeof(temp), res, "%{host}", host) != NULL)
+    sstrncpy(res, temp, sizeof(res));
+
+  if (subst_string(temp, sizeof(temp), res, "%{name}", fam->name) != NULL)
+    sstrncpy(res, temp, sizeof(res));
+
+  for (size_t i = 0; i < fam->resource.num; i++) {
+    char placeholder[64];
+    snprintf(placeholder, sizeof(placeholder), "%%{%s}",
+             fam->resource.ptr[i].name);
+    if (subst_string(temp, sizeof(temp), res, placeholder,
+                     fam->resource.ptr[i].value) != NULL)
+      sstrncpy(res, temp, sizeof(res));
+  }
+
+  for (size_t i = 0; i < m->label.num; i++) {
+    char placeholder[64];
+    snprintf(placeholder, sizeof(placeholder), "%%{%s}", m->label.ptr[i].name);
+    if (subst_string(temp, sizeof(temp), res, placeholder,
+                     m->label.ptr[i].value) != NULL)
+      sstrncpy(res, temp, sizeof(res));
+  }
+
+  return strbuf_print(buf, res);
+}
+
+/* State topic:
+ * <prefix>/<host>/<metric>[/<resource_values>...][/<label_values>...] */
 static int wha_format_state_topic(strbuf_t *b, wha_conf_t const *conf,
                                   metric_t const *m) {
   metric_family_t const *fam = m->family;
@@ -237,17 +310,24 @@ static int wha_format_state_topic(strbuf_t *b, wha_conf_t const *conf,
 
 /* The node ID identifies the host, the object ID the metric on it. */
 static int wha_format_ids(strbuf_t *node, strbuf_t *object,
-                          metric_t const *m) {
+                          wha_conf_t const *conf, metric_t const *m) {
   metric_family_t const *fam = m->family;
   char const *host = wha_host_name(fam);
 
   int status = strbuf_print(node, host);
-  if (status == 0)
+  if (status != 0)
+    return status;
+
+  wha_metric_t const *metric = wha_lookup_metric(conf, fam);
+  if ((metric != NULL) && (metric->id_format != NULL)) {
+    status = wha_subst(object, metric->id_format, m);
+  } else {
     status = strbuf_print(object, fam->name);
-  if (status == 0)
-    status = wha_append_label_values(object, "_", fam->resource, "host.name");
-  if (status == 0)
-    status = wha_append_label_values(object, "_", m->label, NULL);
+    if (status == 0)
+      status = wha_append_label_values(object, "_", fam->resource, "host.name");
+    if (status == 0)
+      status = wha_append_label_values(object, "_", m->label, NULL);
+  }
   if (status != 0)
     return status;
 
@@ -256,16 +336,17 @@ static int wha_format_ids(strbuf_t *node, strbuf_t *object,
   return 0;
 }
 
-/* Discovery topic: <discovery prefix>/<component>/<node ID>/<object ID>/config,
+/* Discovery topic:
+ * <discovery prefix>/<component>/<node ID>/<object ID>/config,
  * the component being "sensor" or "binary_sensor". */
 static int wha_format_discovery_topic(strbuf_t *b, wha_conf_t const *conf,
                                       metric_t const *m) {
   strbuf_t node_id = STRBUF_CREATE;
   strbuf_t object_id = STRBUF_CREATE;
 
-  int status = wha_format_ids(&node_id, &object_id, m);
+  int status = wha_format_ids(&node_id, &object_id, conf, m);
   if (status == 0) {
-    bool binary = wha_entity_kind(conf, m) != WHA_KIND_SENSOR;
+    bool binary = wha_entity_kind(conf, m) == WHA_KIND_BINARY;
     status = strbuf_printf(b, "%s/%s/%s/%s/config", conf->discovery_prefix,
                            binary ? "binary_sensor" : "sensor", node_id.ptr,
                            object_id.ptr);
@@ -283,8 +364,13 @@ static int wha_format_discovery_topic(strbuf_t *b, wha_conf_t const *conf,
 
 /* Friendly name of the entity. Home Assistant prefixes it with the name of the
  * device, i.e. the host name, so that is not included here. */
-static int wha_format_entity_name(strbuf_t *b, metric_t const *m) {
+static int wha_format_entity_name(strbuf_t *b, wha_conf_t const *conf,
+                                  metric_t const *m) {
   metric_family_t const *fam = m->family;
+  wha_metric_t const *metric = wha_lookup_metric(conf, fam);
+  if ((metric != NULL) && (metric->entity_name_format != NULL))
+    return wha_subst(b, metric->entity_name_format, m);
+
   int status = strbuf_print(b, fam->name);
   if (status == 0)
     status = wha_append_label_values(b, " ", fam->resource, "host.name");
@@ -294,7 +380,7 @@ static int wha_format_entity_name(strbuf_t *b, metric_t const *m) {
 }
 
 static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
-                                metric_t const *m, bool is_rate) {
+                                metric_t const *m) {
   metric_family_t const *fam = m->family;
   char const *host = wha_host_name(fam);
   strbuf_t node_id = STRBUF_CREATE;
@@ -305,11 +391,11 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
 
   wha_kind_t kind = wha_entity_kind(conf, m);
 
-  int status = wha_format_ids(&node_id, &object_id, m);
+  int status = wha_format_ids(&node_id, &object_id, conf, m);
   if (status == 0)
     status = wha_format_state_topic(&state_topic, conf, m);
   if (status == 0)
-    status = wha_format_entity_name(&name, m);
+    status = wha_format_entity_name(&name, conf, m);
 
   if (status == 0)
     status = strbuf_print(b, "{\"name\":");
@@ -338,19 +424,19 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
   char const *unit =
       ((metric != NULL) && (metric->unit != NULL)) ? metric->unit : fam->unit;
 
-  if (kind != WHA_KIND_SENSOR) {
-    /* A binary sensor has neither a state class nor a unit. */
-    if (kind == WHA_KIND_LINK)
-      device_class = "connectivity";
+  if (kind == WHA_KIND_BINARY) {
     if (status == 0)
       status = strbuf_print(b, ",\"payload_on\":\"" WHA_PAYLOAD_ON
                                "\",\"payload_off\":\"" WHA_PAYLOAD_OFF "\"");
   } else {
-    char const *state_class = "measurement";
-    if (!is_rate && (fam->type != METRIC_TYPE_GAUGE))
-      state_class = IS_MONOTONIC(fam->type) ? "total_increasing" : "total";
+    wha_state_class_t state_class =
+        wha_state_class(fam->type, conf->store_rates);
+    char const *sc = (state_class == WHA_STATE_CLASS_TOTAL) ? "total"
+                     : (state_class == WHA_STATE_CLASS_TOTAL_INCREASING)
+                         ? "total_increasing"
+                         : "measurement";
     if (status == 0)
-      status = strbuf_printf(b, ",\"state_class\":\"%s\"", state_class);
+      status = strbuf_printf(b, ",\"state_class\":\"%s\"", sc);
 
     if ((status == 0) && (unit != NULL) && (unit[0] != 0)) {
       status = strbuf_print(b, ",\"unit_of_measurement\":");
@@ -359,16 +445,15 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
     }
   }
 
-  if ((status == 0) && (device_class != NULL)) {
+  if ((status == 0) && (device_class != NULL) && (device_class[0] != 0)) {
     status = strbuf_print(b, ",\"device_class\":");
     if (status == 0)
       status = wha_buf_json_string(b, device_class);
   }
 
-  /* Calculated rates have many more digits than are meaningful. */
-  if ((status == 0) && is_rate && (fam->type != METRIC_TYPE_GAUGE))
-    status = strbuf_printf(b, ",\"suggested_display_precision\":%d",
-                           WHA_RATE_PRECISION);
+  int decimals = wha_accuracy_decimals(conf, m);
+  if ((status == 0) && (kind != WHA_KIND_BINARY) && (decimals >= 0))
+    status = strbuf_printf(b, ",\"suggested_display_precision\":%d", decimals);
 
   /* Mark the sensor as unavailable when its values stop arriving. */
   double interval = CDTIME_T_TO_DOUBLE(m->interval);
@@ -402,14 +487,14 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
   return status;
 }
 
-/* A rate is the quotient of two measured differences, most digits of which are
- * noise. Round it and drop the trailing zeros, e.g. "136.4" or "0". */
-static int wha_format_rate(strbuf_t *b, gauge_t rate) {
-  if (fabs(rate) >= 1e15) /* would not fit, and has no decimals anyway */
-    return strbuf_printf(b, GAUGE_FORMAT, rate);
+/* Rounds a gauge or a rate to "decimals" decimals and drops the trailing
+ * zeros, e.g. "136.4" or "0". */
+static int wha_format_gauge(strbuf_t *b, gauge_t value, int decimals) {
+  if ((decimals < 0) || (fabs(value) >= 1e15))
+    return strbuf_printf(b, GAUGE_FORMAT, value);
 
   size_t start = b->pos;
-  int status = strbuf_printf(b, "%.*f", WHA_RATE_PRECISION, rate);
+  int status = strbuf_printf(b, "%.*f", decimals, value);
   if (status != 0)
     return status;
 
@@ -429,19 +514,19 @@ static int wha_format_rate(strbuf_t *b, gauge_t rate) {
 }
 
 /* Formats the value of one metric. Returns ENOENT if there is no value to
- * publish (yet), and sets "is_rate" if the value is a gauge/rate. */
+ * publish (yet). */
 static int wha_format_value(strbuf_t *b, wha_conf_t const *conf,
-                            metric_t const *m, bool *is_rate) {
+                            metric_t const *m) {
   metric_family_t const *fam = m->family;
+  int decimals = wha_accuracy_decimals(conf, m);
 
-  *is_rate = true;
   if (fam->type == METRIC_TYPE_GAUGE) {
     if (!isfinite(m->value.gauge))
       return ENOENT;
-    if (wha_entity_kind(conf, m) != WHA_KIND_SENSOR)
-      return strbuf_print(
-          b, (m->value.gauge != 0) ? WHA_PAYLOAD_ON : WHA_PAYLOAD_OFF);
-    return strbuf_printf(b, GAUGE_FORMAT, m->value.gauge);
+    if (wha_entity_kind(conf, m) == WHA_KIND_BINARY)
+      return strbuf_print(b, (m->value.gauge != 0) ? WHA_PAYLOAD_ON
+                                                   : WHA_PAYLOAD_OFF);
+    return wha_format_gauge(b, m->value.gauge, decimals);
   }
 
   if (conf->store_rates) {
@@ -449,10 +534,9 @@ static int wha_format_value(strbuf_t *b, wha_conf_t const *conf,
     int status = uc_get_rate(m, &rate);
     if ((status != 0) || !isfinite(rate))
       return ENOENT;
-    return wha_format_rate(b, rate);
+    return wha_format_gauge(b, rate, decimals);
   }
 
-  *is_rate = false;
   return value_marshal_text(b, m->value, fam->type);
 }
 
@@ -497,6 +581,7 @@ static void wha_on_connect(struct mosquitto *mosq, void *arg, int rc) {
   pthread_mutex_lock(&conf->lock);
   wha_announced_clear(conf);
   conf->connected = true;
+  conf->available = (status == MOSQ_ERR_SUCCESS);
   conf->connect_deadline = 0;
   pthread_mutex_unlock(&conf->lock);
 }
@@ -507,6 +592,7 @@ static void wha_on_disconnect(__attribute__((unused)) struct mosquitto *mosq,
 
   pthread_mutex_lock(&conf->lock);
   conf->connected = false;
+  conf->available = false;
   pthread_mutex_unlock(&conf->lock);
 
   /* This is called for refused connections as well. */
@@ -672,6 +758,8 @@ static void wha_free(void *arg) {
     sfree(conf->metrics[i].name);
     sfree(conf->metrics[i].unit);
     sfree(conf->metrics[i].device_class);
+    sfree(conf->metrics[i].id_format);
+    sfree(conf->metrics[i].entity_name_format);
   }
   sfree(conf->metrics);
 
@@ -716,7 +804,7 @@ static int wha_publish(wha_conf_t *conf, char const *topic, char const *payload,
 
 /* Publishes the discovery message for a metric, unless that has been done on
  * this connection already. */
-static int wha_announce(wha_conf_t *conf, metric_t const *m, bool is_rate) {
+static int wha_announce(wha_conf_t *conf, metric_t const *m) {
   strbuf_t topic = STRBUF_CREATE;
   strbuf_t payload = STRBUF_CREATE;
 
@@ -745,7 +833,7 @@ static int wha_announce(wha_conf_t *conf, metric_t const *m, bool is_rate) {
     return (status > 0) ? 0 : ENOMEM;
   }
 
-  status = wha_format_discovery(&payload, conf, m, is_rate);
+  status = wha_format_discovery(&payload, conf, m);
   if (status != 0)
     ERROR("write_homeassistant plugin: wha_format_discovery failed with "
           "status %d.",
@@ -777,6 +865,7 @@ static int wha_write(metric_family_t const *fam, user_data_t *user_data) {
   pthread_mutex_lock(&conf->lock);
   int status = wha_connect(conf);
   bool connected = conf->connected;
+  bool available = conf->available;
   if ((status == 0) && !connected) {
     /* The connection is established in the background. Don't complain about
      * the values that are dispatched while the first attempt is under way. */
@@ -793,18 +882,28 @@ static int wha_write(metric_family_t const *fam, user_data_t *user_data) {
   if ((status != 0) || !connected)
     return status;
 
+  /* Without this the sensors stay unavailable, whatever is published. */
+  if (!available) {
+    status = wha_publish(conf, conf->availability_topic, WHA_PAYLOAD_ONLINE,
+                         /* retain = */ true);
+    if (status != 0)
+      return status;
+    pthread_mutex_lock(&conf->lock);
+    conf->available = true;
+    pthread_mutex_unlock(&conf->lock);
+  }
+
   int ret = 0;
   strbuf_t topic = STRBUF_CREATE;
   strbuf_t payload = STRBUF_CREATE;
 
   for (size_t i = 0; i < fam->metric.num; i++) {
     metric_t const *m = fam->metric.ptr + i;
-    bool is_rate = false;
 
     strbuf_reset(&topic);
     strbuf_reset(&payload);
 
-    status = wha_format_value(&payload, conf, m, &is_rate);
+    status = wha_format_value(&payload, conf, m);
     if (status == ENOENT) /* no value (yet) */
       continue;
     if (status == 0)
@@ -817,7 +916,7 @@ static int wha_write(metric_family_t const *fam, user_data_t *user_data) {
       continue;
     }
 
-    status = wha_announce(conf, m, is_rate);
+    status = wha_announce(conf, m);
     if (status == 0)
       status = wha_publish(conf, topic.ptr, payload.ptr, conf->retain);
     if (status != 0)
@@ -838,6 +937,9 @@ static int wha_write(metric_family_t const *fam, user_data_t *user_data) {
  *   Unit "°C"
  *   DeviceClass "temperature"
  *   Binary false
+ *   AccuracyDecimals 2
+ *   IDFormat "temperature_%{sensor}"
+ *   EntityNameFormat "%{sensor}"
  * </Metric>
  */
 static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
@@ -856,6 +958,20 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
       status = cf_util_get_string(child, &metric.device_class);
     else if (strcasecmp("Binary", child->key) == 0)
       status = cf_util_get_boolean(child, &metric.binary);
+    else if (strcasecmp("AccuracyDecimals", child->key) == 0) {
+      status = cf_util_get_int(child, &metric.accuracy_decimals);
+      if ((status == 0) &&
+          ((metric.accuracy_decimals < 0) || (metric.accuracy_decimals > 15))) {
+        ERROR("write_homeassistant plugin: AccuracyDecimals must be between 0 "
+              "and 15.");
+        status = EINVAL;
+      } else if (status == 0) {
+        metric.has_accuracy_decimals = true;
+      }
+    } else if (strcasecmp("IDFormat", child->key) == 0)
+      status = cf_util_get_string(child, &metric.id_format);
+    else if (strcasecmp("EntityNameFormat", child->key) == 0)
+      status = cf_util_get_string(child, &metric.entity_name_format);
     else {
       ERROR("write_homeassistant plugin: Unknown config option: %s",
             child->key);
@@ -877,6 +993,8 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
     sfree(metric.name);
     sfree(metric.unit);
     sfree(metric.device_class);
+    sfree(metric.id_format);
+    sfree(metric.entity_name_format);
     return status;
   }
 
@@ -907,6 +1025,9 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
  *     Unit "unit"
  *     DeviceClass "class"
  *     Binary false
+ *     AccuracyDecimals 2
+ *     IDFormat "%{name}_%{interface}"
+ *     EntityNameFormat "%{interface}"
  *   </Metric>
  * </Node>
  */
@@ -1000,6 +1121,20 @@ static int wha_config_node(oconfig_item_t *ci) {
     status = EINVAL;
   }
 
+  if ((status == 0) && (conf->metrics_num > 1)) {
+    qsort(conf->metrics, conf->metrics_num, sizeof(*conf->metrics),
+          wha_metric_cmp);
+    for (size_t i = 1; i < conf->metrics_num; i++) {
+      if (wha_metric_cmp(conf->metrics + i - 1, conf->metrics + i) == 0) {
+        ERROR(
+            "write_homeassistant plugin: Multiple <Metric> blocks for \"%s\".",
+            conf->metrics[i].name);
+        status = EINVAL;
+        break;
+      }
+    }
+  }
+
   if (status != 0) {
     wha_free(conf);
     return status;
@@ -1024,11 +1159,15 @@ static int wha_config(oconfig_item_t *ci) {
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
 
-    if (strcasecmp("Node", child->key) == 0)
-      wha_config_node(child);
-    else
+    if (strcasecmp("Node", child->key) != 0) {
       ERROR("write_homeassistant plugin: Unknown config option: %s",
             child->key);
+      return EINVAL;
+    }
+
+    int status = wha_config_node(child);
+    if (status != 0)
+      return status;
   }
 
   return 0;
