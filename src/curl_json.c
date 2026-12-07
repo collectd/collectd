@@ -91,7 +91,6 @@ struct cj_s /* {{{ */
   long address_family;
   char *user;
   char *pass;
-  char *credentials;
   bool digest;
   bool verify_peer;
   bool verify_host;
@@ -118,7 +117,6 @@ typedef unsigned int yajl_len_t;
 #endif
 
 static int cj_read(user_data_t *ud);
-static int cj_init_curl(cj_t *db);
 static void cj_submit_impl(cj_t *db, cj_key_t *key, value_t *value);
 
 /* cj_submit is a function pointer to cj_submit_impl, allowing the unit-test to
@@ -394,7 +392,6 @@ static void cj_free(void *arg) /* {{{ */
     curl_easy_cleanup(db->curl);
   db->curl = NULL;
 
-  sfree(db->credentials);
   db->curl_errbuf[0] = '\0';
 
   if (db->tree != NULL)
@@ -571,27 +568,9 @@ static int cj_config_add_key(cj_t *db, /* {{{ */
   return 0;
 } /* }}} int cj_config_add_key */
 
-static int cj_recreate_curl(cj_t *db) /* {{{ */
-{
-  if (db == NULL)
-    return -1;
-
-  if (db->curl != NULL)
-    curl_easy_cleanup(db->curl);
-  db->curl = NULL;
-
-  sfree(db->credentials);
-  db->curl_errbuf[0] = '\0';
-
-  return cj_init_curl(db);
-} /* }}} int cj_recreate_curl */
-
 static int cj_init_curl(cj_t *db) /* {{{ */
 {
   CURL *curl = curl_easy_init();
-#ifndef HAVE_CURLOPT_USERNAME
-  char *credentials = NULL;
-#endif
 
   if (curl == NULL) {
     ERROR("curl_json plugin: curl_easy_init failed.");
@@ -615,22 +594,17 @@ static int cj_init_curl(cj_t *db) /* {{{ */
     curl_easy_setopt(curl, CURLOPT_PASSWORD,
                      (db->pass == NULL) ? "" : db->pass);
 #else
-    size_t credentials_size;
-
-    credentials_size = strlen(db->user) + 2;
-    if (db->pass != NULL)
-      credentials_size += strlen(db->pass);
-
-    credentials = malloc(credentials_size);
+    char *credentials =
+        ssnprintf_alloc("%s:%s", db->user, (db->pass == NULL) ? "" : db->pass);
     if (credentials == NULL) {
-      ERROR("curl_json plugin: malloc failed.");
+      ERROR("curl_json plugin: allocating credentials buffer failed.");
       curl_easy_cleanup(curl);
       return -1;
     }
 
-    snprintf(credentials, credentials_size, "%s:%s", db->user,
-             (db->pass == NULL) ? "" : db->pass);
     curl_easy_setopt(curl, CURLOPT_USERPWD, credentials);
+
+    sfree(credentials);
 #endif
 
     if (db->digest)
@@ -656,16 +630,23 @@ static int cj_init_curl(cj_t *db) /* {{{ */
 
   db->curl = curl;
 
-#ifdef HAVE_CURLOPT_USERNAME
-  sfree(db->credentials);
-  db->credentials = NULL;
-#else
-  sfree(db->credentials);
-  db->credentials = credentials;
-#endif
-
   return 0;
 } /* }}} int cj_init_curl */
+
+static int cj_recreate_curl(cj_t *db) /* {{{ */
+{
+  if (db == NULL)
+    return -1;
+
+  if (db->curl != NULL) {
+    curl_easy_cleanup(db->curl);
+    db->curl = NULL;
+  }
+
+  db->curl_errbuf[0] = '\0';
+
+  return cj_init_curl(db);
+} /* }}} int cj_recreate_curl */
 
 static int cj_config_add_url(oconfig_item_t *ci) /* {{{ */
 {
