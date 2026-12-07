@@ -45,6 +45,9 @@ static void sig_term_handler(int __attribute__((unused)) signal) {
   stop_collectd();
 }
 
+/* dummy SIGPIPE handler that will vanish on exec */
+static void sig_pipe_handler(int __attribute__((unused)) signal) {}
+
 static void sig_usr1_handler(int __attribute__((unused)) signal) {
   pthread_t thread;
   pthread_attr_t attr;
@@ -170,9 +173,16 @@ int main(int argc, char **argv) {
   /*
    * fork off child
    */
-  struct sigaction sig_chld_action = {.sa_handler = SIG_IGN};
-
-  sigaction(SIGCHLD, &sig_chld_action, NULL);
+  int status = sigaction(SIGCHLD,
+                         &(struct sigaction){
+                             .sa_handler = SIG_IGN,
+                         },
+                         NULL);
+  if (status != 0) {
+    ERROR("Error: Failed to install a signal handler for SIGCHLD: %s",
+          STRERRNO);
+    return 1;
+  }
 
   /*
    * Only daemonize if we're not being supervised
@@ -206,7 +216,7 @@ int main(int argc, char **argv) {
     close(1);
     close(0);
 
-    int status = open("/dev/null", O_RDWR);
+    status = open("/dev/null", O_RDWR);
     if (status != 0) {
       ERROR("Error: Could not connect `STDIN' to `/dev/null' (status %d)",
             status);
@@ -229,34 +239,22 @@ int main(int argc, char **argv) {
   }    /* if (config.daemonize) */
 #endif /* COLLECT_DAEMON */
 
-  struct sigaction sig_pipe_action = {.sa_handler = SIG_IGN};
-
-  sigaction(SIGPIPE, &sig_pipe_action, NULL);
-
   /*
    * install signal handlers
    */
-  struct sigaction sig_int_action = {.sa_handler = sig_int_handler};
-
-  if (sigaction(SIGINT, &sig_int_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal INT: %s",
-          STRERRNO);
-    return 1;
-  }
-
-  struct sigaction sig_term_action = {.sa_handler = sig_term_handler};
-
-  if (sigaction(SIGTERM, &sig_term_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal TERM: %s",
-          STRERRNO);
-    return 1;
-  }
-
-  struct sigaction sig_usr1_action = {.sa_handler = sig_usr1_handler};
-
-  if (sigaction(SIGUSR1, &sig_usr1_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal USR1: %s",
-          STRERRNO);
+  /* Dummy handler for SIGPIPE instead of ignoring the signal so that exec()ed
+   * sub-processes will not unexpectedly be run with SIGPIPE ignored. */
+  status =
+      sigaction(SIGPIPE, &(struct sigaction){.sa_handler = sig_pipe_handler},
+                NULL) ||
+      sigaction(SIGINT, &(struct sigaction){.sa_handler = sig_int_handler},
+                NULL) ||
+      sigaction(SIGTERM, &(struct sigaction){.sa_handler = sig_term_handler},
+                NULL) ||
+      sigaction(SIGUSR1, &(struct sigaction){.sa_handler = sig_usr1_handler},
+                NULL);
+  if (status != 0) {
+    ERROR("Error: Failed to install a signal handler: %s", STRERRNO);
     return 1;
   }
 
