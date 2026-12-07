@@ -46,8 +46,7 @@ static void sig_term_handler(int __attribute__((unused)) signal) {
 }
 
 /* dummy SIGPIPE handler that will vanish on exec */
-static void sig_pipe_handler(int __attribute__((unused)) signal) {
-}
+static void sig_pipe_handler(int __attribute__((unused)) signal) {}
 
 static void sig_usr1_handler(int __attribute__((unused)) signal) {
   pthread_t thread;
