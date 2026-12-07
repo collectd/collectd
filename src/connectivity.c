@@ -65,6 +65,13 @@
  * Messages about changes, which are sent by the kernel unasked, have zero. */
 #define LINK_DUMP_SEQ 1
 
+/* The replies to the RTM_GETLINK dump can be larger than
+ * MNL_SOCKET_BUFFER_SIZE, which is one page of at most 8 KiB, and a message
+ * which does not fit is lost. */
+#ifndef MNL_SOCKET_DUMP_SIZE /* libmnl < 1.0.4 */
+#define MNL_SOCKET_DUMP_SIZE 32768
+#endif
+
 #define CONNECTIVITY_DOMAIN_FIELD "domain"
 #define CONNECTIVITY_DOMAIN_VALUE "stateChange"
 #define CONNECTIVITY_EVENT_ID_FIELD "eventId"
@@ -473,6 +480,7 @@ static int connectivity_link_state(struct nlmsghdr *msg) {
     // The initial state of an interface is not a change of its state
     if (msg->nlmsg_seq == LINK_DUMP_SEQ && prev_status == LINK_STATE_UNKNOWN) {
       il->prev_status = il->status;
+      // Already handled, do not notify.
       il->sent = 1;
       break;
     }
@@ -526,7 +534,7 @@ static int read_event(int (*msg_handler)(struct nlmsghdr *)) {
 
     pthread_mutex_unlock(&connectivity_threads_lock);
 
-    char buf[32768];
+    char buf[MNL_SOCKET_DUMP_SIZE];
     int status = recv(nl_sock, buf, sizeof(buf), recv_flags);
 
     if (status < 0) {
