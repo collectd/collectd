@@ -1623,7 +1623,7 @@ static int ps_read_process(long pid, process_entry_t *ps, char *state) {
   return 0;
 } /* int ps_read_process (...) */
 
-static int procs_running(const char *buffer) {
+static int procs_running(char *buffer) {
   char id[] = "procs_running "; /* white space terminated */
 
   /* the data contains :
@@ -1648,7 +1648,7 @@ static int procs_running(const char *buffer) {
   return -1;
 }
 
-static int read_fork_rate(const char *buffer) {
+static int read_fork_rate(char *buffer) {
   char const *prefix = "processes ";
 
   char *processes = strstr(buffer, prefix);
@@ -1687,7 +1687,7 @@ static int dispatch_context_switch(counter_t value) {
   return err;
 }
 
-static int read_sys_ctxt_switch(const char *buffer) {
+static int read_sys_ctxt_switch(char *buffer) {
   char const *prefix = "ctxt ";
 
   char *processes = strstr(buffer, prefix);

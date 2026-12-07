@@ -470,7 +470,7 @@ static int bind_parse_generic_name_value(const char *xpath_expression, /* {{{ */
     return -1;
   }
 
-  int num_entries = 0;
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
@@ -549,7 +549,7 @@ static int bind_parse_generic_value_list(const char *xpath_expression, /* {{{ */
     return -1;
   }
 
-  int num_entries = 0;
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
@@ -609,7 +609,7 @@ static int bind_parse_generic_name_attr_value_list(
     return -1;
   }
 
-  int num_entries = 0;
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
