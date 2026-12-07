@@ -1744,6 +1744,15 @@ LoadPlugin connectivity
 
 interface(s) to monitor connect to.
 
+=item B<DispatchValues> B<false>|B<true>
+
+By default the plugin only sends a notification when the state of an interface
+changes. If set to B<true>, it additionally dispatches the current state of
+each monitored interface as a value in every interval, B<1> if the link is up
+and B<0> if it is down. The value uses the same identifier as the
+notifications, e.g. C<connectivity-eth0/gauge-interface_status>, so that write
+plugins receive the link state as a metric. Defaults to B<false>.
+
 =back
 
 =head2 Plugin C<conntrack>

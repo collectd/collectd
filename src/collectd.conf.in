@@ -414,6 +414,7 @@
 
 #<Plugin connectivity>
 #  Interface eth0
+#  DispatchValues false
 #</Plugin>
 
 #<Plugin cgroups>
