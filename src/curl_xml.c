@@ -79,7 +79,6 @@ struct cx_s /* {{{ */
   int address_family;
   char *user;
   char *pass;
-  char *credentials;
   bool digest;
   bool verify_peer;
   bool verify_host;
@@ -178,9 +177,11 @@ static void cx_free(void *arg) /* {{{ */
   if (db == NULL)
     return;
 
-  if (db->curl != NULL)
+  if (db->curl != NULL) {
     curl_easy_cleanup(db->curl);
-  db->curl = NULL;
+    db->curl = NULL;
+  }
+  db->curl_errbuf[0] = '\0';
 
   if (db->xpath_list != NULL)
     cx_xpath_list_free(db->xpath_list);
@@ -193,7 +194,6 @@ static void cx_free(void *arg) /* {{{ */
   sfree(db->url);
   sfree(db->user);
   sfree(db->pass);
-  sfree(db->credentials);
   sfree(db->cacert);
   sfree(db->post_body);
   curl_slist_free_all(db->headers);
@@ -534,6 +534,85 @@ static int cx_parse_xml(cx_t *db, char *xml) /* {{{ */
   return status;
 } /* }}} cx_parse_xml */
 
+/* Initialize db->curl */
+static int cx_init_curl(cx_t *db) /* {{{ */
+{
+  CURL *curl = curl_easy_init();
+  if (curl == NULL) {
+    ERROR("curl_xml plugin: curl_easy_init failed.");
+    return -1;
+  }
+
+  db->curl_errbuf[0] = '\0';
+
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cx_curl_callback);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, db);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, db->curl_errbuf);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 50L);
+  curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)db->address_family);
+
+  if (db->user != NULL) {
+#ifdef HAVE_CURLOPT_USERNAME
+    curl_easy_setopt(curl, CURLOPT_USERNAME, db->user);
+    curl_easy_setopt(curl, CURLOPT_PASSWORD,
+                     (db->pass == NULL) ? "" : db->pass);
+#else
+    char *credentials =
+        ssnprintf_alloc("%s:%s", db->user, (db->pass == NULL) ? "" : db->pass);
+    if (credentials == NULL) {
+      ERROR("curl_xml plugin: allocating credentials buffer failed.");
+      curl_easy_cleanup(curl);
+      return -1;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_USERPWD, credentials);
+    sfree(credentials);
+#endif
+
+    if (db->digest)
+      curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
+  }
+
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, db->verify_peer ? 1L : 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, db->verify_host ? 2L : 0L);
+  if (db->cacert != NULL)
+    curl_easy_setopt(curl, CURLOPT_CAINFO, db->cacert);
+  if (db->headers != NULL)
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, db->headers);
+  if (db->post_body != NULL)
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, db->post_body);
+
+#ifdef HAVE_CURLOPT_TIMEOUT_MS
+  if (db->timeout >= 0)
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)db->timeout);
+  else
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
+                     (long)CDTIME_T_TO_MS(plugin_get_interval()));
+#endif
+
+  db->curl = curl;
+
+  return 0;
+} /* }}} int cx_init_curl */
+
+static int cx_recreate_curl(cx_t *db) /* {{{ */
+{
+  if (db == NULL)
+    return -1;
+
+  if (db->curl != NULL) {
+    curl_easy_cleanup(db->curl);
+    db->curl = NULL;
+  }
+
+  db->curl_errbuf[0] = '\0';
+
+  return cx_init_curl(db);
+} /* }}} int cx_recreate_curl */
+
 static int cx_read(user_data_t *ud) /* {{{ */
 {
   if ((ud == NULL) || (ud->data == NULL)) {
@@ -545,7 +624,14 @@ static int cx_read(user_data_t *ud) /* {{{ */
   char *url;
   cx_t *db = (cx_t *)ud->data;
 
+  if (db->curl == NULL) {
+    int status = cx_init_curl(db);
+    if (status != 0)
+      return -1;
+  }
+
   db->buffer_fill = 0;
+  db->curl_errbuf[0] = '\0';
 
   curl_easy_setopt(db->curl, CURLOPT_URL, db->url);
 
@@ -553,6 +639,11 @@ static int cx_read(user_data_t *ud) /* {{{ */
   if (status != CURLE_OK) {
     ERROR("curl_xml plugin: curl_easy_perform failed with status %i: %s (%s)",
           status, db->curl_errbuf, db->url);
+
+    if ((status == CURLE_COULDNT_RESOLVE_HOST) ||
+        (status == CURLE_COULDNT_RESOLVE_PROXY))
+      cx_recreate_curl(db);
+
     return -1;
   }
   if (db->stats != NULL)
@@ -715,71 +806,6 @@ static int cx_config_add_namespace(cx_t *db, /* {{{ */
   db->namespaces_num++;
   return 0;
 } /* }}} int cx_config_add_namespace */
-
-/* Initialize db->curl */
-static int cx_init_curl(cx_t *db) /* {{{ */
-{
-  db->curl = curl_easy_init();
-  if (db->curl == NULL) {
-    ERROR("curl_xml plugin: curl_easy_init failed.");
-    return -1;
-  }
-
-  curl_easy_setopt(db->curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(db->curl, CURLOPT_WRITEFUNCTION, cx_curl_callback);
-  curl_easy_setopt(db->curl, CURLOPT_WRITEDATA, db);
-  curl_easy_setopt(db->curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
-  curl_easy_setopt(db->curl, CURLOPT_ERRORBUFFER, db->curl_errbuf);
-  curl_easy_setopt(db->curl, CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(db->curl, CURLOPT_MAXREDIRS, 50L);
-  curl_easy_setopt(db->curl, CURLOPT_IPRESOLVE, (long)db->address_family);
-
-  if (db->user != NULL) {
-#ifdef HAVE_CURLOPT_USERNAME
-    curl_easy_setopt(db->curl, CURLOPT_USERNAME, db->user);
-    curl_easy_setopt(db->curl, CURLOPT_PASSWORD,
-                     (db->pass == NULL) ? "" : db->pass);
-#else
-    size_t credentials_size;
-
-    credentials_size = strlen(db->user) + 2;
-    if (db->pass != NULL)
-      credentials_size += strlen(db->pass);
-
-    db->credentials = malloc(credentials_size);
-    if (db->credentials == NULL) {
-      ERROR("curl_xml plugin: malloc failed.");
-      return -1;
-    }
-
-    snprintf(db->credentials, credentials_size, "%s:%s", db->user,
-             (db->pass == NULL) ? "" : db->pass);
-    curl_easy_setopt(db->curl, CURLOPT_USERPWD, db->credentials);
-#endif
-
-    if (db->digest)
-      curl_easy_setopt(db->curl, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
-  }
-
-  curl_easy_setopt(db->curl, CURLOPT_SSL_VERIFYPEER, db->verify_peer ? 1L : 0L);
-  curl_easy_setopt(db->curl, CURLOPT_SSL_VERIFYHOST, db->verify_host ? 2L : 0L);
-  if (db->cacert != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_CAINFO, db->cacert);
-  if (db->headers != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_HTTPHEADER, db->headers);
-  if (db->post_body != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_POSTFIELDS, db->post_body);
-
-#ifdef HAVE_CURLOPT_TIMEOUT_MS
-  if (db->timeout >= 0)
-    curl_easy_setopt(db->curl, CURLOPT_TIMEOUT_MS, (long)db->timeout);
-  else
-    curl_easy_setopt(db->curl, CURLOPT_TIMEOUT_MS,
-                     (long)CDTIME_T_TO_MS(plugin_get_interval()));
-#endif
-
-  return 0;
-} /* }}} int cx_init_curl */
 
 static int cx_config_add_url(oconfig_item_t *ci) /* {{{ */
 {

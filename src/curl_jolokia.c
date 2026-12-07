@@ -98,7 +98,6 @@ struct cjo_s /* {{{ */
   char *url;
   char *user;
   char *pass;
-  char *credentials;
 
   const cjo_bean_t *match_this_bean;
   cjo_attribute_values_t *curr_attribute_value; /* points to the pool below. */
@@ -459,59 +458,79 @@ static size_t cjo_curl_callback(void *buf, /* {{{ */
 
 static int cjo_init_curl(cjo_t *db) /* {{{ */
 {
-  db->curl = curl_easy_init();
-  if (db->curl == NULL) {
+  CURL *curl = curl_easy_init();
+  if (curl == NULL) {
     ERROR("curl_jolokia plugin: curl_easy_init failed.");
     return -1;
   }
 
-  curl_easy_setopt(db->curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(db->curl, CURLOPT_WRITEFUNCTION, cjo_curl_callback);
-  curl_easy_setopt(db->curl, CURLOPT_WRITEDATA, db);
-  curl_easy_setopt(db->curl, CURLOPT_USERAGENT,
-                   PACKAGE_NAME "/" PACKAGE_VERSION);
-  curl_easy_setopt(db->curl, CURLOPT_ERRORBUFFER, db->curl_errbuf);
-  curl_easy_setopt(db->curl, CURLOPT_URL, db->url);
+  db->curl_errbuf[0] = '\0';
+
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cjo_curl_callback);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, db);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, PACKAGE_NAME "/" PACKAGE_VERSION);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, db->curl_errbuf);
+  curl_easy_setopt(curl, CURLOPT_URL, db->url);
 
   if (db->user != NULL) {
-    size_t credentials_size;
-
-    credentials_size = strlen(db->user) + 2;
-    if (db->pass != NULL)
-      credentials_size += strlen(db->pass);
-
-    db->credentials = (char *)calloc(1, credentials_size);
-    if (db->credentials == NULL) {
-      ERROR("curl_jolokia plugin: calloc failed.");
+#ifdef HAVE_CURLOPT_USERNAME
+    curl_easy_setopt(curl, CURLOPT_USERNAME, db->user);
+    curl_easy_setopt(curl, CURLOPT_PASSWORD,
+                     (db->pass == NULL) ? "" : db->pass);
+#else
+    char *credentials =
+        ssnprintf_alloc("%s:%s", db->user, (db->pass == NULL) ? "" : db->pass);
+    if (credentials == NULL) {
+      ERROR("curl_jolokia plugin: allocating credentials buffer failed.");
+      curl_easy_cleanup(curl);
       return -1;
     }
 
-    snprintf(db->credentials, credentials_size, "%s:%s", db->user,
-             (db->pass == NULL) ? "" : db->pass);
-    curl_easy_setopt(db->curl, CURLOPT_USERPWD, db->credentials);
+    curl_easy_setopt(curl, CURLOPT_USERPWD, credentials);
+    sfree(credentials);
+#endif
   }
 
-  curl_easy_setopt(db->curl, CURLOPT_SSL_VERIFYPEER, (long)db->verify_peer);
-  curl_easy_setopt(db->curl, CURLOPT_SSL_VERIFYHOST, db->verify_host ? 2L : 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, (long)db->verify_peer);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, db->verify_host ? 2L : 0L);
   if (db->cacert != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_CAINFO, db->cacert);
+    curl_easy_setopt(curl, CURLOPT_CAINFO, db->cacert);
   if (db->headers != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_HTTPHEADER, db->headers);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, db->headers);
   if (db->post_body != NULL)
-    curl_easy_setopt(db->curl, CURLOPT_POSTFIELDS, db->post_body);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, db->post_body);
 
 #ifdef HAVE_CURLOPT_TIMEOUT_MS
   if (db->timeout >= 0)
-    curl_easy_setopt(db->curl, CURLOPT_TIMEOUT_MS, (long)db->timeout);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)db->timeout);
   else if (db->interval > 0)
-    curl_easy_setopt(db->curl, CURLOPT_TIMEOUT_MS,
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
                      (long)CDTIME_T_TO_MS(db->interval));
   else
-    curl_easy_setopt(db->curl, CURLOPT_TIMEOUT_MS,
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
                      (long)CDTIME_T_TO_MS(plugin_get_interval()));
 #endif
+
+  db->curl = curl;
+
   return 0;
 } /* }}} int cjo_init_curl */
+
+static int cjo_recreate_curl(cjo_t *db) /* {{{ */
+{
+  if (db == NULL)
+    return -1;
+
+  if (db->curl != NULL) {
+    curl_easy_cleanup(db->curl);
+    db->curl = NULL;
+  }
+
+  db->curl_errbuf[0] = '\0';
+
+  return cjo_init_curl(db);
+} /* }}} int cjo_recreate_curl */
 
 static int cjo_sock_perform(cjo_t *db) /* {{{ */
 {
@@ -552,9 +571,16 @@ static int cjo_sock_perform(cjo_t *db) /* {{{ */
 
 static int cjo_curl_perform(cjo_t *db) /* {{{ */
 {
+  if (db->curl == NULL) {
+    int status = cjo_init_curl(db);
+    if (status != 0)
+      return -1;
+  }
 
   char *url = NULL;
 
+  db->curl_errbuf[0] = '\0';
+  curl_easy_setopt(db->curl, CURLOPT_URL, db->url);
   curl_easy_getinfo(db->curl, CURLINFO_EFFECTIVE_URL, &url);
 
   size_t len = db->post_body_len;
@@ -568,8 +594,13 @@ static int cjo_curl_perform(cjo_t *db) /* {{{ */
   if (status != CURLE_OK) {
     ERROR(
         "curl_jolokia plugin: curl_easy_perform failed with status %i: %s (%s)",
-        status, db->curl_errbuf, (url != NULL) ? url : "<null>");
+        status, db->curl_errbuf, (url != NULL) ? url : db->url);
     cjo_release_buffercontent(&db->replybuffer);
+
+    if ((status == CURLE_COULDNT_RESOLVE_HOST) ||
+        (status == CURLE_COULDNT_RESOLVE_PROXY))
+      cjo_recreate_curl(db);
+
     return -1;
   }
 
@@ -884,9 +915,11 @@ static void cjo_free(void *arg) /* {{{ */
   if (db == NULL)
     return;
 
-  if (db->curl != NULL)
+  if (db->curl != NULL) {
     curl_easy_cleanup(db->curl);
-  db->curl = NULL;
+    db->curl = NULL;
+  }
+  db->curl_errbuf[0] = '\0';
 
   cjo_destroy_bean_configs(db->bean_configs);
   db->bean_configs = NULL;
@@ -898,7 +931,6 @@ static void cjo_free(void *arg) /* {{{ */
   sfree(db->url);
   sfree(db->user);
   sfree(db->pass);
-  sfree(db->credentials);
   sfree(db->cacert);
   sfree(db->post_body);
   sfree(db->attributepool);
