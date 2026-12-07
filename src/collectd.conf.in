@@ -2036,9 +2036,14 @@
 #		TLSProtocol "tlsv1.2"
 #		CipherSuite "ciphers"
 #		<Type "gauge">
-#			Unit "ppm"
-#			DeviceClass "carbon_dioxide"
-#			Binary false
+#			Plugin "connectivity"
+#			TypeInstance "interface_status"
+#			Unit ""
+#			DeviceClass "connectivity"
+#			Binary true
+#			AccuracyDecimals 0
+#			IDFormat "connectivity_%{plugin_instance}"
+#			EntityNameFormat "%{plugin_instance}"
 #		</Type>
 #	</Node>
 #</Plugin>

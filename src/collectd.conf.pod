@@ -11204,8 +11204,8 @@ Values of the C<bool> type, and of the types configured so (see B<Type> below),
 are announced as I<binary sensors> instead, below C<binary_sensor> rather than
 C<sensor>, and their state is published as C<1> if the value is not zero and
 C<0> if it is. So is the link state that the I<connectivity plugin> dispatches
-with its B<DispatchValues> option, with the device class C<connectivity> and
-named after the interface:
+with its B<DispatchValues> option, for which a B<Type> block is built in which
+sets the device class C<connectivity> and names it after the interface:
 
  <DiscoveryPrefix>/binary_sensor/<host>/connectivity_<interface>/config
 
@@ -11291,8 +11291,8 @@ B<homeassistant>.
 Controls whether C<DERIVE> and C<COUNTER> metrics are converted to a I<rate>
 before sending. Defaults to B<true>. Rates and C<GAUGE> values are announced
 with the state class C<measurement>. Calculated rates are rounded to two
-decimal places and announced with a matching suggested display precision. If set to B<false>, the
-counter values are published as they are and announced with the state class
+decimal places unless configured otherwise (see B<AccuracyDecimals> below). If
+set to B<false>, the counter values are published as they are and announced with the state class
 C<total_increasing>, or C<total> in the case of C<DERIVE>, which may decrease.
 
 =item B<Retain> B<false>|B<true>
@@ -11337,28 +11337,45 @@ Only valid if B<CACert> is set.
 
 =item E<lt>B<Type> I<Name>E<gt>
 
-Sets the unit of measurement and the device class that sensors of the type
-I<Name> (see L<types.db(5)>) are announced with. The plugin knows these for a
+Sets how values of the type I<Name> (see L<types.db(5)>) are announced, e.g.
+the unit of measurement and the device class. The plugin knows these for a
 number of common types, such as C<temperature>, C<percent>, C<memory> and
 C<if_octets>, and for some types as they are used by one plugin, e.g. the
 charge of a battery reported by the I<battery> and I<nut> plugins; sensors of
-other types are announced without a unit unless configured here. What is
-configured here applies to all values of the type, whichever plugin they are
-from. For C<DERIVE> and C<COUNTER> types the built-in units describe
-the rate and are therefore only used if B<StoreRates> is enabled, while units
-configured here are used as they are.
+other types are announced without a unit unless configured here. For C<DERIVE>
+and C<COUNTER> types the built-in units describe the rate and are therefore
+only used if B<StoreRates> is enabled, while units configured here are used as
+they are.
+
+A block applies to all values of the type unless B<Plugin> or B<TypeInstance>
+restrict it, and there may be several blocks for the same type which differ in
+these. The most specific block applies to a value: one with B<Plugin> rather
+than one with only B<TypeInstance>, and either rather than one with neither.
+That holds for what is built in as well, so a block for all values of a type
+does not change the values of one plugin for which a more specific block is
+built in. Options which are not given in a block keep what is built in for the
+same B<Plugin> and B<TypeInstance>, if anything.
 
 =over 4
 
+=item B<Plugin> I<Plugin>
+
+Only apply this block to values of the plugin I<Plugin>.
+
+=item B<TypeInstance> I<TypeInstance>
+
+Only apply this block to values with the type instance I<TypeInstance>.
+
 =item B<Unit> I<Unit>
 
-The unit of measurement, e.g. C<W>.
+The unit of measurement, e.g. C<W>. An empty string announces the sensor
+without a unit.
 
 =item B<DeviceClass> I<Class>
 
 The I<Home Assistant> device class of the sensor, e.g. C<power>. I<Home
 Assistant> only accepts a device class together with a unit that is valid for
-it.
+it. An empty string announces the sensor without a device class.
 
 =item B<Binary> B<false>|B<true>
 
@@ -11367,6 +11384,40 @@ sensor>, which is on if the value is not zero, rather than as a number. A
 binary sensor has no unit, and B<DeviceClass> is one of those I<Home Assistant>
 knows for binary sensors, e.g. C<problem>. Defaults to B<false>, except for the
 C<bool> type.
+
+=item B<AccuracyDecimals> I<Decimals>
+
+Rounds C<GAUGE> values and rates to I<Decimals> decimal places, between B<0>
+and B<15>, and announces that as the suggested display precision. This is what
+C<accuracy_decimals> is for an I<ESPHome> sensor. Values which only differ
+beyond that are published as the same state, rather than as a change which
+consumers would record and act on. Trailing zeros are not published. By
+default, C<GAUGE> values are published as they are and rates are rounded to
+B<2> decimal places. Raw counter values are not affected.
+
+=item B<IDFormat> I<Format>
+
+=item B<EntityNameFormat> I<Format>
+
+Set the object ID and the name of the entity. By default both are made of the
+whole identifier of the value, e.g. C<sensors_coretemp-isa-0000_temperature_temp1>
+and C<sensors-coretemp-isa-0000 temperature-temp1>. In I<Format>, the
+placeholders C<%{host}>, C<%{plugin}>, C<%{plugin_instance}>, C<%{type}>,
+C<%{type_instance}> and C<%{ds_name}> are replaced with the fields of the
+value and the name of the data source. The object ID has to be unique among
+the values of a host, so for a type with more than one data source it needs
+C<%{ds_name}>. Characters which are not allowed in an object ID are replaced
+with underscores. For example, this is the block which is built in for the
+link state:
+
+ <Type "gauge">
+   Plugin "connectivity"
+   TypeInstance "interface_status"
+   DeviceClass "connectivity"
+   Binary true
+   IDFormat "connectivity_%{plugin_instance}"
+   EntityNameFormat "%{plugin_instance}"
+ </Type>
 
 =back
 

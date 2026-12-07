@@ -2298,7 +2298,8 @@ write_homeassistant_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDF
 write_homeassistant_la_LIBADD = $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm
 
 test_plugin_write_homeassistant_SOURCES = src/write_homeassistant_test.c \
-	src/daemon/configfile.c src/daemon/types_list.c
+	src/daemon/configfile.c src/daemon/types_list.c \
+	src/daemon/utils_subst.c
 test_plugin_write_homeassistant_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
 test_plugin_write_homeassistant_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
 test_plugin_write_homeassistant_LDADD = liboconfig.la libplugin_mock.la libavltree.la $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm

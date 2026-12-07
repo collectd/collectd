@@ -37,6 +37,7 @@ static wha_conf_t conf = {
     .topic_prefix = "collectd",
     .discovery_prefix = "homeassistant",
     .availability_topic = "collectd/example.com/status",
+    .store_rates = true,
     .types = user_types,
     .types_num = STATIC_ARRAY_SIZE(user_types),
 };
@@ -130,7 +131,7 @@ DEF_TEST(discovery) {
 
   /* Built-in unit and device class. */
   CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &conf, &ds_temperature,
-                                  &vl_temperature, 0, /* is_rate = */ true));
+                                  &vl_temperature, 0));
   EXPECT_EQ_STR("{\"name\":\"sensors-coretemp-isa-0000 temperature-temp1\","
                 "\"unique_id\":\"collectd_host_example_com_"
                 "sensors_coretemp-isa-0000_temperature_temp1\","
@@ -149,8 +150,8 @@ DEF_TEST(discovery) {
                 buf);
 
   /* The type is left out of the name if it equals the plugin. */
-  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &conf, &ds_memory,
-                                  &vl_memory, 0, /* is_rate = */ true));
+  CHECK_ZERO(
+      wha_format_discovery(buf, sizeof(buf), &conf, &ds_memory, &vl_memory, 0));
   OK(strstr(buf, "{\"name\":\"memory used\",") == buf);
   OK(strstr(buf,
             "\"unit_of_measurement\":\"B\",\"device_class\":\"data_size\"") !=
@@ -158,7 +159,7 @@ DEF_TEST(discovery) {
 
   /* Strings are escaped; a configured type takes precedence. */
   CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &conf, &ds_if_octets,
-                                  &vl_if_octets, 1, /* is_rate = */ true));
+                                  &vl_if_octets, 1));
   OK(strstr(buf, "{\"name\":\"interface-eth+0#\\\"x\\\" if_octets tx\",") ==
      buf);
   OK(strstr(buf, "\"state_topic\":\"collectd/host.example.com/"
@@ -172,8 +173,10 @@ DEF_TEST(discovery) {
   /* Built-in units describe rates, so they don't apply to raw counters. */
   wha_conf_t no_types = conf;
   no_types.types_num = 0;
-  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &no_types, &ds_if_octets,
-                                  &vl_if_octets, 0, /* is_rate = */ false));
+  wha_conf_t raw = no_types;
+  raw.store_rates = false;
+  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &raw, &ds_if_octets,
+                                  &vl_if_octets, 0));
   OK(strstr(buf, "\"state_class\":\"total\",\"expire_after\"") != NULL);
 
   /* Unlike a DERIVE, a COUNTER never decreases. */
@@ -182,8 +185,8 @@ DEF_TEST(discovery) {
   value_list_t vl_counter = vl_memory;
   vl_counter.values = &(value_t){.counter = 42};
   sstrncpy(vl_counter.type, "counter", sizeof(vl_counter.type));
-  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &no_types, &ds_counter,
-                                  &vl_counter, 0, /* is_rate = */ false));
+  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &raw, &ds_counter,
+                                  &vl_counter, 0));
   OK(strstr(buf, "\"state_class\":\"total_increasing\",\"expire_after\"") !=
      NULL);
 
@@ -192,18 +195,17 @@ DEF_TEST(discovery) {
   value_list_t vl_if_packets = vl_if_octets;
   sstrncpy(vl_if_packets.type, "if_packets", sizeof(vl_if_packets.type));
   CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &no_types, &ds_if_packets,
-                                  &vl_if_packets, 0, /* is_rate = */ true));
+                                  &vl_if_packets, 0));
   OK(strstr(buf, "\"state_class\":\"measurement\","
                  "\"unit_of_measurement\":\"packets/s\","
                  "\"suggested_display_precision\":2,") != NULL);
   CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &no_types, &ds_if_octets,
-                                  &vl_if_octets, 0, /* is_rate = */ true));
+                                  &vl_if_octets, 0));
   OK(strstr(buf, "\"unit_of_measurement\":\"B/s\","
                  "\"device_class\":\"data_rate\",") != NULL);
 
-  EXPECT_EQ_INT(ENOBUFS,
-                wha_format_discovery(buf, 128, &conf, &ds_memory, &vl_memory, 0,
-                                     /* is_rate = */ true));
+  EXPECT_EQ_INT(ENOBUFS, wha_format_discovery(buf, 128, &conf, &ds_memory,
+                                              &vl_memory, 0));
 
   return 0;
 }
@@ -248,7 +250,8 @@ DEF_TEST(lookup_type) {
     sstrncpy(vl.type_instance, cases[i].type_instance,
              sizeof(vl.type_instance));
 
-    wha_type_t const *t = wha_lookup_type(&no_types, &vl, /* is_rate = */ true);
+    wha_type_t const *t =
+        wha_lookup_type(&no_types, &vl, WHA_STATE_CLASS_MEASUREMENT);
     printf("# %s/%s-%s\n", cases[i].plugin, cases[i].type,
            cases[i].type_instance);
     if (cases[i].unit == NULL) {
@@ -265,7 +268,8 @@ DEF_TEST(lookup_type) {
 
   /* A configured type applies whatever the plugin is. */
   value_list_t vl = {.plugin = "battery", .type = "gauge"};
-  wha_type_t const *t = wha_lookup_type(&conf, &vl, /* is_rate = */ true);
+  wha_type_t const *t =
+      wha_lookup_type(&conf, &vl, WHA_STATE_CLASS_MEASUREMENT);
   OK(t != NULL);
   EXPECT_EQ_STR("ppm", t->unit);
 
@@ -288,7 +292,8 @@ DEF_TEST(binary_sensor) {
       .type_instance = "interface_status",
   };
 
-  EXPECT_EQ_INT(WHA_KIND_LINK, wha_entity_kind(&conf, &ds_gauge, &vl_link, 0));
+  EXPECT_EQ_INT(WHA_KIND_BINARY,
+                wha_entity_kind(&conf, &ds_gauge, &vl_link, 0));
   CHECK_ZERO(wha_format_discovery_topic(buf, sizeof(buf), &conf, &ds_gauge,
                                         &vl_link, 0));
   EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com/"
@@ -296,8 +301,8 @@ DEF_TEST(binary_sensor) {
                 buf);
 
   /* The unit configured for "gauge" does not apply. */
-  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &conf, &ds_gauge, &vl_link,
-                                  0, /* is_rate = */ true));
+  CHECK_ZERO(
+      wha_format_discovery(buf, sizeof(buf), &conf, &ds_gauge, &vl_link, 0));
   EXPECT_EQ_STR("{\"name\":\"eth0\","
                 "\"unique_id\":\"collectd_host_example_com_connectivity_eth0\","
                 "\"state_topic\":\"collectd/host.example.com/connectivity-eth0/"
@@ -337,8 +342,8 @@ DEF_TEST(binary_sensor) {
   EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com/"
                 "mysql_bool_slave-sql-running/config",
                 buf);
-  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &conf, &ds_bool, &vl_bool,
-                                  0, /* is_rate = */ true));
+  CHECK_ZERO(
+      wha_format_discovery(buf, sizeof(buf), &conf, &ds_bool, &vl_bool, 0));
   OK(strstr(buf, "\"payload_on\":\"1\",\"payload_off\":\"0\","
                  "\"expire_after\":20,") != NULL);
   OK(strstr(buf, "state_class") == NULL);
@@ -353,7 +358,7 @@ DEF_TEST(binary_sensor) {
   EXPECT_EQ_INT(WHA_KIND_BINARY,
                 wha_entity_kind(&binary_conf, &ds_memory, &vl_memory, 0));
   CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &binary_conf, &ds_memory,
-                                  &vl_memory, 0, /* is_rate = */ true));
+                                  &vl_memory, 0));
   OK(strstr(buf, "\"payload_on\":\"1\",\"payload_off\":\"0\","
                  "\"device_class\":\"problem\",\"expire_after\"") != NULL);
   OK(strstr(buf, "unit_of_measurement") == NULL);
@@ -369,27 +374,28 @@ DEF_TEST(binary_sensor) {
 
 DEF_TEST(value) {
   char buf[64];
-  bool is_rate = false;
+  wha_conf_t no_types = conf;
+  no_types.types_num = 0;
+  wha_conf_t raw = no_types;
+  raw.store_rates = false;
 
-  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &ds_temperature,
-                              &vl_temperature, 0, NULL, &is_rate));
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &conf, &ds_temperature,
+                              &vl_temperature, 0, NULL));
   EXPECT_EQ_STR("21.5", buf);
-  OK(is_rate);
 
   /* Raw counter. */
-  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &ds_if_octets, &vl_if_octets, 1,
-                              NULL, &is_rate));
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &raw, &ds_if_octets,
+                              &vl_if_octets, 1, NULL));
   EXPECT_EQ_STR("2000", buf);
-  OK(!is_rate);
 
   /* Rate; not available until there are two values. */
   gauge_t rates[] = {12.5, NAN};
-  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &ds_if_octets, &vl_if_octets, 0,
-                              rates, &is_rate));
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &no_types, &ds_if_octets,
+                              &vl_if_octets, 0, rates));
   EXPECT_EQ_STR("12.5", buf);
-  OK(is_rate);
-  EXPECT_EQ_INT(ENOENT, wha_format_value(buf, sizeof(buf), &ds_if_octets,
-                                         &vl_if_octets, 1, rates, &is_rate));
+  EXPECT_EQ_INT(ENOENT,
+                wha_format_value(buf, sizeof(buf), &no_types, &ds_if_octets,
+                                 &vl_if_octets, 1, rates));
 
   /* Rates are rounded to two decimals, without trailing zeros. */
   struct {
@@ -408,15 +414,147 @@ DEF_TEST(value) {
   };
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
     rates[0] = cases[i].rate;
-    CHECK_ZERO(wha_format_value(buf, sizeof(buf), &ds_if_octets, &vl_if_octets,
-                                0, rates, &is_rate));
+    CHECK_ZERO(wha_format_value(buf, sizeof(buf), &no_types, &ds_if_octets,
+                                &vl_if_octets, 0, rates));
     EXPECT_EQ_STR(cases[i].want, buf);
   }
 
+  /* Gauges are published as they are, */
+  value_list_t vl_noisy = vl_temperature;
+  vl_noisy.values = &(value_t){.gauge = 21.4567};
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &conf, &ds_temperature,
+                              &vl_noisy, 0, NULL));
+  EXPECT_EQ_STR("21.4567", buf);
+
+  /* unless the number of decimals is configured, for gauges and rates. */
+  wha_type_t accuracy_types[] = {
+      {"if_octets", "B/s", "data_rate", .has_accuracy_decimals = true,
+       .accuracy_decimals = 0},
+      {"temperature", "°C", "temperature", .has_accuracy_decimals = true,
+       .accuracy_decimals = 1},
+  };
+  wha_conf_t accuracy = conf;
+  accuracy.types = accuracy_types;
+  accuracy.types_num = STATIC_ARRAY_SIZE(accuracy_types);
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &accuracy, &ds_temperature,
+                              &vl_noisy, 0, NULL));
+  EXPECT_EQ_STR("21.5", buf);
+  rates[0] = 136.400599062019;
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &accuracy, &ds_if_octets,
+                              &vl_if_octets, 0, rates));
+  EXPECT_EQ_STR("136", buf);
+
+  /* It is announced as the precision to display as well. */
+  char payload[WHA_PAYLOAD_SIZE];
+  CHECK_ZERO(wha_format_discovery(payload, sizeof(payload), &accuracy,
+                                  &ds_temperature, &vl_noisy, 0));
+  OK(strstr(payload, "\"suggested_display_precision\":1,") != NULL);
+  CHECK_ZERO(wha_format_discovery(payload, sizeof(payload), &accuracy,
+                                  &ds_if_octets, &vl_if_octets, 0));
+  OK(strstr(payload, "\"suggested_display_precision\":0,") != NULL);
+  CHECK_ZERO(wha_format_discovery(payload, sizeof(payload), &conf,
+                                  &ds_temperature, &vl_noisy, 0));
+  OK(strstr(payload, "suggested_display_precision") == NULL);
+
+  /* It does not apply to raw counters. */
+  accuracy.store_rates = false;
+  CHECK_ZERO(wha_format_value(buf, sizeof(buf), &accuracy, &ds_if_octets,
+                              &vl_if_octets, 1, NULL));
+  EXPECT_EQ_STR("2000", buf);
+
   value_list_t vl_nan = vl_temperature;
   vl_nan.values = &(value_t){.gauge = NAN};
-  EXPECT_EQ_INT(ENOENT, wha_format_value(buf, sizeof(buf), &ds_temperature,
-                                         &vl_nan, 0, NULL, &is_rate));
+  EXPECT_EQ_INT(ENOENT, wha_format_value(buf, sizeof(buf), &conf,
+                                         &ds_temperature, &vl_nan, 0, NULL));
+
+  return 0;
+}
+
+DEF_TEST(state_class) {
+  EXPECT_EQ_INT(WHA_STATE_CLASS_MEASUREMENT,
+                wha_state_class(DS_TYPE_GAUGE, false));
+  EXPECT_EQ_INT(WHA_STATE_CLASS_MEASUREMENT,
+                wha_state_class(DS_TYPE_DERIVE, true));
+  EXPECT_EQ_INT(WHA_STATE_CLASS_TOTAL, wha_state_class(DS_TYPE_DERIVE, false));
+  EXPECT_EQ_INT(WHA_STATE_CLASS_TOTAL_INCREASING,
+                wha_state_class(DS_TYPE_COUNTER, false));
+  EXPECT_EQ_INT(WHA_STATE_CLASS_TOTAL_INCREASING,
+                wha_state_class(DS_TYPE_ABSOLUTE, false));
+
+  return 0;
+}
+
+/* wha_find_type() does a binary search. */
+DEF_TEST(builtin_types_sorted) {
+  for (size_t i = 1; i < STATIC_ARRAY_SIZE(wha_builtin_types); i++) {
+    printf("# %s\n", wha_builtin_types[i].type);
+    OK(wha_type_cmp(wha_builtin_types + i - 1, wha_builtin_types + i) < 0);
+  }
+
+  return 0;
+}
+
+DEF_TEST(formats) {
+  char buf[WHA_PAYLOAD_SIZE];
+
+  /* The most specific block applies; what is built in for the link state is
+   * more specific than a block for all gauges, but not than one for it. */
+  wha_type_t types[] = {
+      {"gauge", NULL, "plug", .binary = true, .plugin = "connectivity",
+       .type_instance = "interface_status",
+       .id_format = "link_%{plugin_instance}",
+       .name_format = "Link %{plugin_instance}"},
+      {"gauge", "ppm", "carbon_dioxide"},
+      {"if_octets", "B/s", "data_rate", .plugin = "interface",
+       .id_format = "%{plugin}_%{plugin_instance}_%{ds_name}",
+       .name_format = "%{host} %{type} %{ds_name}%{type_instance}"},
+  };
+  wha_conf_t fmt = conf;
+  fmt.types = types;
+  fmt.types_num = STATIC_ARRAY_SIZE(types);
+  for (size_t i = 1; i < STATIC_ARRAY_SIZE(types); i++)
+    OK(wha_type_cmp(types + i - 1, types + i) < 0);
+
+  data_set_t ds_gauge = {"gauge", 1, dsrc_gauge};
+  value_list_t vl_link = {
+      .values = &(value_t){.gauge = 1},
+      .values_len = 1,
+      .interval = TIME_T_TO_CDTIME_T_STATIC(10),
+      .host = "host.example.com",
+      .plugin = "connectivity",
+      .plugin_instance = "eth0",
+      .type = "gauge",
+      .type_instance = "interface_status",
+  };
+  CHECK_ZERO(wha_format_discovery_topic(buf, sizeof(buf), &fmt, &ds_gauge,
+                                        &vl_link, 0));
+  EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com/link_eth0/config",
+                buf);
+  CHECK_ZERO(
+      wha_format_discovery(buf, sizeof(buf), &fmt, &ds_gauge, &vl_link, 0));
+  OK(strstr(buf,
+            "{\"name\":\"Link eth0\","
+            "\"unique_id\":\"collectd_host_example_com_link_eth0\",") == buf);
+  OK(strstr(buf, "\"device_class\":\"plug\"") != NULL);
+
+  /* Each data source needs an ID of its own. */
+  CHECK_ZERO(wha_format_discovery_topic(buf, sizeof(buf), &fmt, &ds_if_octets,
+                                        &vl_if_octets, 1));
+  EXPECT_EQ_STR("homeassistant/sensor/host_example_com/"
+                "interface_eth_0__x__tx/config",
+                buf);
+  CHECK_ZERO(wha_format_discovery(buf, sizeof(buf), &fmt, &ds_if_octets,
+                                  &vl_if_octets, 1));
+  OK(strstr(buf, "{\"name\":\"host.example.com if_octets tx\",") == buf);
+
+  /* Other plugins keep the default ID and name. */
+  value_list_t vl_other = vl_if_octets;
+  sstrncpy(vl_other.plugin, "netlink", sizeof(vl_other.plugin));
+  CHECK_ZERO(wha_format_discovery_topic(buf, sizeof(buf), &fmt, &ds_if_octets,
+                                        &vl_other, 1));
+  EXPECT_EQ_STR("homeassistant/sensor/host_example_com/"
+                "netlink_eth_0__x__if_octets_tx/config",
+                buf);
 
   return 0;
 }
@@ -439,6 +577,9 @@ int main(void) {
   RUN_TEST(lookup_type);
   RUN_TEST(binary_sensor);
   RUN_TEST(value);
+  RUN_TEST(state_class);
+  RUN_TEST(builtin_types_sorted);
+  RUN_TEST(formats);
   RUN_TEST(json_string);
 
   END_TEST;
