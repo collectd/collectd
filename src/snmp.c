@@ -168,18 +168,18 @@ static int csnmp_oid_suffix(oid_t *dst, oid_t const *src, oid_t const *root) {
   return 0;
 }
 
-static bool csnmp_suffix_within(oid_t const *prefix, oid_t const *full) {
-  if (prefix->oid_len == 0)
-    return full->oid_len == 0;
-  if (prefix->oid_len > full->oid_len)
-    return false;
-
-  return (snmp_oid_ncompare(prefix->oid, prefix->oid_len, full->oid,
-                            full->oid_len, prefix->oid_len) == 0);
-}
-
+/*
+ * csnmp_suffixes_align returns true if either OID suffix is a prefix of the
+ * other, indicating that the two suffixes correspond to the same table entry
+ * even if their index depths differ.
+ */
 static bool csnmp_suffixes_align(oid_t const *left, oid_t const *right) {
-  return csnmp_suffix_within(left, right) || csnmp_suffix_within(right, left);
+  size_t len = left->oid_len < right->oid_len ? left->oid_len : right->oid_len;
+  if (len == 0) {
+    return left->oid_len == right->oid_len;
+  }
+
+  return snmp_oid_ncompare(left->oid, len, right->oid, len, len) == 0;
 }
 
 static int csnmp_oid_to_string(char *buffer, size_t buffer_size,
