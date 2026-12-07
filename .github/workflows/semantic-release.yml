@@ -1,0 +1,38 @@
+name: Semantic Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Semantic Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install Semantic Release and plugins
+        run: |
+          npm install --no-save \
+            semantic-release \
+            @bobvanderlinden/semantic-release-pull-request-analyzer \
+            @semantic-release/github
+
+      - name: Run Semantic Release (dry-run)
+        run: npx semantic-release --dry-run --branches "${GITHUB_REF_NAME}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}
