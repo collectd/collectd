@@ -1,6 +1,6 @@
 {
   "branches": [
-    "main"
+    "v5/main"
   ],
   "tagFormat": "collectd-${version}",
   "dryRun": true,
