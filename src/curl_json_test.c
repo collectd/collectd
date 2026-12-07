@@ -349,9 +349,8 @@ static CURLcode test_curl_easy_perform(CURL *curl) {
 
   if ((handle->write_function != NULL) && (handle->response_body != NULL)) {
     size_t len = strlen(handle->response_body);
-    size_t written =
-        handle->write_function((void *)handle->response_body, 1, len,
-                               handle->write_data);
+    size_t written = handle->write_function((void *)handle->response_body, 1,
+                                            len, handle->write_data);
     if (written != len)
       return CURLE_WRITE_ERROR;
   }
@@ -371,7 +370,8 @@ static CURLcode test_curl_easy_getinfo(CURL *curl, CURLINFO info, ...) {
   switch (info) {
   case CURLINFO_EFFECTIVE_URL: {
     char **url = va_arg(ap, char **);
-    *url = (handle->effective_url != NULL) ? handle->effective_url : handle->url;
+    *url =
+        (handle->effective_url != NULL) ? handle->effective_url : handle->url;
   } break;
   case CURLINFO_RESPONSE_CODE: {
     long *response_code = va_arg(ap, long *);
