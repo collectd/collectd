@@ -3,7 +3,6 @@
     "v5/main"
   ],
   "tagFormat": "collectd-${version}",
-  "dryRun": true,
   "plugins": [
     [
       "@bobvanderlinden/semantic-release-pull-request-analyzer",
