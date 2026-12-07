@@ -47,6 +47,23 @@
 #define O_RDWR 02
 #define NVME_SMART_CDW10 0x00800002
 #define SHIFT_BYTE_LEFT 256
+#define NVME_MSG_PAD 4096
+
+/*
+ * In Linux >= 5.2, NVME_IOCTL_ADMIN_CMD directly maps user buffers to PCIe
+ * DMA PRPs without an intermediate bounce buffer. Many NVMe controllers
+ * transfer data in full hardware block granularities (512 or 4096 bytes),
+ * ignoring sub-block data_len values and corrupting memory on the stack.
+ * Allocating a full 4K buffer for all NVMe payloads matches nvme-cli /
+ * libnvme and guarantees that controller transfers never exceed buffer bounds.
+ */
+typedef union {
+  __le16 vid;
+  union nvme_smart_log smart_log;
+  struct nvme_additional_smart_log additional_smart_log;
+  uint8_t raw[NVME_MSG_PAD];
+} nvme_buffer_t;
+
 struct nvme_admin_cmd {
   __u8 opcode;
   __u8 rsvd1[3];
@@ -269,32 +286,21 @@ static void smart_nvme_submit_16b(char const *name, __u8 *raw) {
 }
 
 static int get_vendor_id(const char *dev, char const *name) {
+  nvme_buffer_t buffer = {0};
 
-  int fd, err;
-  __le16 vid;
-  union {
-    uint32_t placeholder;
-    char c[sizeof(vid) + 1];
-  } raw_buf = {};
-
-  fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDWR);
   if (fd < 0) {
     ERROR("open failed with %s\n", strerror(errno));
     return fd;
   }
 
-  /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
-   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
-   * https://github.com/collectd/collectd/pull/3974
-   */
-  err = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
-              &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_IDENTIFY,
-                                       .nsid = 0,
-                                       .addr = (unsigned long)&raw_buf.c[1],
-                                       .data_len = sizeof(vid),
-                                       .cdw10 = 1,
-                                       .cdw11 = 0});
+  int err = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
+                  &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_IDENTIFY,
+                                           .nsid = 0,
+                                           .addr = (unsigned long)&buffer.vid,
+                                           .data_len = sizeof(buffer.vid),
+                                           .cdw10 = 1,
+                                           .cdw11 = 0});
 
   if (err < 0) {
     ERROR("ioctl for NVME_IOCTL_ADMIN_CMD failed with %s\n", strerror(errno));
@@ -302,18 +308,12 @@ static int get_vendor_id(const char *dev, char const *name) {
     return err;
   }
 
-  memcpy(&vid, &raw_buf.c[1], sizeof(vid));
-
   close(fd);
-  return (int)le16_to_cpu(vid);
+  return (int)le16_to_cpu(buffer.vid);
 }
 
 static int smart_read_nvme_disk(const char *dev, char const *name) {
-  union nvme_smart_log smart_log = {};
-  union {
-    uint32_t placeholder;
-    char c[sizeof(smart_log) + 1];
-  } raw_buf = {};
+  nvme_buffer_t buffer = {0};
   int fd, status;
 
   fd = open(dev, O_RDWR);
@@ -330,77 +330,68 @@ static int smart_read_nvme_disk(const char *dev, char const *name) {
    * - Log Page Indentifier (bits 7:0) - for SMART the id is 0x02
    */
 
-  /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
-   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
-   * https://github.com/collectd/collectd/pull/3974
-   */
-  status = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
-                 &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_GET_LOG_PAGE,
-                                          .nsid = NVME_NSID_ALL,
-                                          .addr = (unsigned long)&raw_buf.c[1],
-                                          .data_len = sizeof(smart_log),
-                                          .cdw10 = NVME_SMART_CDW10});
+  status =
+      ioctl(fd, NVME_IOCTL_ADMIN_CMD,
+            &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_GET_LOG_PAGE,
+                                     .nsid = NVME_NSID_ALL,
+                                     .addr = (unsigned long)&buffer.smart_log,
+                                     .data_len = sizeof(buffer.smart_log),
+                                     .cdw10 = NVME_SMART_CDW10});
   if (status < 0) {
     ERROR("ioctl for NVME_IOCTL_ADMIN_CMD failed with %s\n", strerror(errno));
     close(fd);
     return status;
-  } else {
-    memcpy(&smart_log, &raw_buf.c[1], sizeof(smart_log));
-    smart_submit(name, "nvme_critical_warning", "",
-                 (double)smart_log.data.critical_warning);
-    smart_submit(name, "nvme_temperature", "",
-                 ((double)(smart_log.data.temperature[1] << 8) +
-                  smart_log.data.temperature[0] - 273));
-    smart_submit(name, "nvme_avail_spare", "",
-                 (double)smart_log.data.avail_spare);
-    smart_submit(name, "nvme_avail_spare_thresh", "",
-                 (double)smart_log.data.spare_thresh);
-    smart_submit(name, "nvme_percent_used", "",
-                 (double)smart_log.data.percent_used);
-    smart_submit(name, "nvme_endu_grp_crit_warn_sumry", "",
-                 (double)smart_log.data.endu_grp_crit_warn_sumry);
-    smart_submit(name, "nvme_warning_temp_time", "",
-                 (double)smart_log.data.warning_temp_time);
-    smart_submit(name, "nvme_critical_comp_time", "",
-                 (double)smart_log.data.critical_comp_time);
-    smart_submit(name, "nvme_temp_sensor", "sensor_1",
-                 (double)smart_log.data.temp_sensor[0] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_2",
-                 (double)smart_log.data.temp_sensor[1] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_3",
-                 (double)smart_log.data.temp_sensor[2] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_4",
-                 (double)smart_log.data.temp_sensor[3] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_5",
-                 (double)smart_log.data.temp_sensor[4] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_6",
-                 (double)smart_log.data.temp_sensor[5] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_7",
-                 (double)smart_log.data.temp_sensor[6] - 273);
-    smart_submit(name, "nvme_temp_sensor", "sensor_8",
-                 (double)smart_log.data.temp_sensor[7] - 273);
-    smart_submit(name, "nvme_thermal_mgmt_temp1_transition_count", "",
-                 (double)smart_log.data.thm_temp1_trans_count);
-    smart_submit(name, "nvme_thermal_mgmt_temp1_total_time", "",
-                 (double)smart_log.data.thm_temp1_total_time);
-    smart_submit(name, "nvme_thermal_mgmt_temp2_transition_count", "",
-                 (double)smart_log.data.thm_temp2_trans_count);
-    smart_submit(name, "nvme_thermal_mgmt_temp2_total_time", "",
-                 (double)smart_log.data.thm_temp2_total_time);
-    smart_nvme_submit_16b(name, smart_log.raw);
   }
+
+  smart_submit(name, "nvme_critical_warning", "",
+               (double)buffer.smart_log.data.critical_warning);
+  smart_submit(name, "nvme_temperature", "",
+               ((double)(buffer.smart_log.data.temperature[1] << 8) +
+                buffer.smart_log.data.temperature[0] - 273));
+  smart_submit(name, "nvme_avail_spare", "",
+               (double)buffer.smart_log.data.avail_spare);
+  smart_submit(name, "nvme_avail_spare_thresh", "",
+               (double)buffer.smart_log.data.spare_thresh);
+  smart_submit(name, "nvme_percent_used", "",
+               (double)buffer.smart_log.data.percent_used);
+  smart_submit(name, "nvme_endu_grp_crit_warn_sumry", "",
+               (double)buffer.smart_log.data.endu_grp_crit_warn_sumry);
+  smart_submit(name, "nvme_warning_temp_time", "",
+               (double)buffer.smart_log.data.warning_temp_time);
+  smart_submit(name, "nvme_critical_comp_time", "",
+               (double)buffer.smart_log.data.critical_comp_time);
+  smart_submit(name, "nvme_temp_sensor", "sensor_1",
+               (double)buffer.smart_log.data.temp_sensor[0] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_2",
+               (double)buffer.smart_log.data.temp_sensor[1] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_3",
+               (double)buffer.smart_log.data.temp_sensor[2] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_4",
+               (double)buffer.smart_log.data.temp_sensor[3] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_5",
+               (double)buffer.smart_log.data.temp_sensor[4] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_6",
+               (double)buffer.smart_log.data.temp_sensor[5] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_7",
+               (double)buffer.smart_log.data.temp_sensor[6] - 273);
+  smart_submit(name, "nvme_temp_sensor", "sensor_8",
+               (double)buffer.smart_log.data.temp_sensor[7] - 273);
+  smart_submit(name, "nvme_thermal_mgmt_temp1_transition_count", "",
+               (double)buffer.smart_log.data.thm_temp1_trans_count);
+  smart_submit(name, "nvme_thermal_mgmt_temp1_total_time", "",
+               (double)buffer.smart_log.data.thm_temp1_total_time);
+  smart_submit(name, "nvme_thermal_mgmt_temp2_transition_count", "",
+               (double)buffer.smart_log.data.thm_temp2_trans_count);
+  smart_submit(name, "nvme_thermal_mgmt_temp2_total_time", "",
+               (double)buffer.smart_log.data.thm_temp2_total_time);
+  smart_nvme_submit_16b(name, buffer.smart_log.raw);
 
   close(fd);
   return 0;
 }
 
 static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
-  struct nvme_additional_smart_log intel_smart_log = {0};
-  union {
-    uint32_t placeholder;
-    char c[sizeof(intel_smart_log) + 1];
-  } raw_buf = {};
+  nvme_buffer_t buffer = {0};
 
   int fd, status;
   fd = open(dev, O_RDWR);
@@ -414,93 +405,99 @@ static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
    * - Additional SMART Attributes (Log Identfiter CAh)
    */
 
-  /*
-   * Writing to the artificially unaligned &raw_buf.c[1] is a workaround for
-   * possible Linux kernel >=5.19-rc1 buffer overruns. For context, see:
-   * https://github.com/collectd/collectd/pull/3974
-   */
-  status =
-      ioctl(fd, NVME_IOCTL_ADMIN_CMD,
-            &(struct nvme_admin_cmd){.opcode = NVME_ADMIN_GET_LOG_PAGE,
-                                     .nsid = NVME_NSID_ALL,
-                                     .addr = (unsigned long)&raw_buf.c[1],
-                                     .data_len = sizeof(intel_smart_log),
-                                     .cdw10 = NVME_SMART_INTEL_CDW10});
+  status = ioctl(fd, NVME_IOCTL_ADMIN_CMD,
+                 &(struct nvme_admin_cmd){
+                     .opcode = NVME_ADMIN_GET_LOG_PAGE,
+                     .nsid = NVME_NSID_ALL,
+                     .addr = (unsigned long)&buffer.additional_smart_log,
+                     .data_len = sizeof(buffer.additional_smart_log),
+                     .cdw10 = NVME_SMART_INTEL_CDW10,
+                 });
   if (status < 0) {
     ERROR("ioctl for NVME_IOCTL_ADMIN_CMD failed with %s\n", strerror(errno));
     close(fd);
     return status;
-  } else {
-
-    memcpy(&intel_smart_log, &raw_buf.c[1], sizeof(intel_smart_log));
-
-    smart_submit(name, "nvme_program_fail_count", "norm",
-                 (double)intel_smart_log.program_fail_cnt.norm);
-    smart_submit(name, "nvme_program_fail_count", "raw",
-                 int48_to_double(intel_smart_log.program_fail_cnt.raw));
-    smart_submit(name, "nvme_erase_fail_count", "norm",
-                 (double)intel_smart_log.erase_fail_cnt.norm);
-    smart_submit(name, "nvme_erase_fail_count", "raw",
-                 int48_to_double(intel_smart_log.program_fail_cnt.raw));
-    smart_submit(name, "nvme_wear_leveling", "norm",
-                 (double)intel_smart_log.wear_leveling_cnt.norm);
-    smart_submit(
-        name, "nvme_wear_leveling", "min",
-        (double)le16_to_cpu(intel_smart_log.wear_leveling_cnt.wear_level.min));
-    smart_submit(
-        name, "nvme_wear_leveling", "max",
-        (double)le16_to_cpu(intel_smart_log.wear_leveling_cnt.wear_level.max));
-    smart_submit(
-        name, "nvme_wear_leveling", "avg",
-        (double)le16_to_cpu(intel_smart_log.wear_leveling_cnt.wear_level.avg));
-    smart_submit(name, "nvme_end_to_end_error_detection_count", "norm",
-                 (double)intel_smart_log.e2e_err_cnt.norm);
-    smart_submit(name, "nvme_end_to_end_error_detection_count", "raw",
-                 int48_to_double(intel_smart_log.e2e_err_cnt.raw));
-    smart_submit(name, "nvme_crc_error_count", "norm",
-                 (double)intel_smart_log.crc_err_cnt.norm);
-    smart_submit(name, "nvme_crc_error_count", "raw",
-                 int48_to_double(intel_smart_log.crc_err_cnt.raw));
-    smart_submit(name, "nvme_timed_workload_media_wear", "norm",
-                 (double)intel_smart_log.timed_workload_media_wear.norm);
-    smart_submit(
-        name, "nvme_timed_workload_media_wear", "raw",
-        int48_to_double(intel_smart_log.timed_workload_media_wear.raw));
-    smart_submit(name, "nvme_timed_workload_host_reads", "norm",
-                 (double)intel_smart_log.timed_workload_host_reads.norm);
-    smart_submit(
-        name, "nvme_timed_workload_host_reads", "raw",
-        int48_to_double(intel_smart_log.timed_workload_host_reads.raw));
-    smart_submit(name, "nvme_timed_workload_timer", "norm",
-                 (double)intel_smart_log.timed_workload_timer.norm);
-    smart_submit(name, "nvme_timed_workload_timer", "raw",
-                 int48_to_double(intel_smart_log.timed_workload_timer.raw));
-    smart_submit(name, "nvme_thermal_throttle_status", "norm",
-                 (double)intel_smart_log.thermal_throttle_status.norm);
-    smart_submit(
-        name, "nvme_thermal_throttle_status", "pct",
-        (double)intel_smart_log.thermal_throttle_status.thermal_throttle.pct);
-    smart_submit(
-        name, "nvme_thermal_throttle_status", "count",
-        (double)intel_smart_log.thermal_throttle_status.thermal_throttle.count);
-    smart_submit(name, "nvme_retry_buffer_overflow_count", "norm",
-                 (double)intel_smart_log.retry_buffer_overflow_cnt.norm);
-    smart_submit(
-        name, "nvme_retry_buffer_overflow_count", "raw",
-        int48_to_double(intel_smart_log.retry_buffer_overflow_cnt.raw));
-    smart_submit(name, "nvme_pll_lock_loss_count", "norm",
-                 (double)intel_smart_log.pll_lock_loss_cnt.norm);
-    smart_submit(name, "nvme_pll_lock_loss_count", "raw",
-                 int48_to_double(intel_smart_log.pll_lock_loss_cnt.raw));
-    smart_submit(name, "nvme_nand_bytes_written", "norm",
-                 (double)intel_smart_log.host_bytes_written.norm);
-    smart_submit(name, "nvme_nand_bytes_written", "raw",
-                 int48_to_double(intel_smart_log.host_bytes_written.raw));
-    smart_submit(name, "nvme_host_bytes_written", "norm",
-                 (double)intel_smart_log.host_bytes_written.norm);
-    smart_submit(name, "nvme_host_bytes_written", "raw",
-                 int48_to_double(intel_smart_log.host_bytes_written.raw));
   }
+
+  smart_submit(name, "nvme_program_fail_count", "norm",
+               (double)buffer.additional_smart_log.program_fail_cnt.norm);
+  smart_submit(
+      name, "nvme_program_fail_count", "raw",
+      int48_to_double(buffer.additional_smart_log.program_fail_cnt.raw));
+  smart_submit(name, "nvme_erase_fail_count", "norm",
+               (double)buffer.additional_smart_log.erase_fail_cnt.norm);
+  smart_submit(
+      name, "nvme_erase_fail_count", "raw",
+      int48_to_double(buffer.additional_smart_log.program_fail_cnt.raw));
+  smart_submit(name, "nvme_wear_leveling", "norm",
+               (double)buffer.additional_smart_log.wear_leveling_cnt.norm);
+  smart_submit(
+      name, "nvme_wear_leveling", "min",
+      (double)le16_to_cpu(
+          buffer.additional_smart_log.wear_leveling_cnt.wear_level.min));
+  smart_submit(
+      name, "nvme_wear_leveling", "max",
+      (double)le16_to_cpu(
+          buffer.additional_smart_log.wear_leveling_cnt.wear_level.max));
+  smart_submit(
+      name, "nvme_wear_leveling", "avg",
+      (double)le16_to_cpu(
+          buffer.additional_smart_log.wear_leveling_cnt.wear_level.avg));
+  smart_submit(name, "nvme_end_to_end_error_detection_count", "norm",
+               (double)buffer.additional_smart_log.e2e_err_cnt.norm);
+  smart_submit(name, "nvme_end_to_end_error_detection_count", "raw",
+               int48_to_double(buffer.additional_smart_log.e2e_err_cnt.raw));
+  smart_submit(name, "nvme_crc_error_count", "norm",
+               (double)buffer.additional_smart_log.crc_err_cnt.norm);
+  smart_submit(name, "nvme_crc_error_count", "raw",
+               int48_to_double(buffer.additional_smart_log.crc_err_cnt.raw));
+  smart_submit(
+      name, "nvme_timed_workload_media_wear", "norm",
+      (double)buffer.additional_smart_log.timed_workload_media_wear.norm);
+  smart_submit(name, "nvme_timed_workload_media_wear", "raw",
+               int48_to_double(
+                   buffer.additional_smart_log.timed_workload_media_wear.raw));
+  smart_submit(
+      name, "nvme_timed_workload_host_reads", "norm",
+      (double)buffer.additional_smart_log.timed_workload_host_reads.norm);
+  smart_submit(name, "nvme_timed_workload_host_reads", "raw",
+               int48_to_double(
+                   buffer.additional_smart_log.timed_workload_host_reads.raw));
+  smart_submit(name, "nvme_timed_workload_timer", "norm",
+               (double)buffer.additional_smart_log.timed_workload_timer.norm);
+  smart_submit(
+      name, "nvme_timed_workload_timer", "raw",
+      int48_to_double(buffer.additional_smart_log.timed_workload_timer.raw));
+  smart_submit(
+      name, "nvme_thermal_throttle_status", "norm",
+      (double)buffer.additional_smart_log.thermal_throttle_status.norm);
+  smart_submit(name, "nvme_thermal_throttle_status", "pct",
+               (double)buffer.additional_smart_log.thermal_throttle_status
+                   .thermal_throttle.pct);
+  smart_submit(name, "nvme_thermal_throttle_status", "count",
+               (double)buffer.additional_smart_log.thermal_throttle_status
+                   .thermal_throttle.count);
+  smart_submit(
+      name, "nvme_retry_buffer_overflow_count", "norm",
+      (double)buffer.additional_smart_log.retry_buffer_overflow_cnt.norm);
+  smart_submit(name, "nvme_retry_buffer_overflow_count", "raw",
+               int48_to_double(
+                   buffer.additional_smart_log.retry_buffer_overflow_cnt.raw));
+  smart_submit(name, "nvme_pll_lock_loss_count", "norm",
+               (double)buffer.additional_smart_log.pll_lock_loss_cnt.norm);
+  smart_submit(
+      name, "nvme_pll_lock_loss_count", "raw",
+      int48_to_double(buffer.additional_smart_log.pll_lock_loss_cnt.raw));
+  smart_submit(name, "nvme_nand_bytes_written", "norm",
+               (double)buffer.additional_smart_log.host_bytes_written.norm);
+  smart_submit(
+      name, "nvme_nand_bytes_written", "raw",
+      int48_to_double(buffer.additional_smart_log.host_bytes_written.raw));
+  smart_submit(name, "nvme_host_bytes_written", "norm",
+               (double)buffer.additional_smart_log.host_bytes_written.norm);
+  smart_submit(
+      name, "nvme_host_bytes_written", "raw",
+      int48_to_double(buffer.additional_smart_log.host_bytes_written.raw));
 
   close(fd);
   return 0;
