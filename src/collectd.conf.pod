@@ -11186,6 +11186,279 @@ doesn't disappear periodically.
 
 =back
 
+=head2 Plugin C<write_homeassistant>
+
+The I<write_homeassistant plugin> publishes values to an MQTT broker in the way
+a I<Home Assistant> "MQTT discovery" device does, so that they show up in
+I<Home Assistant> as sensors without any configuration there. It requires the
+I<Mosquitto> client library.
+
+Each host that values are received for becomes a I<device>, and each data
+source of each value list a I<sensor> of that device. The first time a data
+source is seen, and again whenever the connection to the broker has been
+re-established, a retained discovery message describing the sensor is published
+to:
+
+ <DiscoveryPrefix>/sensor/<host>/<plugin>_<type>/config
+
+with the plugin instance, type instance and, for types with more than one data
+source, the name of the data source added where they exist. Characters other
+than letters, digits, C<_> and C<-> are replaced by an underscore there. The
+discovery message contains the name, a unique ID, the state topic, the unit of
+measurement and the device class if known (see B<Type> below), and an
+expiration time of twice the interval, after which I<Home Assistant> considers
+the sensor unavailable if no new value has arrived.
+
+Values of the C<bool> type, and of the types configured so (see B<Type> below),
+are announced as I<binary sensors> instead, below C<binary_sensor> rather than
+C<sensor>, and their state is published as C<1> if the value is not zero and
+C<0> if it is. So is the link state that the I<connectivity plugin> dispatches
+with its B<DispatchValues> option, for which a B<Type> block is built in which
+sets the device class C<connectivity> and names it after the interface:
+
+ <DiscoveryPrefix>/binary_sensor/<host>/connectivity_<interface>/config
+
+The values themselves are published as plain numbers to a state topic each:
+
+ <Prefix>/<host>/<plugin>-<plugin instance>/<type>-<type instance>
+ <Prefix>/<host>/<plugin>-<plugin instance>/<type>-<type instance>/<data source>
+
+The latter form is used for types with more than one data source, for example:
+
+ collectd/example.com/interface-eth0/if_octets/rx
+
+Values that are not a number are not published. The plugin also maintains the
+retained availability topic C<I<Prefix>/I<hostname>/status>, with I<hostname>
+being the name of the host I<collectd> runs on, which holds C<online> while
+I<collectd> is connected and C<offline> otherwise, the latter by means of an
+MQTT I<Last Will> if the connection is lost. All sensors are unavailable while
+I<collectd> is offline.
+
+B<Synopsis:>
+
+ <Plugin write_homeassistant>
+   <Node "example">
+     Host "mqtt.example.com"
+     User "collectd"
+     Password "secret"
+     <Type "gauge">
+       Unit "ppm"
+       DeviceClass "carbon_dioxide"
+     </Type>
+   </Node>
+ </Plugin>
+
+The configuration consists of one or more B<Node> blocks, each of which
+describes a connection to a broker. The plugin registers a write callback
+named C<write_homeassistant/I<name>> for each, where I<name> is the string
+argument given to the B<Node> block. Inside the B<Node> blocks, the following
+options are recognized:
+
+=over 4
+
+=item B<Host> I<Hostname>
+
+Hostname of the MQTT broker to connect to. Defaults to B<localhost>.
+
+=item B<Port> I<Service>
+
+Port number or service name of the MQTT broker to connect to. Defaults to
+B<1883>.
+
+=item B<User> I<UserName>
+
+Username used when authenticating to the MQTT broker.
+
+=item B<Password> I<Password>
+
+Password used when authenticating to the MQTT broker.
+
+=item B<ClientId> I<ClientId>
+
+MQTT client ID to use. Defaults to C<collectd-ha-I<hostname>>. A broker allows
+only one connection per client ID, so it has to differ from the one used by
+the I<mqtt plugin>, if that is in use as well.
+
+=item B<QoS> [B<0>-B<2>]
+
+Sets the I<Quality of Service> of all published messages: at most once (B<0>),
+at least once (B<1>) or exactly once (B<2>). Defaults to B<0>.
+
+=item B<Prefix> I<Prefix>
+
+First path element of the state topics and of the availability topic. Defaults
+to B<collectd>.
+
+=item B<DiscoveryPrefix> I<Prefix>
+
+First path element of the discovery topics. This has to match the discovery
+prefix configured in the MQTT integration of I<Home Assistant>. Defaults to
+B<homeassistant>.
+
+=item B<StoreRates> B<true>|B<false>
+
+Controls whether C<DERIVE> and C<COUNTER> metrics are converted to a I<rate>
+before sending. Defaults to B<true>. Rates and C<GAUGE> values are announced
+with the state class C<measurement>. Calculated rates are rounded to two
+decimal places unless configured otherwise (see B<AccuracyDecimals> below). If
+set to B<false>, the counter values are published as they are and announced with the state class
+C<total_increasing>, or C<total> in the case of C<DERIVE>, which may decrease.
+
+=item B<Retain> B<false>|B<true>
+
+Controls whether the MQTT broker will retain (keep a copy of) the last value
+sent to each state topic and deliver it to new subscribers. Defaults to
+B<false>. The discovery messages and the availability topic are always
+retained.
+
+=item B<CACert> I<file>
+
+Path to the PEM-encoded CA certificate file. Setting this option enables TLS
+communication with the MQTT broker, and as such, B<Port> should be the
+TLS-enabled port of the MQTT broker.
+
+=item B<CertificateFile> I<file>
+
+Path to the PEM-encoded certificate file to use as client certificate when
+connecting to the MQTT broker.
+Only valid if B<CACert> and B<CertificateKeyFile> are also set.
+
+=item B<CertificateKeyFile> I<file>
+
+Path to the unencrypted PEM-encoded key file corresponding to
+B<CertificateFile>.
+Only valid if B<CACert> and B<CertificateFile> are also set.
+
+=item B<TLSProtocol> I<protocol>
+
+If configured, this specifies the string protocol version (e.g. C<tlsv1>,
+C<tlsv1.2>) to use for the TLS connection to the broker. If not set a default
+version is used which depends on the version of OpenSSL the Mosquitto library
+was linked against.
+Only valid if B<CACert> is set.
+
+=item B<CipherSuite> I<ciphersuite>
+
+A string describing the ciphers available for use. See L<ciphers(1)> and the
+C<openssl ciphers> utility for more information. If unset, the default ciphers
+will be used.
+Only valid if B<CACert> is set.
+
+=item E<lt>B<Type> I<Name>E<gt>
+
+Sets how values of the type I<Name> (see L<types.db(5)>) are announced, e.g.
+the unit of measurement and the device class. The plugin knows these for a
+number of common types, such as C<temperature>, C<percent>, C<memory> and
+C<if_octets>, and for some types as they are used by one plugin, e.g. the
+charge of a battery reported by the I<battery> and I<nut> plugins; sensors of
+other types are announced without a unit unless configured here. For C<DERIVE>
+and C<COUNTER> types the built-in units describe the rate and are therefore
+only used if B<StoreRates> is enabled, while units configured here are used as
+they are.
+
+A block applies to all values of the type, unless it has B<Plugin>,
+B<TypeInstance> or B<DataSource>, each of which makes it apply only to the
+values which match. There may be several blocks for the same type which differ
+in these. The most specific block applies to a value: one with
+B<Plugin> rather than one without, then one with B<TypeInstance>, then one with
+B<DataSource>. That holds for what is built in as well, so a block for all
+values of a type does not change the values of one plugin for which a more
+specific block is built in. Options which are not given in a block are taken
+from the closest less specific block which applies to all the same values, be
+that configured or built in. So a block which only names the values of one
+plugin, or one data source, still has the unit of the type.
+
+=over 4
+
+=item B<Plugin> I<Plugin>
+
+Only apply this block to values of the plugin I<Plugin>.
+
+=item B<TypeInstance> I<TypeInstance>
+
+Only apply this block to values with the type instance I<TypeInstance>.
+
+=item B<DataSource> I<Name>
+
+Only apply this block to the data source I<Name> of the type, e.g.
+C<shortterm> of the C<load> type. Each data source of a value is a sensor of
+its own.
+
+=item B<Unit> I<Unit>
+
+The unit of measurement, e.g. C<W>. An empty string announces the sensor
+without a unit.
+
+=item B<DeviceClass> I<Class>
+
+The I<Home Assistant> device class of the sensor, e.g. C<power>. I<Home
+Assistant> only accepts a device class together with a unit that is valid for
+it. An empty string announces the sensor without a device class.
+
+=item B<Binary> B<false>|B<true>
+
+If set to B<true>, C<GAUGE> values of this type are announced as a I<binary
+sensor>, which is on if the value is not zero, rather than as a number. A
+binary sensor has no unit, and B<DeviceClass> is one of those I<Home Assistant>
+knows for binary sensors, e.g. C<problem>. Defaults to B<false>, except for the
+C<bool> type.
+
+=item B<AccuracyDecimals> I<Decimals>
+
+Rounds C<GAUGE> values and rates to I<Decimals> decimal places, between B<0>
+and B<15>, and announces that as the suggested display precision. This is what
+C<accuracy_decimals> is for an I<ESPHome> sensor. Values which only differ
+beyond that are published as the same state, rather than as a change which
+consumers would record and act on. Trailing zeros are not published. By
+default, C<GAUGE> values are published as they are and rates are rounded to
+B<2> decimal places. Raw counter values are not affected.
+
+=item B<IDFormat> I<Format>
+
+=item B<EntityNameFormat> I<Format>
+
+Set the object ID and the name of the entity. By default both are made of the
+whole identifier of the value, e.g. C<sensors_coretemp-isa-0000_temperature_temp1>
+and C<sensors-coretemp-isa-0000 temperature-temp1>. In I<Format>, the
+placeholders C<%{host}>, C<%{plugin}>, C<%{plugin_instance}>, C<%{type}>,
+C<%{type_instance}> and C<%{ds_name}> are replaced with the fields of the
+value and the name of the data source. The object ID has to be unique among
+the values of a host, so for a type with more than one data source it needs
+C<%{ds_name}>. Characters which are not allowed in an object ID are replaced
+with underscores. For example, this names the three sensors of the I<load
+plugin>, and rounds them all:
+
+ <Type "load">
+   AccuracyDecimals 2
+ </Type>
+ <Type "load">
+   DataSource "shortterm"
+   EntityNameFormat "Load (1 min)"
+ </Type>
+ <Type "load">
+   DataSource "midterm"
+   EntityNameFormat "Load (5 min)"
+ </Type>
+ <Type "load">
+   DataSource "longterm"
+   EntityNameFormat "Load (15 min)"
+ </Type>
+
+And this is the block which is built in for the link state:
+
+ <Type "gauge">
+   Plugin "connectivity"
+   TypeInstance "interface_status"
+   DeviceClass "connectivity"
+   Binary true
+   IDFormat "connectivity_%{plugin_instance}"
+   EntityNameFormat "%{plugin_instance}"
+ </Type>
+
+=back
+
+=back
+
 =head2 Plugin C<write_http>
 
 This output plugin submits values to an HTTP server using POST requests and
