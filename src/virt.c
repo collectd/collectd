@@ -2343,7 +2343,7 @@ static int persistent_domains_state_notification(void) {
   } else {
     DEBUG(PLUGIN_NAME " plugin: getting state of %i persistent domains", n);
     /* Fetch each persistent domain's state and notify it */
-    int n_notified = n;
+    int n_notified __attribute__((unused)) = n;
     for (int i = 0; i < n; ++i) {
       status = get_domain_state_notify(domains[i]);
       if (status != 0) {
