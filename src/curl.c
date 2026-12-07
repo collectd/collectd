@@ -60,7 +60,6 @@ struct web_page_s /* {{{ */
   long address_family;
   char *user;
   char *pass;
-  char *credentials;
   bool digest;
   bool verify_peer;
   bool verify_host;
@@ -139,9 +138,11 @@ static void cc_web_page_free(void *arg) /* {{{ */
   if (wp == NULL)
     return;
 
-  if (wp->curl != NULL)
+  if (wp->curl != NULL) {
     curl_easy_cleanup(wp->curl);
-  wp->curl = NULL;
+    wp->curl = NULL;
+  }
+  wp->curl_errbuf[0] = '\0';
 
   sfree(wp->plugin_name);
   sfree(wp->instance);
@@ -149,7 +150,6 @@ static void cc_web_page_free(void *arg) /* {{{ */
   sfree(wp->url);
   sfree(wp->user);
   sfree(wp->pass);
-  sfree(wp->credentials);
   sfree(wp->cacert);
   sfree(wp->post_body);
   curl_slist_free_all(wp->headers);
@@ -333,67 +333,81 @@ static int cc_config_add_match(web_page_t *page, /* {{{ */
 
 static int cc_page_init_curl(web_page_t *wp) /* {{{ */
 {
-  wp->curl = curl_easy_init();
-  if (wp->curl == NULL) {
+  CURL *curl = curl_easy_init();
+  if (curl == NULL) {
     ERROR("curl plugin: curl_easy_init failed.");
     return -1;
   }
 
-  curl_easy_setopt(wp->curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(wp->curl, CURLOPT_WRITEFUNCTION, cc_curl_callback);
-  curl_easy_setopt(wp->curl, CURLOPT_WRITEDATA, wp);
-  curl_easy_setopt(wp->curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
-  curl_easy_setopt(wp->curl, CURLOPT_ERRORBUFFER, wp->curl_errbuf);
-  curl_easy_setopt(wp->curl, CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(wp->curl, CURLOPT_MAXREDIRS, 50L);
-  curl_easy_setopt(wp->curl, CURLOPT_IPRESOLVE, wp->address_family);
+  wp->curl_errbuf[0] = '\0';
+
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cc_curl_callback);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, wp);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, wp->curl_errbuf);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 50L);
+  curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)wp->address_family);
 
   if (wp->user != NULL) {
 #ifdef HAVE_CURLOPT_USERNAME
-    curl_easy_setopt(wp->curl, CURLOPT_USERNAME, wp->user);
-    curl_easy_setopt(wp->curl, CURLOPT_PASSWORD,
+    curl_easy_setopt(curl, CURLOPT_USERNAME, wp->user);
+    curl_easy_setopt(curl, CURLOPT_PASSWORD,
                      (wp->pass == NULL) ? "" : wp->pass);
 #else
-    size_t credentials_size;
-
-    credentials_size = strlen(wp->user) + 2;
-    if (wp->pass != NULL)
-      credentials_size += strlen(wp->pass);
-
-    wp->credentials = malloc(credentials_size);
-    if (wp->credentials == NULL) {
-      ERROR("curl plugin: malloc failed.");
+    char *credentials =
+        ssnprintf_alloc("%s:%s", wp->user, (wp->pass == NULL) ? "" : wp->pass);
+    if (credentials == NULL) {
+      ERROR("curl plugin: allocating credentials buffer failed.");
+      curl_easy_cleanup(curl);
       return -1;
     }
 
-    snprintf(wp->credentials, credentials_size, "%s:%s", wp->user,
-             (wp->pass == NULL) ? "" : wp->pass);
-    curl_easy_setopt(wp->curl, CURLOPT_USERPWD, wp->credentials);
+    curl_easy_setopt(curl, CURLOPT_USERPWD, credentials);
+    sfree(credentials);
 #endif
 
     if (wp->digest)
-      curl_easy_setopt(wp->curl, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
+      curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
   }
 
-  curl_easy_setopt(wp->curl, CURLOPT_SSL_VERIFYPEER, (long)wp->verify_peer);
-  curl_easy_setopt(wp->curl, CURLOPT_SSL_VERIFYHOST, wp->verify_host ? 2L : 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, (long)wp->verify_peer);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, wp->verify_host ? 2L : 0L);
   if (wp->cacert != NULL)
-    curl_easy_setopt(wp->curl, CURLOPT_CAINFO, wp->cacert);
+    curl_easy_setopt(curl, CURLOPT_CAINFO, wp->cacert);
   if (wp->headers != NULL)
-    curl_easy_setopt(wp->curl, CURLOPT_HTTPHEADER, wp->headers);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, wp->headers);
   if (wp->post_body != NULL)
-    curl_easy_setopt(wp->curl, CURLOPT_POSTFIELDS, wp->post_body);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, wp->post_body);
 
 #ifdef HAVE_CURLOPT_TIMEOUT_MS
   if (wp->timeout >= 0)
-    curl_easy_setopt(wp->curl, CURLOPT_TIMEOUT_MS, (long)wp->timeout);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)wp->timeout);
   else
-    curl_easy_setopt(wp->curl, CURLOPT_TIMEOUT_MS,
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
                      (long)CDTIME_T_TO_MS(plugin_get_interval()));
 #endif
 
+  wp->curl = curl;
+
   return 0;
 } /* }}} int cc_page_init_curl */
+
+static int cc_recreate_curl(web_page_t *wp) /* {{{ */
+{
+  if (wp == NULL)
+    return -1;
+
+  if (wp->curl != NULL) {
+    curl_easy_cleanup(wp->curl);
+    wp->curl = NULL;
+  }
+
+  wp->curl_errbuf[0] = '\0';
+
+  return cc_page_init_curl(wp);
+} /* }}} int cc_recreate_curl */
 
 static int cc_config_add_page(oconfig_item_t *ci) /* {{{ */
 {
@@ -645,17 +659,29 @@ static int cc_read_page(user_data_t *ud) /* {{{ */
   int status;
   cdtime_t start = 0;
 
+  if (wp->curl == NULL) {
+    status = cc_page_init_curl(wp);
+    if (status != 0)
+      return -1;
+  }
+
   if (wp->response_time)
     start = cdtime();
 
   wp->buffer_fill = 0;
+  wp->curl_errbuf[0] = '\0';
 
   curl_easy_setopt(wp->curl, CURLOPT_URL, wp->url);
 
   status = curl_easy_perform(wp->curl);
   if (status != CURLE_OK) {
-    ERROR("curl plugin: curl_easy_perform failed with status %i: %s", status,
-          wp->curl_errbuf);
+    ERROR("curl plugin: curl_easy_perform failed with status %i: %s (%s)",
+          status, wp->curl_errbuf, wp->url);
+
+    if ((status == CURLE_COULDNT_RESOLVE_HOST) ||
+        (status == CURLE_COULDNT_RESOLVE_PROXY))
+      cc_recreate_curl(wp);
+
     return -1;
   }
 
