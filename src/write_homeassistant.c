@@ -1107,6 +1107,26 @@ static int wha_write(data_set_t const *ds, value_list_t const *vl,
  * Configuration
  */
 
+/* Returns what is built in for the values which a block applies to: the most
+ * specific entry which is not restricted to anything the block is not. */
+static wha_type_t const *wha_builtin_for_block(wha_type_t const *type) {
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(wha_builtin_types); i++) {
+    wha_type_t const *builtin = wha_builtin_types + i;
+
+    if (strcmp(type->type, builtin->type) != 0)
+      continue;
+    if ((builtin->plugin != NULL) &&
+        (wha_strcmp_null(type->plugin, builtin->plugin) != 0))
+      continue;
+    if ((builtin->type_instance != NULL) &&
+        (wha_strcmp_null(type->type_instance, builtin->type_instance) != 0))
+      continue;
+    return builtin;
+  }
+
+  return NULL;
+}
+
 static int wha_strdup_opt(char **dest, char const *src) {
   if (src == NULL)
     return 0;
@@ -1141,14 +1161,11 @@ static int wha_config_type(wha_conf_t *conf, oconfig_item_t *ci) {
       status = cf_util_get_string(child, &type.type_instance);
   }
 
-  /* Options which are not given keep what is built in for the same values. */
-  for (size_t i = 0;
-       (status == 0) && (i < STATIC_ARRAY_SIZE(wha_builtin_types)); i++) {
-    wha_type_t const *builtin = wha_builtin_types + i;
-
-    if (wha_type_cmp(&type, builtin) != 0)
-      continue;
-
+  /* Options which are not given keep what is built in for these values, e.g.
+   * a block for the percentages of one plugin still has the unit. */
+  wha_type_t const *builtin =
+      (status == 0) ? wha_builtin_for_block(&type) : NULL;
+  if (builtin != NULL) {
     type.binary = builtin->binary;
     type.has_accuracy_decimals = builtin->has_accuracy_decimals;
     type.accuracy_decimals = builtin->accuracy_decimals;
@@ -1157,7 +1174,6 @@ static int wha_config_type(wha_conf_t *conf, oconfig_item_t *ci) {
         (wha_strdup_opt(&type.id_format, builtin->id_format) != 0) ||
         (wha_strdup_opt(&type.name_format, builtin->name_format) != 0))
       status = ENOMEM;
-    break;
   }
 
   for (int i = 0; (status == 0) && (i < ci->children_num); i++) {

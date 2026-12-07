@@ -11354,7 +11354,8 @@ than one with only B<TypeInstance>, and either rather than one with neither.
 That holds for what is built in as well, so a block for all values of a type
 does not change the values of one plugin for which a more specific block is
 built in. Options which are not given in a block keep what is built in for the
-same B<Plugin> and B<TypeInstance>, if anything.
+values it applies to, so a block for the values of one plugin still has the
+unit which is built in for the type.
 
 =over 4
 

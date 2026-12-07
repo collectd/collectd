@@ -494,6 +494,48 @@ DEF_TEST(builtin_types_sorted) {
   return 0;
 }
 
+/* What a <Type> block starts from. */
+DEF_TEST(builtin_for_block) {
+  struct {
+    wha_type_t block;
+    char const *unit;
+    char const *device_class;
+  } cases[] = {
+      {{"percent"}, "%", NULL},
+      /* A block for one plugin keeps what is built in for all of them, */
+      {{"percent", .plugin = "cpu"}, "%", NULL},
+      {{"percent", .type_instance = "idle"}, "%", NULL},
+      {{"temperature", .plugin = "sensors", .type_instance = "temp1"},
+       "°C",
+       "temperature"},
+      /* or what is built in for just the values it applies to, */
+      {{"percent", .plugin = "nut", .type_instance = "charge"}, "%", "battery"},
+      /* but not what is built in for only some of them. */
+      {{"percent", .plugin = "nut"}, "%", NULL},
+      {{"percent", .type_instance = "charge"}, "%", NULL},
+      {{"pressure"}, NULL, NULL},
+      {{"pressure", .plugin = "barometer"}, "hPa", "atmospheric_pressure"},
+      {{"gauge", .plugin = "connectivity"}, NULL, NULL},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    wha_type_t const *t = wha_builtin_for_block(&cases[i].block);
+    printf("# %zu: %s\n", i, cases[i].block.type);
+    if (cases[i].unit == NULL) {
+      OK(t == NULL);
+      continue;
+    }
+    OK(t != NULL);
+    EXPECT_EQ_STR(cases[i].unit, t->unit);
+    if (cases[i].device_class == NULL)
+      OK(t->device_class == NULL);
+    else
+      EXPECT_EQ_STR(cases[i].device_class, t->device_class);
+  }
+
+  return 0;
+}
+
 DEF_TEST(formats) {
   char buf[WHA_PAYLOAD_SIZE];
 
@@ -579,6 +621,7 @@ int main(void) {
   RUN_TEST(value);
   RUN_TEST(state_class);
   RUN_TEST(builtin_types_sorted);
+  RUN_TEST(builtin_for_block);
   RUN_TEST(formats);
   RUN_TEST(json_string);
 
