@@ -1,0 +1,23 @@
+{
+  "branches": [
+    "main"
+  ],
+  "tagFormat": "collectd-${version}",
+  "dryRun": true,
+  "plugins": [
+    [
+      "@bobvanderlinden/semantic-release-pull-request-analyzer",
+      {
+        "labels": {
+          "Breaking": "major",
+          "Feature": "minor",
+          "New plugin": "minor",
+          "Bug": "patch",
+          "Fix": "patch",
+          "Patch": "patch"
+        }
+      }
+    ],
+    "@semantic-release/github"
+  ]
+}
