@@ -54,7 +54,7 @@
  */
 struct hostlist_s {
   char *host;
-
+  bool added;
   uint32_t pkg_sent;
   uint32_t pkg_recv;
   uint32_t pkg_missed;
@@ -213,11 +213,13 @@ static int ping_dispatch_all(pingobj_t *pingobj) /* {{{ */
        * ping object */
       status = ping_host_remove(pingobj, hl->host);
       if (status != 0) {
-        WARNING("ping plugin: ping_host_remove (%s) failed.", hl->host);
+        WARNING("ping plugin: ping_host_remove(%s) failed.", hl->host);
       } else {
         status = ping_host_add(pingobj, hl->host);
-        if (status != 0)
-          ERROR("ping plugin: ping_host_add (%s) failed.", hl->host);
+        if (status != 0) {
+          hl->added = false;
+          ERROR("ping plugin: ping_host_add(%s) failed.", hl->host);
+        }
       }
     } /* }}} ping_max_missed */
   }
@@ -225,14 +227,32 @@ static int ping_dispatch_all(pingobj_t *pingobj) /* {{{ */
   return 0;
 } /* }}} int ping_dispatch_all */
 
+static void ping_host_add_all(pingobj_t *pingobj, hostlist_t *hosts) {
+  for (hostlist_t *hl = hosts; hl != NULL; hl = hl->next) {
+    if (hl->added) {
+      continue;
+    }
+
+    int status = ping_host_add(pingobj, hl->host);
+    if (status != 0) {
+      DEBUG("ping plugin: ping_host_add (%s) failed: %s", hl->host,
+            ping_get_error(pingobj));
+      continue;
+    }
+
+    if (hl->pkg_sent != 0) {
+      INFO("ping plugin: Successfully added host %s after retry.", hl->host);
+    }
+
+    hl->added = true;
+  }
+}
+
 static void *ping_thread(void *arg) /* {{{ */
 {
   struct timeval tv_begin;
   struct timeval tv_end;
   struct timespec ts_wait;
-  struct timespec ts_int;
-
-  int count;
 
   c_complain_t complaint = C_COMPLAIN_INIT_STATIC;
 
@@ -268,40 +288,19 @@ static void *ping_thread(void *arg) /* {{{ */
   if (ping_data != NULL)
     ping_setopt(pingobj, PING_OPT_DATA, (void *)ping_data);
 
-  /* Add all the hosts to the ping object. */
-  count = 0;
-  for (hostlist_t *hl = hostlist_head; hl != NULL; hl = hl->next) {
-    int tmp_status;
-    tmp_status = ping_host_add(pingobj, hl->host);
-    if (tmp_status != 0)
-      WARNING("ping plugin: ping_host_add (%s) failed: %s", hl->host,
-              ping_get_error(pingobj));
-    else
-      count++;
-  }
-
-  if (count == 0) {
-    ERROR("ping plugin: No host could be added to ping object. Giving up.");
-    pthread_mutex_lock(&ping_lock);
-    ping_thread_error = 1;
-    pthread_mutex_unlock(&ping_lock);
-    return (void *)-1;
-  }
-
-  /* Set up `ts_int' */
+  struct timespec ts_int;
   {
-    double temp_sec;
-    double temp_nsec;
+    double temp_sec = 0;
+    double temp_nsec = modf(ping_interval, &temp_sec);
 
-    temp_nsec = modf(ping_interval, &temp_sec);
-    ts_int.tv_sec = (time_t)temp_sec;
-    ts_int.tv_nsec = (long)(temp_nsec * 1000000000L);
+    ts_int = (struct timespec){
+        .tv_sec = (time_t)temp_sec,
+        .tv_nsec = (long)(temp_nsec * 1000000000L),
+    };
   }
 
   pthread_mutex_lock(&ping_lock);
   while (ping_thread_loop > 0) {
-    bool send_successful = false;
-
     if (gettimeofday(&tv_begin, NULL) < 0) {
       ERROR("ping plugin: gettimeofday failed: %s", STRERRNO);
       ping_thread_error = 1;
@@ -309,6 +308,12 @@ static void *ping_thread(void *arg) /* {{{ */
     }
 
     pthread_mutex_unlock(&ping_lock);
+
+    /* When a host fails repeatedly, it is removed from the list. Try adding
+     * them back on each iteration, which triggers a new DNS lookup. */
+    ping_host_add_all(pingobj, hostlist_head);
+
+    bool send_successful = false;
 
     int status = ping_send(pingobj);
     if (status < 0) {
@@ -470,6 +475,7 @@ static int ping_config(const char *key, const char *value) /* {{{ */
     }
 
     hl->host = host;
+    hl->added = false;
     hl->pkg_sent = 0;
     hl->pkg_recv = 0;
     hl->pkg_missed = 0;
@@ -588,6 +594,7 @@ static int ping_read(void) /* {{{ */
     stop_thread();
 
     for (hostlist_t *hl = hostlist_head; hl != NULL; hl = hl->next) {
+      hl->added = false;
       hl->pkg_sent = 0;
       hl->pkg_recv = 0;
       hl->latency_total = 0.0;
