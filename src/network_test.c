@@ -343,7 +343,7 @@ DEF_TEST(reconnect_dns_failure_no_fd) {
   return 0;
 }
 
-int main() {
+int main(void) {
   RUN_TEST(parse_packet);
   RUN_TEST(parse_part_number);
   RUN_TEST(parse_packet_short_number_part);

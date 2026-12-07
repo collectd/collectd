@@ -75,9 +75,9 @@ static bson_t *wm_create_bson(const data_set_t *ds, /* {{{ */
   }
 
   if (store_rates) {
-    rates = uc_get_rate(ds, vl);
+    rates = uc_get_rate_vl(ds, vl);
     if (rates == NULL) {
-      ERROR("write_mongodb plugin: uc_get_rate() failed.");
+      ERROR("write_mongodb plugin: uc_get_rate_vl() failed.");
       bson_destroy(ret);
       return NULL;
     }
@@ -94,9 +94,9 @@ static bson_t *wm_create_bson(const data_set_t *ds, /* {{{ */
 
   BSON_APPEND_ARRAY_BEGIN(ret, "values", &subarray); /* {{{ */
   for (size_t i = 0; i < ds->ds_num; i++) {
-    char key[32] = {0};
+    char key[16];
 
-    ssnprintf(key, sizeof(key), "%" PRIsz, i);
+    snprintf(key, sizeof(key), "%" PRIsz, i);
 
     if (ds->ds[i].type == DS_TYPE_GAUGE)
       BSON_APPEND_DOUBLE(&subarray, key, vl->values[i].gauge);
@@ -106,8 +106,6 @@ static bson_t *wm_create_bson(const data_set_t *ds, /* {{{ */
       BSON_APPEND_INT64(&subarray, key, vl->values[i].counter);
     else if (ds->ds[i].type == DS_TYPE_DERIVE)
       BSON_APPEND_INT64(&subarray, key, vl->values[i].derive);
-    else if (ds->ds[i].type == DS_TYPE_ABSOLUTE)
-      BSON_APPEND_INT64(&subarray, key, vl->values[i].absolute);
     else {
       ERROR("write_mongodb plugin: Unknown ds_type %d for index %" PRIsz,
             ds->ds[i].type, i);
@@ -119,9 +117,9 @@ static bson_t *wm_create_bson(const data_set_t *ds, /* {{{ */
 
   BSON_APPEND_ARRAY_BEGIN(ret, "dstypes", &subarray); /* {{{ */
   for (size_t i = 0; i < ds->ds_num; i++) {
-    char key[32] = {0};
+    char key[16];
 
-    ssnprintf(key, sizeof(key), "%" PRIsz, i);
+    snprintf(key, sizeof(key), "%" PRIsz, i);
 
     if (store_rates)
       BSON_APPEND_UTF8(&subarray, key, "gauge");
@@ -132,9 +130,9 @@ static bson_t *wm_create_bson(const data_set_t *ds, /* {{{ */
 
   BSON_APPEND_ARRAY_BEGIN(ret, "dsnames", &subarray); /* {{{ */
   for (size_t i = 0; i < ds->ds_num; i++) {
-    char key[32] = {0};
+    char key[16];
 
-    ssnprintf(key, sizeof(key), "%" PRIsz, i);
+    snprintf(key, sizeof(key), "%" PRIsz, i);
     BSON_APPEND_UTF8(&subarray, key, ds->ds[i].name);
   }
   bson_append_array_end(ret, &subarray); /* }}} dsnames */

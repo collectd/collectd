@@ -2,9 +2,9 @@ name: Check the Distribution
 
 on:
   push:
-    branches: [ v5/main ]
+    branches: [ collectd-6.0 ]
   pull_request:
-    branches: [ v5/main ]
+    branches: [ collectd-6.0 ]
 
 permissions:
   contents: read
@@ -16,12 +16,16 @@ defaults:
 jobs:
   make_distcheck:
     runs-on: ubuntu-latest
-    container: collectd/ci:debian12
+    container: collectd/ci:debian13
     env:
       # this env var picked up by valgrind during make check phase
       VALGRIND_OPTS: "--errors-for-leak-kinds=definite"
     steps:
     - uses: actions/checkout@v4
+    - run: |
+        git config --global --add safe.directory "$(pwd)"
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
     - name: Install bzip2
       run: apt install -y bzip2
     - name: Print available packages

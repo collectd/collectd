@@ -60,6 +60,7 @@ struct wg_callback_s {
   size_t timeseries_count;
   cdtime_t send_buffer_init_time;
 
+  int reference_count;
   pthread_mutex_t lock;
 };
 typedef struct wg_callback_s wg_callback_t;
@@ -96,8 +97,8 @@ static size_t wg_write_memory_cb(void *contents, size_t size,
 
 static char *wg_get_authorization_header(wg_callback_t *cb) { /* {{{ */
   int status = 0;
-  char access_token[GOOGLE_OAUTH_ACCESS_TOKEN_SIZE];
-  char authorization_header[GOOGLE_OAUTH_ACCESS_TOKEN_SIZE + 32];
+  char access_token[256];
+  char authorization_header[256];
 
   assert((cb->auth != NULL) || gce_check());
   if (cb->auth != NULL)
@@ -341,9 +342,13 @@ static int wg_flush_nolock(cdtime_t timeout, wg_callback_t *cb) /* {{{ */
   }
 
   char *payload = sd_output_reset(cb->formatter);
+  if (payload == NULL) {
+    ERROR("write_stackdriver plugin: sd_output_reset failed: %s", STRERRNO);
+    return errno;
+  }
+
   int status = wg_call_timeseries_write(cb, payload);
   wg_reset_buffer(cb);
-  sfree(payload);
   return status;
 } /* }}} wg_flush_nolock */
 
@@ -381,6 +386,13 @@ static void wg_callback_free(void *data) /* {{{ */
   if (cb == NULL)
     return;
 
+  pthread_mutex_lock(&cb->lock);
+  cb->reference_count--;
+  if (cb->reference_count > 0) {
+    pthread_mutex_unlock(&cb->lock);
+    return;
+  }
+
   sd_output_destroy(cb->formatter);
   cb->formatter = NULL;
 
@@ -393,39 +405,79 @@ static void wg_callback_free(void *data) /* {{{ */
     curl_easy_cleanup(cb->curl);
   }
 
+  pthread_mutex_unlock(&cb->lock);
+  pthread_mutex_destroy(&cb->lock);
+
   sfree(cb);
 } /* }}} void wg_callback_free */
 
-static int wg_metric_descriptors_create(wg_callback_t *cb, const data_set_t *ds,
-                                        const value_list_t *vl) {
+static int wg_metric_descriptors_create(wg_callback_t *cb, metric_t const *m) {
   /* {{{ */
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    char buffer[4096];
+  strbuf_t buf = STRBUF_CREATE;
+  int status = sd_format_metric_descriptor(&buf, m);
+  if (status != 0) {
+    ERROR("write_stackdriver plugin: sd_format_metric_descriptor failed with "
+          "status %d",
+          status);
+    STRBUF_DESTROY(buf);
+    return status;
+  }
 
-    int status = sd_format_metric_descriptor(buffer, sizeof(buffer), ds, vl, i);
-    if (status != 0) {
-      ERROR("write_stackdriver plugin: sd_format_metric_descriptor failed "
-            "with status "
-            "%d",
-            status);
-      return status;
+  status = wg_call_metricdescriptor_create(cb, buf.ptr);
+  if (status != 0) {
+    ERROR("write_stackdriver plugin: wg_call_metricdescriptor_create failed "
+          "with status %d",
+          status);
+    STRBUF_DESTROY(buf);
+    return status;
+  }
+
+  STRBUF_DESTROY(buf);
+
+  status = sd_output_register_metric(cb->formatter, m);
+  if (status != 0) {
+    ERROR("write_stackdriver plugin: sd_output_register_metric failed: %s",
+          STRERROR(status));
+    return status;
+  }
+
+  return 0;
+} /* }}} int wg_metric_descriptors_create */
+
+static int wg_output_add(wg_callback_t *cb, metric_t const *m) {
+  while (42) {
+    int status = sd_output_add(cb->formatter, m);
+    switch (status) {
+    case 0: { /* success */
+      cb->timeseries_count++;
+      return 0;
     }
-
-    status = wg_call_metricdescriptor_create(cb, buffer);
-    if (status != 0) {
-      ERROR("write_stackdriver plugin: wg_call_metricdescriptor_create failed "
-            "with "
-            "status %d",
-            status);
+    case ENOBUFS: { /* success, flush */
+      cb->timeseries_count++;
+      wg_flush_nolock(0, cb);
+      return 0;
+    }
+    case EEXIST: {
+      /* metric already in the buffer; flush and retry */
+      wg_flush_nolock(0, cb);
+      break;
+    }
+    case ENOENT: {
+      /* new metric, create metric descriptor first */
+      int status = wg_metric_descriptors_create(cb, m);
+      if (status != 0) {
+        return status;
+      }
+      break;
+    }
+    default:
       return status;
     }
   }
+}
 
-  return sd_output_register_metric(cb->formatter, ds, vl);
-} /* }}} int wg_metric_descriptors_create */
-
-static int wg_write(const data_set_t *ds, const value_list_t *vl, /* {{{ */
-                    user_data_t *user_data) {
+static int wg_write(metric_family_t const *fam,
+                    user_data_t *user_data) { /* {{{ */
   wg_callback_t *cb = user_data->data;
   if (cb == NULL)
     return EINVAL;
@@ -441,37 +493,18 @@ static int wg_write(const data_set_t *ds, const value_list_t *vl, /* {{{ */
     }
   }
 
-  int status;
-  while (42) {
-    status = sd_output_add(cb->formatter, ds, vl);
-    if (status == 0) { /* success */
-      break;
-    } else if (status == ENOBUFS) { /* success, flush */
-      wg_flush_nolock(0, cb);
-      status = 0;
-      break;
-    } else if (status == EEXIST) {
-      /* metric already in the buffer; flush and retry */
-      wg_flush_nolock(0, cb);
-      continue;
-    } else if (status == ENOENT) {
-      /* new metric, create metric descriptor first */
-      status = wg_metric_descriptors_create(cb, ds, vl);
-      if (status != 0) {
-        break;
-      }
-      continue;
-    } else {
-      break;
+  int ret = 0;
+  for (size_t i = 0; i < fam->metric.num; i++) {
+    metric_t const *m = fam->metric.ptr + i;
+
+    int status = wg_output_add(cb, m);
+    if (ret == 0) {
+      ret = status;
     }
   }
 
-  if (status == 0) {
-    cb->timeseries_count++;
-  }
-
   pthread_mutex_unlock(&cb->lock);
-  return status;
+  return ret;
 } /* }}} int wg_write */
 
 static void wg_check_scope(char const *email) /* {{{ */
@@ -666,10 +699,13 @@ static int wg_config(oconfig_item_t *ci) /* {{{ */
 
   user_data_t user_data = {
       .data = cb,
+      .free_func = wg_callback_free,
   };
+
+  cb->reference_count++;
   plugin_register_flush("write_stackdriver", wg_flush, &user_data);
 
-  user_data.free_func = wg_callback_free;
+  cb->reference_count++;
   plugin_register_write("write_stackdriver", wg_write, &user_data);
 
   return 0;

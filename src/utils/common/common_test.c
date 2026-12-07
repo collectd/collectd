@@ -42,28 +42,55 @@ kstat_ctl_t *kc;
 #endif /* HAVE_LIBKSTAT */
 
 DEF_TEST(sstrncpy) {
-  char buffer[16] = "";
-  char *ptr = &buffer[4];
-  char *ret;
+  struct {
+    char const *name;
+    char const *src;
+    size_t size;
+    char const *want;
+  } cases[] = {
+      {
+          .name = "normal copy",
+          .src = "Hello, world!",
+          .size = 16,
+          .want = "Hello, world!",
+      },
+      {
+          .name = "truncated copy",
+          .src = "Hello, world!",
+          .size = 8,
+          .want = "Hello, ",
+      },
+      {
+          .name = "NULL source is treated like an empty string",
+          .src = NULL,
+          .size = 8,
+          .want = "",
+      },
+      {
+          .name = "size is zero",
+          .src = "test",
+          .size = 0,
+          .want = NULL,
+      },
+  };
 
-  buffer[0] = buffer[1] = buffer[2] = buffer[3] = 0xff;
-  buffer[12] = buffer[13] = buffer[14] = buffer[15] = 0xff;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i + 1, cases[i].name);
 
-  ret = sstrncpy(ptr, "foobar", 8);
-  OK(ret == ptr);
-  EXPECT_EQ_STR("foobar", ptr);
-  OK(buffer[3] == buffer[12]);
+    char dest[cases[i].size + 1];
+    memset(dest, 0xff, sizeof(dest));
 
-  ret = sstrncpy(ptr, "abc", 8);
-  OK(ret == ptr);
-  EXPECT_EQ_STR("abc", ptr);
-  OK(buffer[3] == buffer[12]);
+    char *want_ret = (cases[i].size == 0) ? NULL : dest;
+    EXPECT_EQ_PTR(want_ret, sstrncpy(dest, cases[i].src, cases[i].size));
+    EXPECT_EQ_INT((char)0xff, dest[sizeof(dest) - 1]);
+    if (cases[i].want == NULL) {
+      continue;
+    }
+    EXPECT_EQ_STR(cases[i].want, dest);
+  }
 
-  ret = sstrncpy(ptr, "collectd", 8);
-  OK(ret == ptr);
-  OK(ptr[7] == 0);
-  EXPECT_EQ_STR("collect", ptr);
-  OK(buffer[3] == buffer[12]);
+  printf("## Case %zu: dest is NULL\n", STATIC_ARRAY_SIZE(cases) + 1);
+  EXPECT_EQ_PTR(NULL, sstrncpy(NULL, "test", 23));
 
   return 0;
 }
@@ -272,59 +299,170 @@ DEF_TEST(strunescape) {
   return 0;
 }
 
-DEF_TEST(parse_values) {
+DEF_TEST(rate_to_value) {
   struct {
-    char buffer[64];
-    int status;
-    gauge_t value;
+    char *name;
+    gauge_t rate;
+    rate_to_value_state_t state;
+    metric_type_t type;
+    cdtime_t time;
+    value_t want;
+    gauge_t want_residual;
+    int want_err;
   } cases[] = {
-      {"1435044576:42", 0, 42.0}, {"1435044576:42:23", -1, NAN},
-      {"1435044576:U", 0, NAN},   {"N:12.3", 0, 12.3},
-      {"N:42.0:23", -1, NAN},     {"N:U", 0, NAN},
-      {"T:42.0", -1, NAN},
+      {
+          .name = "zero value",
+          .rate = 1.,
+          .state = {.last_time = 0},
+          .type = METRIC_TYPE_COUNTER,
+          .time = TIME_T_TO_CDTIME_T(10),
+          .want_err = EAGAIN,
+      },
+      {
+          .name = "counter",
+          .rate = 1.,
+          .state =
+              {
+                  .last_value = {.counter = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = METRIC_TYPE_COUNTER,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.counter = 1010},
+      },
+      {
+          .name = "residual gets rounded down",
+          .rate = 0.999,
+          .state =
+              {
+                  .last_value = {.counter = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = METRIC_TYPE_COUNTER,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.counter = 1009},
+          .want_residual = 0.99,
+      },
+      {
+          .name = "residual gets added to result",
+          .rate = 0.0011,
+          .state =
+              {
+                  .last_value = {.counter = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0.99,
+              },
+          .type = METRIC_TYPE_COUNTER,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.counter = 1001},
+          .want_residual = 0.001,
+      },
+      {
+          .name = "counter_fp",
+          .rate = 1.234,
+          .state =
+              {
+                  .last_value = {.counter_fp = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = METRIC_TYPE_COUNTER_FP,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.counter_fp = 1012.34},
+      },
+      {
+          .name = "derive",
+          .rate = 1.,
+          .state =
+              {
+                  .last_value = {.derive = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = DS_TYPE_DERIVE,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.derive = 1010},
+      },
+      {
+          .name = "derive initialization with negative rate",
+          .rate = 1.05,
+          .state = {.last_time = 0},
+          .type = DS_TYPE_DERIVE,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want_err = EAGAIN,
+          .want_residual = .5,
+      },
+      {
+          .name = "derive with negative rate",
+          .rate = -1.,
+          .state =
+              {
+                  .last_value = {.derive = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = DS_TYPE_DERIVE,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.derive = 990},
+      },
+      {
+          .name = "residual gets rounded down",
+          .rate = -1.01,
+          .state =
+              {
+                  .last_value = {.derive = 1000},
+                  .last_time = TIME_T_TO_CDTIME_T(10),
+                  .residual = 0,
+              },
+          .type = DS_TYPE_DERIVE,
+          .time = TIME_T_TO_CDTIME_T(20),
+          .want = {.derive = 989},
+          .want_residual = .9,
+      },
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
-    data_source_t dsrc = {
-        .name = "value",
-        .type = DS_TYPE_GAUGE,
-        .min = 0.0,
-        .max = NAN,
-    };
-    data_set_t ds = {
-        .type = "example",
-        .ds_num = 1,
-        .ds = &dsrc,
-    };
+    printf("## Case %zu %s\n", i, cases[i].name);
 
-    value_t v = {
-        .gauge = NAN,
-    };
-    value_list_t vl = {
-        .values = &v,
-        .values_len = 1,
-        .time = 0,
-        .interval = 0,
-        .host = "example.com",
-        .plugin = "common_test",
-        .type = "example",
-        .meta = NULL,
-    };
-
-    size_t buf_sz = strlen(cases[i].buffer) + 1;
-    char buf[buf_sz];
-    sstrncpy(buf, cases[i].buffer, sizeof(buf));
-
-    int status = parse_values(cases[i].buffer, &vl, &ds);
-    EXPECT_EQ_INT(cases[i].status, status);
-
-    /* Ensure cases[i].buffer remains unmodified. */
-    EXPECT_EQ_STR(buf, cases[i].buffer);
-
-    if (status != 0)
+    rate_to_value_state_t state = cases[i].state;
+    value_t got = {0};
+    EXPECT_EQ_INT(cases[i].want_err,
+                  rate_to_value(&got, cases[i].rate, &state, cases[i].type,
+                                cases[i].time));
+    if (cases[i].want_err) {
       continue;
+    }
 
-    EXPECT_EQ_DOUBLE(cases[i].value, vl.values[0].gauge);
+    switch (cases[i].type) {
+    case METRIC_TYPE_GAUGE:
+      EXPECT_EQ_DOUBLE(cases[i].want.gauge, got.gauge);
+      EXPECT_EQ_DOUBLE(cases[i].want.gauge, state.last_value.gauge);
+      break;
+    case METRIC_TYPE_COUNTER:
+      EXPECT_EQ_UINT64(cases[i].want.counter, got.counter);
+      EXPECT_EQ_UINT64(cases[i].want.counter, state.last_value.counter);
+      break;
+    case METRIC_TYPE_COUNTER_FP:
+      EXPECT_EQ_DOUBLE(cases[i].want.counter_fp, got.counter_fp);
+      EXPECT_EQ_UINT64(cases[i].want.counter_fp, state.last_value.counter_fp);
+      break;
+    case METRIC_TYPE_UP_DOWN:
+      EXPECT_EQ_UINT64(cases[i].want.up_down, got.up_down);
+      EXPECT_EQ_UINT64(cases[i].want.up_down, state.last_value.up_down);
+      break;
+    case METRIC_TYPE_UP_DOWN_FP:
+      EXPECT_EQ_DOUBLE(cases[i].want.up_down_fp, got.up_down_fp);
+      EXPECT_EQ_UINT64(cases[i].want.up_down_fp, state.last_value.up_down_fp);
+      break;
+    case METRIC_TYPE_UNTYPED:
+      LOG(false, "invalid metric type");
+      break;
+    }
+
+    EXPECT_EQ_UINT64(cases[i].time, state.last_time);
+    EXPECT_EQ_DOUBLE(cases[i].want_residual, state.residual);
   }
 
   return 0;
@@ -332,52 +470,178 @@ DEF_TEST(parse_values) {
 
 DEF_TEST(value_to_rate) {
   struct {
+    char *name;
     time_t t0;
     time_t t1;
-    int ds_type;
+    metric_type_t type;
     value_t v0;
     value_t v1;
     gauge_t want;
+    int want_err;
   } cases[] = {
-      {0, 10, DS_TYPE_DERIVE, {.derive = 0}, {.derive = 1000}, NAN},
-      {10, 20, DS_TYPE_DERIVE, {.derive = 1000}, {.derive = 2000}, 100.0},
-      {20, 30, DS_TYPE_DERIVE, {.derive = 2000}, {.derive = 1800}, -20.0},
-      {0, 10, DS_TYPE_COUNTER, {.counter = 0}, {.counter = 1000}, NAN},
-      {10, 20, DS_TYPE_COUNTER, {.counter = 1000}, {.counter = 5000}, 400.0},
-      /* 32bit wrap-around. */
-      {20,
-       30,
-       DS_TYPE_COUNTER,
-       {.counter = 4294967238ULL},
-       {.counter = 42},
-       10.0},
-      /* 64bit wrap-around. */
-      {30,
-       40,
-       DS_TYPE_COUNTER,
-       {.counter = 18446744073709551558ULL},
-       {.counter = 42},
-       10.0},
+      {
+          .name = "derive_t init",
+          .t0 = 0,
+          .t1 = 10,
+          .type = DS_TYPE_DERIVE,
+          .v0 = {.derive = 0},
+          .v1 = {.derive = 1000},
+          .want_err = EAGAIN,
+      },
+      {
+          .name = "derive_t increase",
+          .t0 = 10,
+          .t1 = 20,
+          .type = DS_TYPE_DERIVE,
+          .v0 = {.derive = 1000},
+          .v1 = {.derive = 2000},
+          .want = 100.0,
+      },
+      {
+          .name = "derive_t decrease",
+          .t0 = 20,
+          .t1 = 30,
+          .type = DS_TYPE_DERIVE,
+          .v0 = {.derive = 2000},
+          .v1 = {.derive = 1800},
+          .want = -20.0,
+      },
+      {
+          .name = "counter_t init",
+          .t0 = 0,
+          .t1 = 10,
+          .type = METRIC_TYPE_COUNTER,
+          .v0 = {.counter = 0},
+          .v1 = {.counter = 1000},
+          .want_err = EAGAIN,
+      },
+      {
+          .name = "counter_t increase",
+          .t0 = 10,
+          .t1 = 20,
+          .type = METRIC_TYPE_COUNTER,
+          .v0 = {.counter = 1000},
+          .v1 = {.counter = 5000},
+          .want = 400.0,
+      },
+      {
+          .name = "counter_t 32bit wrap-around",
+          .t0 = 20,
+          .t1 = 30,
+          .type = METRIC_TYPE_COUNTER,
+          .v0 = {.counter = 4294967238ULL},
+          .v1 = {.counter = 42},
+          .want = 10.0,
+      },
+      {
+          .name = "counter_t 64bit wrap-around",
+          .t0 = 30,
+          .t1 = 40,
+          .type = METRIC_TYPE_COUNTER,
+          .v0 = {.counter = 18446744073709551558ULL},
+          .v1 = {.counter = 42},
+          .want = 10.0,
+      },
+      {
+          .name = "counter_fp init",
+          .t0 = 0,
+          .t1 = 10,
+          .type = METRIC_TYPE_COUNTER_FP,
+          .v0 = {.counter_fp = 0.},
+          .v1 = {.counter_fp = 10.},
+          .want_err = EAGAIN,
+      },
+      {
+          .name = "counter_fp increase",
+          .t0 = 10,
+          .t1 = 20,
+          .type = METRIC_TYPE_COUNTER_FP,
+          .v0 = {.counter_fp = 10.},
+          .v1 = {.counter_fp = 50.5},
+          .want = (50.5 - 10.) / (20. - 10.),
+      },
+      {
+          .name = "counter_fp reset",
+          .t0 = 20,
+          .t1 = 30,
+          .type = METRIC_TYPE_COUNTER_FP,
+          .v0 = {.counter_fp = 100.0},
+          .v1 = {.counter_fp = 20.0},
+          .want_err = EAGAIN,
+      },
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu %s\n", i, cases[i].name);
+
     cdtime_t t0 = TIME_T_TO_CDTIME_T(cases[i].t0);
     value_to_rate_state_t state = {
         .last_value = cases[i].v0,
         .last_time = t0,
     };
-    gauge_t got;
-
-    if (cases[i].t0 == 0) {
-      EXPECT_EQ_INT(EAGAIN,
-                    value_to_rate(&got, cases[i].v1, cases[i].ds_type,
-                                  TIME_T_TO_CDTIME_T(cases[i].t1), &state));
+    gauge_t got = 0;
+    EXPECT_EQ_INT(cases[i].want_err,
+                  value_to_rate(&got, cases[i].v1, cases[i].type,
+                                TIME_T_TO_CDTIME_T(cases[i].t1), &state));
+    if (cases[i].want_err) {
       continue;
     }
-
-    EXPECT_EQ_INT(0, value_to_rate(&got, cases[i].v1, cases[i].ds_type,
-                                   TIME_T_TO_CDTIME_T(cases[i].t1), &state));
     EXPECT_EQ_DOUBLE(cases[i].want, got);
+  }
+
+  return 0;
+}
+
+DEF_TEST(format_values) {
+  struct {
+    metric_type_t type;
+    value_t value;
+    char const *want;
+  } cases[] = {
+      {METRIC_TYPE_GAUGE, (value_t){.gauge = 47.11}, "1592558427.435:47.11"},
+      {METRIC_TYPE_GAUGE, (value_t){.gauge = NAN}, "1592558427.435:nan"},
+      {METRIC_TYPE_COUNTER, (value_t){.counter = 18446744073709551615LLU},
+       "1592558427.435:18446744073709551615"},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    metric_family_t fam = {
+        .name = "testing",
+        .type = cases[i].type,
+    };
+    metric_t m = {
+        .family = &fam,
+        .value = cases[i].value,
+        .time = MS_TO_CDTIME_T(1592558427435),
+    };
+    metric_family_metric_append(&fam, m);
+
+    strbuf_t buf = STRBUF_CREATE;
+
+    EXPECT_EQ_INT(0, format_values(&buf, &m, false));
+    EXPECT_EQ_STR(cases[i].want, buf.ptr);
+
+    STRBUF_DESTROY(buf);
+    metric_family_metric_reset(&fam);
+  }
+
+  return 0;
+}
+
+DEF_TEST(string_has_suffix) {
+  struct {
+    char const *s;
+    char const *suffix;
+    bool want;
+  } cases[] = {
+      {"foo.bar", "bar", true},  {"foo.qux", "bar", false},
+      {"foo.Bar", "bar", false}, {"foo", "foo", true},
+      {"foo", "foo.bar", false}, {"foo", NULL, false},
+      {NULL, "foo", false},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    EXPECT_EQ_INT(cases[i].want,
+                  string_has_suffix(cases[i].s, cases[i].suffix));
   }
 
   return 0;
@@ -391,8 +655,10 @@ int main(void) {
   RUN_TEST(escape_slashes);
   RUN_TEST(escape_string);
   RUN_TEST(strunescape);
-  RUN_TEST(parse_values);
+  RUN_TEST(rate_to_value);
   RUN_TEST(value_to_rate);
+  RUN_TEST(format_values);
+  RUN_TEST(string_has_suffix);
 
   END_TEST;
 }

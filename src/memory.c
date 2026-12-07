@@ -1,6 +1,6 @@
 /**
  * collectd - src/memory.c
- * Copyright (C) 2005-2014  Florian octo Forster
+ * Copyright (C) 2005-2020  Florian octo Forster
  * Copyright (C) 2009       Simon Kuhnle
  * Copyright (C) 2009       Manuel Sanmartin
  *
@@ -62,6 +62,45 @@
 #include <sys/protosw.h>
 #endif /* HAVE_PERFSTAT */
 
+static char const *const label_state = "system.memory.state";
+
+typedef enum {
+  STATE_ACTIVE,
+  STATE_ARC,
+  STATE_BUFFERS,
+  STATE_CACHED,
+  STATE_FREE,
+  STATE_INACTIVE,
+  STATE_KERNEL,
+  STATE_LAUNDRY,
+  STATE_LOCKED,
+  STATE_SHARED,
+  STATE_UNUSED,
+  STATE_USED,
+  STATE_USER_WIRE,
+  STATE_WIRED,
+  STATE_MAX, /* #states */
+} memory_type_t;
+
+// clang-format off
+static char const *memory_type_names[STATE_MAX] = {
+  [STATE_ACTIVE]    = "active",
+  [STATE_ARC]       = "arc",
+  [STATE_BUFFERS]   = "buffers",
+  [STATE_CACHED]    = "cached",
+  [STATE_FREE]      = "free",
+  [STATE_INACTIVE]  = "inactive",
+  [STATE_KERNEL]    = "kernel",
+  [STATE_LAUNDRY]   = "laundry",
+  [STATE_LOCKED]    = "locked",
+  [STATE_SHARED]    = "shared",
+  [STATE_UNUSED]    = "unusable",
+  [STATE_USED]      = "used",
+  [STATE_USER_WIRE] = "user_wire",
+  [STATE_WIRED]     = "wired",
+};
+// clang-format on
+
 /* vm_statistics_data_t */
 #if HAVE_HOST_STATISTICS
 static mach_port_t port_host;
@@ -106,25 +145,137 @@ static int pagesize;
 #include <uvm/uvm_extern.h>
 #endif
 
-static bool values_absolute = true;
-static bool values_percentage;
+static bool report_usage = true;
+static bool report_utilization = true;
+static bool report_limit;
 
 static int memory_config(oconfig_item_t *ci) /* {{{ */
 {
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
-    if (strcasecmp("ValuesAbsolute", child->key) == 0)
-      cf_util_get_boolean(child, &values_absolute);
-    else if (strcasecmp("ValuesPercentage", child->key) == 0)
-      cf_util_get_boolean(child, &values_percentage);
+    /* "ValuesAbsolute" & "ValuesPercentage" are for compatibility with the v5
+     * version */
+    if (strcasecmp("ReportUsage", child->key) == 0 ||
+        strcasecmp("ValuesAbsolute", child->key) == 0)
+      cf_util_get_boolean(child, &report_usage);
+    else if (strcasecmp("ReportUtilization", child->key) == 0 ||
+             strcasecmp("ValuesPercentage", child->key) == 0)
+      cf_util_get_boolean(child, &report_utilization);
+    else if (strcasecmp("ReportLimit", child->key) == 0)
+      cf_util_get_boolean(child, &report_limit);
     else
-      ERROR("memory plugin: Invalid configuration option: "
-            "\"%s\".",
-            child->key);
+      ERROR("memory plugin: Invalid configuration option: \"%s\".", child->key);
   }
 
   return 0;
 } /* }}} int memory_config */
+
+static int memory_dispatch(int64_t values[STATE_MAX]) {
+  metric_family_t fam_usage = {
+      .name = "system.memory.usage",
+      .help = "Reports memory in use by state",
+      .unit = "By",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+  int64_t total = 0;
+
+  for (size_t i = 0; i < STATE_MAX; i++) {
+    if (values[i] < 0) {
+      continue;
+    }
+
+    total += values[i];
+
+    if (report_usage) {
+      metric_family_append(&fam_usage, label_state, memory_type_names[i],
+                           (value_t){.gauge = values[i]}, NULL);
+    }
+  }
+
+  int ret = 0;
+  if (report_usage) {
+    int status = plugin_dispatch_metric_family(&fam_usage);
+    if (status != 0) {
+      ERROR("memory plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+    }
+    ret = status;
+  }
+  metric_family_metric_reset(&fam_usage);
+
+  if (total == 0) {
+    return EINVAL;
+  }
+
+  if (report_limit) {
+    metric_family_t fam_limit = {
+        .name = "system.memory.limit",
+        .help = "Total memory available in the system.",
+        .unit = "By",
+        .type = METRIC_TYPE_UP_DOWN,
+    };
+    metric_family_metric_append(&fam_limit, (metric_t){
+                                                .value.up_down = total,
+                                            });
+
+    int status = plugin_dispatch_metric_family(&fam_limit);
+    if (status != 0) {
+      ERROR("memory plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+    }
+    ret = ret ? ret : status;
+  }
+
+  if (!report_utilization) {
+    return ret;
+  }
+
+  metric_family_t fam_util = {
+      .name = "system.memory.utilization",
+      .help = "Reports memory in use by state",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  for (size_t i = 0; i < STATE_MAX; i++) {
+    if (values[i] < 0) {
+      continue;
+    }
+
+    gauge_t ratio = ((gauge_t)values[i]) / ((gauge_t)total);
+    metric_family_append(&fam_util, label_state, memory_type_names[i],
+                         (value_t){.gauge = ratio}, NULL);
+  }
+
+  int status = plugin_dispatch_metric_family(&fam_util);
+  if (status != 0) {
+    ERROR("memory plugin: plugin_dispatch_metric_family failed: %s",
+          STRERROR(status));
+  }
+  ret = ret ? ret : status;
+
+  metric_family_metric_reset(&fam_util);
+  return ret;
+}
+
+#if KERNEL_LINUX
+static int system_linux_memory_available(gauge_t available) {
+  metric_family_t fam = {
+      .name = "system.linux.memory.available",
+      .help = "An estimate of how much memory is available for starting new "
+              "applications, without causing swapping.",
+      .unit = "By",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_metric_append(&fam, (metric_t){
+                                        .value.gauge = available,
+                                    });
+
+  int err = plugin_dispatch_metric_family(&fam);
+  metric_family_metric_reset(&fam);
+
+  return err;
+}
+#endif
 
 static int memory_init(void) {
 #if HAVE_HOST_STATISTICS
@@ -177,49 +328,20 @@ static int memory_init(void) {
   return 0;
 } /* int memory_init */
 
-#define MEMORY_SUBMIT(...)                                                     \
-  do {                                                                         \
-    if (values_absolute)                                                       \
-      plugin_dispatch_multivalue(vl, false, DS_TYPE_GAUGE, __VA_ARGS__, NULL); \
-    if (values_percentage)                                                     \
-      plugin_dispatch_multivalue(vl, true, DS_TYPE_GAUGE, __VA_ARGS__, NULL);  \
-  } while (0)
-
-#if KERNEL_LINUX
-static void memory_submit_available(gauge_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
-
-  sstrncpy(vl.plugin, "memory", sizeof(vl.plugin));
-  sstrncpy(vl.type, "memory", sizeof(vl.type));
-  sstrncpy(vl.type_instance, "available", sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
-}
-#endif
-
-static int memory_read_internal(value_list_t *vl) {
+static int memory_read_internal(int64_t values[STATE_MAX]) {
 #if HAVE_HOST_STATISTICS
-  kern_return_t status;
-  vm_statistics_data_t vm_data;
-  mach_msg_type_number_t vm_data_len;
+  if (!port_host || !pagesize) {
+    return EINVAL;
+  }
 
-  gauge_t wired;
-  gauge_t active;
-  gauge_t inactive;
-  gauge_t free;
-
-  if (!port_host || !pagesize)
-    return -1;
-
-  vm_data_len = sizeof(vm_data) / sizeof(natural_t);
-  if ((status = host_statistics(port_host, HOST_VM_INFO, (host_info_t)&vm_data,
-                                &vm_data_len)) != KERN_SUCCESS) {
-    ERROR("memory-plugin: host_statistics failed and returned the value %i",
+  vm_statistics_data_t vm_data = {0};
+  mach_msg_type_number_t vm_data_len = sizeof(vm_data) / sizeof(natural_t);
+  kern_return_t status = host_statistics(port_host, HOST_VM_INFO,
+                                         (host_info_t)&vm_data, &vm_data_len);
+  if (status != KERN_SUCCESS) {
+    ERROR("memory-plugin: host_statistics failed and returned the value %d",
           (int)status);
-    return -1;
+    return (int)status;
   }
 
   /*
@@ -242,52 +364,40 @@ static int memory_read_internal(value_list_t *vl) {
    *   This memory is not being used.
    */
 
-  wired = (gauge_t)(((uint64_t)vm_data.wire_count) * ((uint64_t)pagesize));
-  active = (gauge_t)(((uint64_t)vm_data.active_count) * ((uint64_t)pagesize));
-  inactive =
-      (gauge_t)(((uint64_t)vm_data.inactive_count) * ((uint64_t)pagesize));
-  free = (gauge_t)(((uint64_t)vm_data.free_count) * ((uint64_t)pagesize));
-
-  MEMORY_SUBMIT("wired", wired, "active", active, "inactive", inactive, "free",
-                free);
+  values[STATE_WIRED] = (int64_t)(vm_data.wire_count * pagesize);
+  values[STATE_ACTIVE] = (int64_t)(vm_data.active_count * pagesize);
+  values[STATE_INACTIVE] = (int64_t)(vm_data.inactive_count * pagesize);
+  values[STATE_FREE] = (int64_t)(vm_data.free_count * pagesize);
   /* #endif HAVE_HOST_STATISTICS */
 
 #elif HAVE_SYSCTLBYNAME
 
 #if HAVE_SYSCTL && defined(KERNEL_NETBSD)
-  int mib[] = {CTL_VM, VM_UVMEXP2};
-  struct uvmexp_sysctl uvmexp;
-  gauge_t mem_active;
-  gauge_t mem_inactive;
-  gauge_t mem_free;
-  gauge_t mem_wired;
-  gauge_t mem_kernel;
-  size_t size;
-
-  memset(&uvmexp, 0, sizeof(uvmexp));
-  size = sizeof(uvmexp);
-
-  if (sysctl(mib, 2, &uvmexp, &size, NULL, 0) < 0) {
-    char errbuf[1024];
-    WARNING("memory plugin: sysctl failed: %s",
-            sstrerror(errno, errbuf, sizeof(errbuf)));
-    return (-1);
+  if (pagesize == 0) {
+    return EINVAL;
   }
 
-  assert(pagesize > 0);
-  mem_active = (gauge_t)(uvmexp.active * pagesize);
-  mem_inactive = (gauge_t)(uvmexp.inactive * pagesize);
-  mem_free = (gauge_t)(uvmexp.free * pagesize);
-  mem_wired = (gauge_t)(uvmexp.wired * pagesize);
-  mem_kernel = (gauge_t)((uvmexp.npages - (uvmexp.active + uvmexp.inactive +
-                                           uvmexp.free + uvmexp.wired)) *
-                         pagesize);
+  int mib[] = {CTL_VM, VM_UVMEXP2};
+  struct uvmexp_sysctl uvmexp = {0};
+  size_t size = sizeof(uvmexp);
+  if (sysctl(mib, STATIC_ARRAY_SIZE(mib), &uvmexp, &size, NULL, 0) < 0) {
+    WARNING("memory plugin: sysctl failed: %s", STRERRNO);
+    return errno;
+  }
 
-  MEMORY_SUBMIT("active", mem_active, "inactive", mem_inactive, "free",
-                mem_free, "wired", mem_wired, "kernel", mem_kernel);
+  values[STATE_WIRED] = (int64_t)(uvmexp.wired * pagesize);
+  values[STATE_ACTIVE] = (int64_t)(uvmexp.active * pagesize);
+  values[STATE_INACTIVE] = (int64_t)(uvmexp.inactive * pagesize);
+  values[STATE_FREE] = (int64_t)(uvmexp.free * pagesize);
+
+  int64_t accounted =
+      uvmexp.wired + uvmexp.active + uvmexp.inactive + uvmexp.free;
+  if (uvmexp.npages > accounted) {
+    values[STATE_KERNEL] = (int64_t)((uvmexp.npages - accounted) * pagesize);
+  }
   /* #endif HAVE_SYSCTL && defined(KERNEL_NETBSD) */
 
-#else /* Other HAVE_SYSCTLBYNAME providers */
+#else  /* Other HAVE_SYSCTLBYNAME providers */
   /*
    * vm.stats.vm.v_page_size: 4096
    * vm.stats.vm.v_page_count: 246178
@@ -299,160 +409,116 @@ static int memory_read_internal(value_list_t *vl) {
    * vm.stats.vm.v_user_wire_count: 0
    * vm.stats.vm.v_laundry_count: 40394
    */
-  const char *sysctl_keys[10] = {
-      "vm.stats.vm.v_page_size",     "vm.stats.vm.v_page_count",
-      "vm.stats.vm.v_free_count",    "vm.stats.vm.v_wire_count",
-      "vm.stats.vm.v_active_count",  "vm.stats.vm.v_inactive_count",
-      "vm.stats.vm.v_cache_count",   "vm.stats.vm.v_user_wire_count",
-      "vm.stats.vm.v_laundry_count", NULL};
-  double sysctl_vals[10];
+  struct {
+    char const *sysctl_key;
+    memory_type_t type;
+  } metrics[] = {
+      {"vm.stats.vm.v_page_size"},
+      {"vm.stats.vm.v_free_count", STATE_FREE},
+      {"vm.stats.vm.v_wire_count", STATE_WIRED},
+      {"vm.stats.vm.v_active_count", STATE_ACTIVE},
+      {"vm.stats.vm.v_inactive_count", STATE_INACTIVE},
+      {"vm.stats.vm.v_cache_count", STATE_CACHED},
+      {"vm.stats.vm.v_user_wire_count", STATE_USER_WIRE},
+      {"vm.stats.vm.v_laundry_count", STATE_LAUNDRY},
+  };
 
-  for (int i = 0; sysctl_keys[i] != NULL; i++) {
-    int value;
+  int64_t pagesize = 0;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(metrics); i++) {
+    long value = 0;
     size_t value_len = sizeof(value);
 
-    if (sysctlbyname(sysctl_keys[i], (void *)&value, &value_len, NULL, 0) ==
-        0) {
-      sysctl_vals[i] = value;
-      DEBUG("memory plugin: %26s: %g", sysctl_keys[i], sysctl_vals[i]);
-    } else {
-      sysctl_vals[i] = NAN;
+    int status = sysctlbyname(metrics[i].sysctl_key, (void *)&value, &value_len,
+                              NULL, 0);
+    if (status != 0) {
+      WARNING("sysctlbyname(\"%s\") failed: %s", metrics[i].sysctl_key,
+              STRERROR(status));
+      continue;
     }
+
+    if (i == 0) {
+      pagesize = (int64_t)value;
+      continue;
+    }
+
+    values[metrics[i].type] = ((int64_t)value) * pagesize;
   } /* for (sysctl_keys) */
-
-  /* multiply all all page counts with the pagesize */
-  for (int i = 1; sysctl_keys[i] != NULL; i++)
-    if (!isnan(sysctl_vals[i]))
-      sysctl_vals[i] *= sysctl_vals[0];
-
-  MEMORY_SUBMIT("free", (gauge_t)sysctl_vals[2], "wired",
-                (gauge_t)sysctl_vals[3], "active", (gauge_t)sysctl_vals[4],
-                "inactive", (gauge_t)sysctl_vals[5], "cache",
-                (gauge_t)sysctl_vals[6], "user_wire", (gauge_t)sysctl_vals[7],
-                "laundry", (gauge_t)sysctl_vals[8]);
-
 #endif /* HAVE_SYSCTL && KERNEL_NETBSD */
   /* #endif HAVE_SYSCTLBYNAME */
 
 #elif KERNEL_LINUX
-  FILE *fh;
-  char buffer[1024];
-
-  char *fields[8];
-  int numfields;
-
-  bool mem_available_info = false;
-  bool detailed_slab_info = false;
-
-  gauge_t mem_total = 0;
-  gauge_t mem_used = 0;
-  gauge_t mem_buffered = 0;
-  gauge_t mem_cached = 0;
-  gauge_t mem_free = 0;
-  gauge_t mem_available = 0;
-  gauge_t mem_slab_total = 0;
-  gauge_t mem_slab_reclaimable = 0;
-  gauge_t mem_slab_unreclaimable = 0;
-
-  if ((fh = fopen("/proc/meminfo", "r")) == NULL) {
-    WARNING("memory: fopen: %s", STRERRNO);
-    return -1;
+  FILE *fh = fopen("/proc/meminfo", "r");
+  if (fh == NULL) {
+    int status = errno;
+    ERROR("memory plugin: fopen(\"/proc/meminfo\") failed: %s", STRERRNO);
+    return status;
   }
 
+  int64_t mem_total = -1;
+  int64_t mem_not_used = 0;
+
+  char buffer[256];
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
-    gauge_t *val = NULL;
-
-    if (strncasecmp(buffer, "MemTotal:", 9) == 0)
-      val = &mem_total;
-    else if (strncasecmp(buffer, "MemFree:", 8) == 0)
-      val = &mem_free;
-    else if (strncasecmp(buffer, "Buffers:", 8) == 0)
-      val = &mem_buffered;
-    else if (strncasecmp(buffer, "Cached:", 7) == 0)
-      val = &mem_cached;
-    else if (strncasecmp(buffer, "Slab:", 5) == 0)
-      val = &mem_slab_total;
-    else if (strncasecmp(buffer, "SReclaimable:", 13) == 0) {
-      val = &mem_slab_reclaimable;
-      detailed_slab_info = true;
-    } else if (strncasecmp(buffer, "SUnreclaim:", 11) == 0) {
-      val = &mem_slab_unreclaimable;
-      detailed_slab_info = true;
-    } else if (strncasecmp(buffer, "MemAvailable:", 13) == 0) {
-      val = &mem_available;
-      mem_available_info = true;
-    } else
+    char *fields[4] = {NULL};
+    int fields_num = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
+    if ((fields_num != 3) || (strcmp("kB", fields[2]) != 0)) {
       continue;
+    }
 
-    numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
-    if (numfields < 2)
-      continue;
+    int64_t v = 1024 * atoll(fields[1]);
 
-    *val = 1024.0 * atof(fields[1]);
+    if (strcmp(fields[0], "MemTotal:") == 0) {
+      mem_total = v;
+    } else if (strcmp(fields[0], "MemFree:") == 0) {
+      values[STATE_FREE] = v;
+      mem_not_used += v;
+    } else if (strcmp(fields[0], "Buffers:") == 0) {
+      values[STATE_BUFFERS] = v;
+      mem_not_used += v;
+    } else if (strcmp(fields[0], "Cached:") == 0) {
+      values[STATE_CACHED] = v;
+      mem_not_used += v;
+    } else if (strcmp(fields[0], "Shmem:") == 0) {
+      values[STATE_SHARED] = v;
+      mem_not_used += v;
+    } else if (strcmp(fields[0], "MemAvailable:") == 0) {
+      system_linux_memory_available(v);
+    }
   }
 
   if (fclose(fh)) {
-    WARNING("memory: fclose: %s", STRERRNO);
+    WARNING("memory plugin: fclose failed: %s", STRERRNO);
   }
 
-  if (mem_total < (mem_free + mem_buffered + mem_cached + mem_slab_total))
-    return -1;
+  if (mem_total < 0 || mem_total < mem_not_used) {
+    return EINVAL;
+  }
 
-  if (detailed_slab_info)
-    mem_used = mem_total -
-               (mem_free + mem_buffered + mem_cached + mem_slab_reclaimable);
-  else
-    mem_used =
-        mem_total - (mem_free + mem_buffered + mem_cached + mem_slab_total);
-
-  /* SReclaimable and SUnreclaim were introduced in kernel 2.6.19
-   * They sum up to the value of Slab, which is available on older & newer
-   * kernels. So SReclaimable/SUnreclaim are submitted if available, and Slab
-   * if not. */
-  if (detailed_slab_info)
-    MEMORY_SUBMIT("used", mem_used, "buffered", mem_buffered, "cached",
-                  mem_cached, "free", mem_free, "slab_unrecl",
-                  mem_slab_unreclaimable, "slab_recl", mem_slab_reclaimable);
-  else
-    MEMORY_SUBMIT("used", mem_used, "buffered", mem_buffered, "cached",
-                  mem_cached, "free", mem_free, "slab", mem_slab_total);
-
-  if (mem_available_info)
-    memory_submit_available(mem_available);
-    /* #endif KERNEL_LINUX */
+  /* "used" is not explicitly reported. It is calculated as everything that is
+   * not "not used", e.g. cached, buffers, ... */
+  values[STATE_USED] = mem_total - mem_not_used;
+  /* #endif KERNEL_LINUX */
 
 #elif HAVE_LIBKSTAT
   /* Most of the additions here were taken as-is from the k9toolkit from
    * Brendan Gregg and are subject to change I guess */
-  long long mem_used;
-  long long mem_free;
-  long long mem_lock;
-  long long mem_kern;
-  long long mem_unus;
-  long long arcsize;
+  if ((ksp == NULL) || (ksz == NULL)) {
+    return EINVAL;
+  }
 
-  long long pp_kernel;
-  long long physmem;
-  long long availrmem;
+  long long mem_used = get_kstat_value(ksp, "pagestotal");
+  long long mem_free = get_kstat_value(ksp, "pagesfree");
+  long long mem_lock = get_kstat_value(ksp, "pageslocked");
+  long long mem_kern = 0;
+  long long mem_unus = 0;
+  long long arcsize = get_kstat_value(ksz, "size");
 
-  if (ksp == NULL)
-    return -1;
-  if (ksz == NULL)
-    return -1;
-
-  mem_used = get_kstat_value(ksp, "pagestotal");
-  mem_free = get_kstat_value(ksp, "pagesfree");
-  mem_lock = get_kstat_value(ksp, "pageslocked");
-  arcsize = get_kstat_value(ksz, "size");
-  pp_kernel = get_kstat_value(ksp, "pp_kernel");
-  physmem = get_kstat_value(ksp, "physmem");
-  availrmem = get_kstat_value(ksp, "availrmem");
-
-  mem_kern = 0;
-  mem_unus = 0;
+  long long pp_kernel = get_kstat_value(ksp, "pp_kernel");
+  long long physmem = get_kstat_value(ksp, "physmem");
+  long long availrmem = get_kstat_value(ksp, "availrmem");
 
   if ((mem_used < 0LL) || (mem_free < 0LL) || (mem_lock < 0LL)) {
-    WARNING("memory plugin: one of used, free or locked is negative.");
+    ERROR("memory plugin: one of used, free or locked is negative.");
     return -1;
   }
 
@@ -481,64 +547,53 @@ static int memory_read_internal(value_list_t *vl) {
     mem_lock = 0;
   }
 
-  mem_used *= pagesize; /* If this overflows you have some serious */
-  mem_free *= pagesize; /* memory.. Why not call me up and give me */
-  mem_lock *= pagesize; /* some? ;) */
-  mem_kern *= pagesize; /* it's 2011 RAM is cheap */
-  mem_unus *= pagesize;
-  mem_kern -= arcsize;
-
-  MEMORY_SUBMIT("used", (gauge_t)mem_used, "free", (gauge_t)mem_free, "locked",
-                (gauge_t)mem_lock, "kernel", (gauge_t)mem_kern, "arc",
-                (gauge_t)arcsize, "unusable", (gauge_t)mem_unus);
+  values[STATE_USED] = mem_used * pagesize;
+  values[STATE_FREE] = mem_free * pagesize;
+  values[STATE_LOCKED] = mem_lock * pagesize;
+  values[STATE_KERNEL] = (mem_kern * pagesize) - arcsize;
+  values[STATE_UNUSED] = mem_unus * pagesize;
+  values[STATE_ARC] = arcsize;
   /* #endif HAVE_LIBKSTAT */
 
 #elif HAVE_SYSCTL && __OpenBSD__
   /* OpenBSD variant does not have HAVE_SYSCTLBYNAME */
-  int mib[] = {CTL_VM, VM_METER};
-  struct vmtotal vmtotal = {0};
-  gauge_t mem_active;
-  gauge_t mem_inactive;
-  gauge_t mem_free;
-  size_t size;
-
-  size = sizeof(vmtotal);
-
-  if (sysctl(mib, 2, &vmtotal, &size, NULL, 0) < 0) {
-    WARNING("memory plugin: sysctl failed: %s", STRERRNO);
-    return -1;
+  if (pagesize == 0) {
+    return EINVAL;
   }
 
-  assert(pagesize > 0);
-  mem_active = (gauge_t)(vmtotal.t_arm * pagesize);
-  mem_inactive = (gauge_t)((vmtotal.t_rm - vmtotal.t_arm) * pagesize);
-  mem_free = (gauge_t)(vmtotal.t_free * pagesize);
+  int mib[] = {CTL_VM, VM_METER};
+  struct vmtotal vmtotal = {0};
+  size_t size = sizeof(vmtotal);
+  if (sysctl(mib, STATIC_ARRAY_SIZE(mib), &vmtotal, &size, NULL, 0) < 0) {
+    ERROR("memory plugin: sysctl failed: %s", STRERRNO);
+    return errno;
+  }
 
-  MEMORY_SUBMIT("active", mem_active, "inactive", mem_inactive, "free",
-                mem_free);
+  values[STATE_ACTIVE] = (int64_t)(vmtotal.t_arm * pagesize);
+  values[STATE_INACTIVE] = (int64_t)((vmtotal.t_rm - vmtotal.t_arm) * pagesize);
+  values[STATE_FREE] = (int64_t)(vmtotal.t_free * pagesize);
   /* #endif HAVE_SYSCTL && __OpenBSD__ */
 
 #elif HAVE_LIBSTATGRAB
-  sg_mem_stats *ios;
-
-  ios = sg_get_mem_stats();
-  if (ios == NULL)
+  sg_mem_stats *ios = sg_get_mem_stats();
+  if (ios == NULL) {
     return -1;
+  }
 
-  MEMORY_SUBMIT("used", (gauge_t)ios->used, "cached", (gauge_t)ios->cache,
-                "free", (gauge_t)ios->free);
+  values[STATE_USED] = (int64_t)ios->used;
+  values[STATE_CACHED] = (int64_t)ios->cache;
+  values[STATE_FREE] = (int64_t)ios->free;
   /* #endif HAVE_LIBSTATGRAB */
 
 #elif HAVE_PERFSTAT
   perfstat_memory_total_t pmemory = {0};
-
   if (perfstat_memory_total(NULL, &pmemory, sizeof(pmemory), 1) < 0) {
-    WARNING("memory plugin: perfstat_memory_total failed: %s", STRERRNO);
-    return -1;
+    ERROR("memory plugin: perfstat_memory_total failed: %s", STRERRNO);
+    return errno;
   }
 
   /* Unfortunately, the AIX documentation is not very clear on how these
-   * numbers relate to one another. The only thing is states explcitly
+   * numbers relate to one another. The only thing is states explicitly
    * is:
    *   real_total = real_process + real_free + numperm + real_system
    *
@@ -547,10 +602,10 @@ static int memory_read_internal(value_list_t *vl) {
    *   real_total = real_free + real_inuse
    *   real_inuse = "active" + real_pinned + numperm
    */
-  MEMORY_SUBMIT("free", (gauge_t)(pmemory.real_free * pagesize), "cached",
-                (gauge_t)(pmemory.numperm * pagesize), "system",
-                (gauge_t)(pmemory.real_system * pagesize), "user",
-                (gauge_t)(pmemory.real_process * pagesize));
+  values[STATE_FREE] = (int64_t)(pmemory.real_free * pagesize);
+  values[STATE_CACHED] = (int64_t)(pmemory.numperm * pagesize);
+  values[STATE_KERNEL] = (int64_t)(pmemory.real_system * pagesize);
+  values[STATE_USED] = (int64_t)(pmemory.real_process * pagesize);
 #endif /* HAVE_PERFSTAT */
 
   return 0;
@@ -558,16 +613,17 @@ static int memory_read_internal(value_list_t *vl) {
 
 static int memory_read(void) /* {{{ */
 {
-  value_t v[1];
-  value_list_t vl = VALUE_LIST_INIT;
+  int64_t values[STATE_MAX] = {0};
+  for (size_t i = 0; i < STATE_MAX; i++) {
+    values[i] = -1;
+  }
 
-  vl.values = v;
-  vl.values_len = STATIC_ARRAY_SIZE(v);
-  sstrncpy(vl.plugin, "memory", sizeof(vl.plugin));
-  sstrncpy(vl.type, "memory", sizeof(vl.type));
-  vl.time = cdtime();
+  int status = memory_read_internal(values);
+  if (status != 0) {
+    return status;
+  }
 
-  return memory_read_internal(&vl);
+  return memory_dispatch(values);
 } /* }}} int memory_read */
 
 void module_register(void) {

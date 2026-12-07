@@ -90,20 +90,6 @@
 #define CAN_USE_SYSCTL 0
 #endif /* HAVE_SYSCTL_H && HAVE_SYSCTLBYNAME || __OpenBSD__ */
 
-#define COLLECTD_CPU_STATE_USER 0
-#define COLLECTD_CPU_STATE_SYSTEM 1
-#define COLLECTD_CPU_STATE_WAIT 2
-#define COLLECTD_CPU_STATE_NICE 3
-#define COLLECTD_CPU_STATE_SWAP 4
-#define COLLECTD_CPU_STATE_INTERRUPT 5
-#define COLLECTD_CPU_STATE_SOFTIRQ 6
-#define COLLECTD_CPU_STATE_STEAL 7
-#define COLLECTD_CPU_STATE_GUEST 8
-#define COLLECTD_CPU_STATE_GUEST_NICE 9
-#define COLLECTD_CPU_STATE_IDLE 10
-#define COLLECTD_CPU_STATE_ACTIVE 11 /* sum of (!idle) */
-#define COLLECTD_CPU_STATE_MAX 12    /* #states */
-
 #if HAVE_STATGRAB_H
 #include <statgrab.h>
 #endif
@@ -119,9 +105,61 @@
 #error "No applicable input method."
 #endif
 
-static const char *cpu_state_names[] = {
-    "user",    "system", "wait",  "nice",       "swap", "interrupt",
-    "softirq", "steal",  "guest", "guest_nice", "idle", "active"};
+#define CPU_ALL SIZE_MAX
+
+typedef enum {
+  STATE_GUEST,
+  STATE_GUEST_NICE,
+  STATE_IDLE,
+  STATE_INTERRUPT,
+  STATE_NICE,
+  STATE_SOFTIRQ,
+  STATE_STEAL,
+  STATE_SWAP,
+  STATE_SYSTEM,
+  STATE_USER,
+  STATE_WAIT,
+  STATE_ACTIVE, /* sum of (!idle) */
+  STATE_MAX,    /* #states */
+} state_t;
+
+static const char *cpu_state_names[STATE_MAX] = {
+    [STATE_GUEST] = "guest",   [STATE_GUEST_NICE] = "guest_nice",
+    [STATE_IDLE] = "idle",     [STATE_INTERRUPT] = "interrupt",
+    [STATE_NICE] = "nice",     [STATE_SOFTIRQ] = "softirq",
+    [STATE_STEAL] = "steal",   [STATE_SWAP] = "swap",
+    [STATE_SYSTEM] = "system", [STATE_USER] = "user",
+    [STATE_WAIT] = "wait",     [STATE_ACTIVE] = "active",
+};
+
+typedef struct {
+  gauge_t rate;
+  bool has_rate;
+  value_to_rate_state_t conv;
+
+  /* count is a scaled counter, so that all states in sum increase by 1000000
+   * per second. */
+  double count;
+  bool has_count;
+  rate_to_value_state_t to_count;
+} usage_state_t;
+
+typedef struct {
+  cdtime_t time;
+  cdtime_t interval;
+  size_t cpu_num;
+  bool finalized;
+
+  usage_state_t *states;
+  size_t states_num;
+
+  usage_state_t global[STATE_MAX];
+} usage_t;
+
+static usage_t usage = {0};
+
+static char const *const label_state = "system.cpu.state";
+static char const *const label_number = "system.cpu.logical_number";
 
 #ifdef PROCESSOR_CPU_LOAD_INFO
 static mach_port_t port_host;
@@ -182,44 +220,36 @@ static int pnumcpu;
       (sum) += (val);                                                          \
   } while (0)
 
-struct cpu_state_s {
-  value_to_rate_state_t conv;
-  gauge_t rate;
-  bool has_value;
-};
-typedef struct cpu_state_s cpu_state_t;
-
-static cpu_state_t *cpu_states;
-static size_t cpu_states_num; /* #cpu_states allocated */
-
-/* Highest CPU number in the current iteration. Used by the dispatch logic to
- * determine how many CPUs there were. Reset to 0 by cpu_reset(). */
-static size_t global_cpu_num;
-
 static bool report_by_cpu = true;
 static bool report_by_state = true;
-static bool report_percent;
+static bool report_usage = true;
+static bool report_utilization = true;
 static bool report_num_cpu;
 static bool report_guest;
 static bool subtract_guest = true;
 
-static const char *config_keys[] = {"ReportByCpu",      "ReportByState",
-                                    "ReportNumCpu",     "ValuesPercentage",
-                                    "ReportGuestState", "SubtractGuestState"};
+static const char *config_keys[] = {
+    "ReportByCpu",      "ReportByState",      "ReportGuestState",
+    "ReportNumCpu",     "ReportUsage",        "ReportUtilization",
+    "ValuesPercentage", "SubtractGuestState",
+};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static int cpu_config(char const *key, char const *value) /* {{{ */
 {
   if (strcasecmp(key, "ReportByCpu") == 0)
     report_by_cpu = IS_TRUE(value);
-  else if (strcasecmp(key, "ValuesPercentage") == 0)
-    report_percent = IS_TRUE(value);
   else if (strcasecmp(key, "ReportByState") == 0)
     report_by_state = IS_TRUE(value);
-  else if (strcasecmp(key, "ReportNumCpu") == 0)
-    report_num_cpu = IS_TRUE(value);
   else if (strcasecmp(key, "ReportGuestState") == 0)
     report_guest = IS_TRUE(value);
+  else if (strcasecmp(key, "ReportNumCpu") == 0)
+    report_num_cpu = IS_TRUE(value);
+  else if (strcasecmp(key, "ReportUsage") == 0)
+    report_usage = IS_TRUE(value);
+  else if (strcasecmp(key, "ReportUtilization") == 0 ||
+           strcasecmp(key, "ValuesPercentage") == 0)
+    report_utilization = IS_TRUE(value);
   else if (strcasecmp(key, "SubtractGuestState") == 0)
     subtract_guest = IS_TRUE(value);
   else
@@ -324,280 +354,376 @@ static int init(void) {
   return 0;
 } /* int init */
 
-static void submit_value(int cpu_num, int cpu_state, const char *type,
-                         value_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &value;
-  vl.values_len = 1;
-
-  sstrncpy(vl.plugin, "cpu", sizeof(vl.plugin));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-  sstrncpy(vl.type_instance, cpu_state_names[cpu_state],
-           sizeof(vl.type_instance));
-
-  if (cpu_num >= 0) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%i", cpu_num);
+static int usage_init(usage_t *u, cdtime_t now) {
+  if (u == NULL || now == 0) {
+    return EINVAL;
   }
-  plugin_dispatch_values(&vl);
+
+  if (u->time != 0 && u->time < now) {
+    u->interval = now - u->time;
+  }
+  u->time = now;
+  u->cpu_num = 0;
+  for (size_t i = 0; i < u->states_num; i++) {
+    u->states[i].rate = 0;
+    u->states[i].has_rate = false;
+  }
+  for (state_t s = 0; s < STATE_MAX; s++) {
+    u->global[s].rate = 0;
+    u->global[s].has_rate = false;
+  }
+
+  u->finalized = false;
+  return 0;
 }
 
-static void submit_percent(int cpu_num, int cpu_state, gauge_t value) {
-  /* This function is called for all known CPU states, but each read
-   * method will only report a subset. The remaining states are left as
-   * NAN and we ignore them here. */
-  if (isnan(value))
-    return;
-
-  submit_value(cpu_num, cpu_state, "percent", (value_t){.gauge = value});
-}
-
-static void submit_derive(int cpu_num, int cpu_state, derive_t value) {
-  submit_value(cpu_num, cpu_state, "cpu", (value_t){.derive = value});
-}
-
-/* Takes the zero-index number of a CPU and makes sure that the module-global
- * cpu_states buffer is large enough. Returne ENOMEM on erorr. */
-static int cpu_states_alloc(size_t cpu_num) /* {{{ */
-{
-  cpu_state_t *tmp;
-  size_t sz;
-
-  sz = (((size_t)cpu_num) + 1) * COLLECTD_CPU_STATE_MAX;
-  assert(sz > 0);
-
-  /* We already have enough space. */
-  if (cpu_states_num >= sz)
+static int usage_resize(usage_t *u, size_t cpu) {
+  size_t num = (cpu + 1) * STATE_MAX;
+  if (u->states_num >= num) {
     return 0;
+  }
 
-  tmp = realloc(cpu_states, sz * sizeof(*cpu_states));
-  if (tmp == NULL) {
-    ERROR("cpu plugin: realloc failed.");
+  usage_state_t *ptr = realloc(u->states, sizeof(*u->states) * num);
+  if (ptr == NULL) {
     return ENOMEM;
   }
-  cpu_states = tmp;
-  tmp = cpu_states + cpu_states_num;
+  u->states = ptr;
+  ptr = u->states + u->states_num;
+  memset(ptr, 0, sizeof(*ptr) * (num - u->states_num));
+  u->states_num = num;
 
-  memset(tmp, 0, (sz - cpu_states_num) * sizeof(*cpu_states));
-  cpu_states_num = sz;
-  return 0;
-} /* }}} cpu_states_alloc */
-
-static cpu_state_t *get_cpu_state(size_t cpu_num, size_t state) /* {{{ */
-{
-  size_t index = ((cpu_num * COLLECTD_CPU_STATE_MAX) + state);
-
-  if (index >= cpu_states_num)
-    return NULL;
-
-  return &cpu_states[index];
-} /* }}} cpu_state_t *get_cpu_state */
-
-#if defined(HAVE_PERFSTAT) /* {{{ */
-/* populate global aggregate cpu rate */
-static int total_rate(gauge_t *sum_by_state, size_t state, derive_t d,
-                      value_to_rate_state_t *conv, cdtime_t now) {
-  gauge_t rate = NAN;
-  int status =
-      value_to_rate(&rate, (value_t){.derive = d}, DS_TYPE_DERIVE, now, conv);
-  if (status != 0)
-    return status;
-
-  sum_by_state[state] = rate;
-
-  if (state != COLLECTD_CPU_STATE_IDLE)
-    RATE_ADD(sum_by_state[COLLECTD_CPU_STATE_ACTIVE], sum_by_state[state]);
   return 0;
 }
-#endif /* }}} HAVE_PERFSTAT */
 
-/* Populates the per-CPU COLLECTD_CPU_STATE_ACTIVE rate and the global
- * rate_by_state
- * array. */
-static void aggregate(gauge_t *sum_by_state) /* {{{ */
-{
-  for (size_t state = 0; state < COLLECTD_CPU_STATE_MAX; state++)
-    sum_by_state[state] = NAN;
+static int usage_record(usage_t *u, size_t cpu, state_t state, derive_t count) {
+  if (u == NULL || state >= STATE_ACTIVE) {
+    return EINVAL;
+  }
 
-  for (size_t cpu_num = 0; cpu_num < global_cpu_num; cpu_num++) {
-    cpu_state_t *this_cpu_states = get_cpu_state(cpu_num, 0);
+  int status = usage_resize(u, cpu);
+  if (status != 0) {
+    return status;
+  }
 
-    this_cpu_states[COLLECTD_CPU_STATE_ACTIVE].rate = NAN;
+  if (u->cpu_num < (cpu + 1)) {
+    u->cpu_num = cpu + 1;
+  }
 
-    for (size_t state = 0; state < COLLECTD_CPU_STATE_ACTIVE; state++) {
-      if (!this_cpu_states[state].has_value)
+  size_t index = (cpu * STATE_MAX) + state;
+  assert(index < u->states_num);
+  usage_state_t *us = u->states + index;
+
+  status = value_to_rate(&us->rate, (value_t){.derive = count}, DS_TYPE_DERIVE,
+                         u->time, &us->conv);
+  if (status == EAGAIN) {
+    return 0;
+  }
+  if (status != 0) {
+    return status;
+  }
+
+  us->has_rate = true;
+  return 0;
+}
+
+static void usage_finalize(usage_t *u) {
+  if (u->finalized) {
+    return;
+  }
+
+  size_t cpu_num = u->states_num / STATE_MAX;
+  gauge_t state_ratio[STATE_MAX] = {0};
+  // Aggregate non-idle CPU states to STATE_ACTIVE and all CPUs' states to
+  // global states.
+  for (size_t cpu = 0; cpu < cpu_num; cpu++) {
+    size_t active_index = (cpu * STATE_MAX) + STATE_ACTIVE;
+    usage_state_t *active = u->states + active_index;
+
+    active->rate = 0;
+    active->has_rate = false;
+
+    gauge_t cpu_rate = 0;
+
+    for (state_t s = 0; s < STATE_ACTIVE; s++) {
+      size_t index = (cpu * STATE_MAX) + s;
+      usage_state_t *us = u->states + index;
+
+      if (!us->has_rate) {
         continue;
+      }
 
-      RATE_ADD(sum_by_state[state], this_cpu_states[state].rate);
-      if (state != COLLECTD_CPU_STATE_IDLE)
-        RATE_ADD(this_cpu_states[COLLECTD_CPU_STATE_ACTIVE].rate,
-                 this_cpu_states[state].rate);
+      // aggregate by cpu
+      cpu_rate += us->rate;
+
+      // aggregate by state
+      u->global[s].rate += us->rate;
+      u->global[s].has_rate = true;
+
+      if (s != STATE_IDLE) {
+        active->rate += us->rate;
+        active->has_rate = true;
+      }
     }
 
-    if (!isnan(this_cpu_states[COLLECTD_CPU_STATE_ACTIVE].rate))
-      this_cpu_states[COLLECTD_CPU_STATE_ACTIVE].has_value = true;
+    if (active->has_rate) {
+      u->global[STATE_ACTIVE].rate += active->rate;
+      u->global[STATE_ACTIVE].has_rate = true;
+    }
 
-    RATE_ADD(sum_by_state[COLLECTD_CPU_STATE_ACTIVE],
-             this_cpu_states[COLLECTD_CPU_STATE_ACTIVE].rate);
+    /* With cpu_rate available, calculate a counter for each state that is
+     * normalized to seconds. I.e. all states of one CPU sum up to 1.0 second
+     * per second. */
+    for (state_t s = 0; s < STATE_MAX; s++) {
+      size_t index = (cpu * STATE_MAX) + s;
+      usage_state_t *us = u->states + index;
+
+      us->count = NAN;
+      if (!us->has_rate) {
+        /* Ensure that us->to_count is initialized. */
+        rate_to_value(&(value_t){0}, 0.0, &us->to_count, DS_TYPE_DERIVE,
+                      u->time);
+        continue;
+      }
+
+      gauge_t ratio = us->rate / cpu_rate;
+      value_t v = {0};
+      int status = rate_to_value(&v, ratio, &us->to_count,
+                                 METRIC_TYPE_COUNTER_FP, u->time);
+      if (status == 0) {
+        us->count = v.counter_fp;
+        us->has_count = true;
+      }
+
+      state_ratio[s] += ratio;
+    }
   }
 
-#if defined(HAVE_PERFSTAT) /* {{{ */
-  cdtime_t now = cdtime();
-  perfstat_cpu_total_t cputotal = {0};
+  for (state_t s = 0; s < STATE_MAX; s++) {
+    usage_state_t *us = &u->global[s];
 
-  if (!perfstat_cpu_total(NULL, &cputotal, sizeof(cputotal), 1)) {
-    WARNING("cpu plugin: perfstat_cpu_total: %s", STRERRNO);
+    us->count = NAN;
+    if (!us->has_rate) {
+      /* Ensure that us->to_count is initialized. */
+      rate_to_value(&(value_t){0}, 0.0, &us->to_count, METRIC_TYPE_COUNTER_FP,
+                    u->time);
+      continue;
+    }
+
+    value_t v = {0};
+    int status = rate_to_value(&v, state_ratio[s], &us->to_count,
+                               METRIC_TYPE_COUNTER_FP, u->time);
+    if (status == 0) {
+      us->count = v.counter_fp;
+      us->has_count = true;
+    }
+  }
+
+  u->finalized = true;
+}
+
+static void usage_reset(usage_t *u) {
+  if (u == NULL) {
     return;
   }
+  free(u->states);
+  memset(u, 0, sizeof(*u));
+}
 
-  /* Reset COLLECTD_CPU_STATE_ACTIVE */
-  sum_by_state[COLLECTD_CPU_STATE_ACTIVE] = NAN;
+static gauge_t usage_rate(usage_t *u, size_t cpu, state_t state) {
+  usage_finalize(u);
 
-  /* Physical Processor Utilization */
-  total_rate(sum_by_state, COLLECTD_CPU_STATE_IDLE, (derive_t)cputotal.pidle,
-             &total_conv[TOTAL_IDLE], now);
-  total_rate(sum_by_state, COLLECTD_CPU_STATE_USER, (derive_t)cputotal.puser,
-             &total_conv[TOTAL_USER], now);
-  total_rate(sum_by_state, COLLECTD_CPU_STATE_SYSTEM, (derive_t)cputotal.psys,
-             &total_conv[TOTAL_SYS], now);
-  total_rate(sum_by_state, COLLECTD_CPU_STATE_WAIT, (derive_t)cputotal.pwait,
-             &total_conv[TOTAL_WAIT], now);
-#endif /* }}} HAVE_PERFSTAT */
-} /* }}} void aggregate */
-
-/* Commits (dispatches) the values for one CPU or the global aggregation.
- * cpu_num is the index of the CPU to be committed or -1 in case of the global
- * aggregation. rates is a pointer to COLLECTD_CPU_STATE_MAX gauge_t values
- * holding the
- * current rate; each rate may be NAN. Calculates the percentage of each state
- * and dispatches the metric. */
-static void cpu_commit_one(int cpu_num, /* {{{ */
-                           gauge_t rates[static COLLECTD_CPU_STATE_MAX]) {
-  gauge_t sum;
-
-  sum = rates[COLLECTD_CPU_STATE_ACTIVE];
-  RATE_ADD(sum, rates[COLLECTD_CPU_STATE_IDLE]);
-
-  if (!report_by_state) {
-    gauge_t percent = 100.0 * rates[COLLECTD_CPU_STATE_ACTIVE] / sum;
-    submit_percent(cpu_num, COLLECTD_CPU_STATE_ACTIVE, percent);
-    return;
+  usage_state_t us;
+  if (cpu == CPU_ALL) {
+    us = u->global[state];
+  } else {
+    size_t index = (cpu * STATE_MAX) + state;
+    if (index >= u->states_num) {
+      return NAN;
+    }
+    us = u->states[index];
   }
 
-  for (size_t state = 0; state < COLLECTD_CPU_STATE_ACTIVE; state++) {
-    gauge_t percent = 100.0 * rates[state] / sum;
-    submit_percent(cpu_num, state, percent);
+  return us.has_rate ? us.rate : NAN;
+}
+
+static gauge_t usage_ratio(usage_t *u, size_t cpu, state_t state) {
+  usage_finalize(u);
+
+  gauge_t global_rate =
+      usage_rate(u, CPU_ALL, STATE_ACTIVE) + usage_rate(u, CPU_ALL, STATE_IDLE);
+  return usage_rate(u, cpu, state) / global_rate;
+}
+
+static double usage_count(usage_t *u, size_t cpu, state_t state) {
+  usage_finalize(u);
+
+  usage_state_t us;
+  if (cpu == CPU_ALL) {
+    us = u->global[state];
+  } else {
+    size_t index = (cpu * STATE_MAX) + state;
+    if (index >= u->states_num) {
+      return NAN;
+    }
+    us = u->states[index];
   }
-} /* }}} void cpu_commit_one */
+
+  return us.has_count ? us.count : NAN;
+}
 
 /* Commits the number of cores */
 static void cpu_commit_num_cpu(gauge_t value) /* {{{ */
 {
-  value_list_t vl = VALUE_LIST_INIT;
+  metric_family_t fam = {
+      .name = "system.cpu.logical.count",
+      .help = "The number of logical (virtual) processor cores",
+      .unit = "{cpu}",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_metric_append(&fam, (metric_t){
+                                        .value.gauge = value,
+                                    });
 
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
+  int status = plugin_dispatch_metric_family(&fam);
+  if (status != 0) {
+    ERROR("plugin_dispatch_metric_family failed: %s", STRERROR(status));
+  }
 
-  sstrncpy(vl.plugin, "cpu", sizeof(vl.plugin));
-  sstrncpy(vl.type, "count", sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
+  metric_family_metric_reset(&fam);
+  return;
 } /* }}} void cpu_commit_num_cpu */
 
-/* Resets the internal aggregation. This is called by the read callback after
- * each iteration / after each call to cpu_commit(). */
-static void cpu_reset(void) /* {{{ */
-{
-  for (size_t i = 0; i < cpu_states_num; i++)
-    cpu_states[i].has_value = false;
-
-  global_cpu_num = 0;
-} /* }}} void cpu_reset */
-
-/* Legacy behavior: Dispatches the raw derive values without any aggregation. */
-static void cpu_commit_without_aggregation(void) /* {{{ */
-{
-  for (int state = 0; state < COLLECTD_CPU_STATE_ACTIVE; state++) {
-    for (size_t cpu_num = 0; cpu_num < global_cpu_num; cpu_num++) {
-      cpu_state_t *s = get_cpu_state(cpu_num, state);
-
-      if (!s->has_value)
-        continue;
-
-      submit_derive((int)cpu_num, (int)state, s->conv.last_value.derive);
-    }
-  }
-} /* }}} void cpu_commit_without_aggregation */
-
-/* Aggregates the internal state and dispatches the metrics. */
-static void cpu_commit(void) /* {{{ */
-{
-  gauge_t global_rates[COLLECTD_CPU_STATE_MAX] = {
-      NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN /* Batman! */
+static void commit_cpu_usage(usage_t *u, size_t cpu_num) {
+  metric_family_t fam = {
+      .name = "system.cpu.time",
+      .help = "Microseconds each logical CPU spent in each state",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
   };
 
-  if (report_num_cpu)
-    cpu_commit_num_cpu((gauge_t)global_cpu_num);
-
-  if (report_by_state && report_by_cpu && !report_percent) {
-    cpu_commit_without_aggregation();
-    return;
+  metric_t m = {0};
+  if (cpu_num != CPU_ALL) {
+    char cpu_num_str[64];
+    ssnprintf(cpu_num_str, sizeof(cpu_num_str), "%zu", cpu_num);
+    metric_label_set(&m, label_number, cpu_num_str);
   }
 
-  aggregate(global_rates);
+  if (report_by_state) {
+    for (state_t state = 0; state < STATE_ACTIVE; state++) {
+      double usage = usage_count(u, cpu_num, state);
+      if (isnan(usage)) {
+        continue;
+      }
+      metric_family_append(&fam, label_state, cpu_state_names[state],
+                           (value_t){.counter_fp = usage}, &m);
+    }
+  } else {
+    double usage = usage_count(u, cpu_num, STATE_ACTIVE);
+    if (!isnan(usage)) {
+      metric_family_append(&fam, label_state, cpu_state_names[STATE_ACTIVE],
+                           (value_t){.counter_fp = usage}, &m);
+    }
+  }
 
+  int status = plugin_dispatch_metric_family(&fam);
+  if (status != 0) {
+    ERROR("cpu plugin: plugin_dispatch_metric_family failed: %s",
+          STRERROR(status));
+  }
+
+  metric_reset(&m);
+  metric_family_metric_reset(&fam);
+}
+
+static void commit_usage(usage_t *u) {
   if (!report_by_cpu) {
-    cpu_commit_one(-1, global_rates);
+    commit_cpu_usage(u, CPU_ALL);
     return;
   }
 
-  for (size_t cpu_num = 0; cpu_num < global_cpu_num; cpu_num++) {
-    cpu_state_t *this_cpu_states = get_cpu_state(cpu_num, 0);
-    gauge_t local_rates[COLLECTD_CPU_STATE_MAX] = {
-        NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+  for (size_t cpu = 0; cpu < u->cpu_num; cpu++) {
+    commit_cpu_usage(u, cpu);
+  }
+}
 
-    for (size_t state = 0; state < COLLECTD_CPU_STATE_MAX; state++)
-      if (this_cpu_states[state].has_value)
-        local_rates[state] = this_cpu_states[state].rate;
+/* Commits (dispatches) the values for one CPU or the global aggregation.
+ * cpu_num is the index of the CPU to be committed or CPU_ALL in case of the
+ * global aggregation. rates is a pointer to STATE_MAX gauge_t values holding
+ * the current rate; each rate may be NAN. Calculates the percentage of each
+ * state and dispatches the metric. */
+static void commit_cpu_utilization(usage_t *u, size_t cpu_num) {
+  metric_family_t fam = {
+      .name = "system.cpu.utilization",
+      .help = "Difference in system.cpu.time since the last measurement, "
+              "divided by the elapsed time and number of logical CPUs",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
 
-    cpu_commit_one((int)cpu_num, local_rates);
+  metric_t m = {0};
+  if (cpu_num != CPU_ALL) {
+    char cpu_num_str[64];
+    ssnprintf(cpu_num_str, sizeof(cpu_num_str), "%zu", cpu_num);
+    metric_label_set(&m, label_number, cpu_num_str);
+  }
+
+  if (!report_by_state) {
+    gauge_t ratio = usage_ratio(u, cpu_num, STATE_ACTIVE);
+    if (!isnan(ratio)) {
+      metric_family_append(&fam, label_state, cpu_state_names[STATE_ACTIVE],
+                           (value_t){.gauge = ratio}, &m);
+    }
+  } else {
+    for (state_t state = 0; state < STATE_ACTIVE; state++) {
+      gauge_t ratio = usage_ratio(u, cpu_num, state);
+      if (isnan(ratio)) {
+        continue;
+      }
+      metric_family_append(&fam, label_state, cpu_state_names[state],
+                           (value_t){.gauge = ratio}, &m);
+    }
+  }
+
+  int status = plugin_dispatch_metric_family(&fam);
+  if (status != 0) {
+    ERROR("cpu plugin: plugin_dispatch_metric_family failed: %s",
+          STRERROR(status));
+  }
+
+  metric_reset(&m);
+  metric_family_metric_reset(&fam);
+}
+
+static void commit_utilization(usage_t *u) {
+  if (!report_by_cpu) {
+    commit_cpu_utilization(u, CPU_ALL);
+    return;
+  }
+
+  for (size_t cpu = 0; cpu < u->cpu_num; cpu++) {
+    commit_cpu_utilization(u, cpu);
+  }
+}
+
+/* Aggregates the internal state and dispatches the metrics. */
+static void cpu_commit(usage_t *u) /* {{{ */
+{
+  if (report_num_cpu) {
+    cpu_commit_num_cpu((gauge_t)u->cpu_num);
+  }
+
+  if (report_usage) {
+    commit_usage(u);
+  }
+
+  if (report_utilization) {
+    commit_utilization(u);
   }
 } /* }}} void cpu_commit */
 
-/* Adds a derive value to the internal state. This should be used by each read
- * function for each state. At the end of the iteration, the read function
- * should call cpu_commit(). */
-static int cpu_stage(size_t cpu_num, size_t state, derive_t d,
-                     cdtime_t now) /* {{{ */
-{
-  int status;
-  cpu_state_t *s;
-  gauge_t rate = NAN;
-  value_t val = {.derive = d};
-
-  if (state >= COLLECTD_CPU_STATE_ACTIVE)
-    return EINVAL;
-
-  status = cpu_states_alloc(cpu_num);
-  if (status != 0)
-    return status;
-
-  if (global_cpu_num <= cpu_num)
-    global_cpu_num = cpu_num + 1;
-
-  s = get_cpu_state(cpu_num, state);
-
-  status = value_to_rate(&rate, val, DS_TYPE_DERIVE, now, &s->conv);
-  if (status != 0)
-    return status;
-
-  s->rate = rate;
-  s->has_value = true;
-  return 0;
-} /* }}} int cpu_stage */
-
 static int cpu_read(void) {
   cdtime_t now = cdtime();
+  usage_init(&usage, now);
 
 #if PROCESSOR_CPU_LOAD_INFO /* {{{ */
   kern_return_t status;
@@ -625,19 +751,18 @@ static int cpu_read(void) {
       continue;
     }
 
-    cpu_stage(cpu, COLLECTD_CPU_STATE_USER,
-              (derive_t)cpu_info.cpu_ticks[CPU_STATE_USER], now);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_NICE,
-              (derive_t)cpu_info.cpu_ticks[CPU_STATE_NICE], now);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_SYSTEM,
-              (derive_t)cpu_info.cpu_ticks[CPU_STATE_SYSTEM], now);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_IDLE,
-              (derive_t)cpu_info.cpu_ticks[CPU_STATE_IDLE], now);
+    usage_record(&usage, (size_t)cpu, STATE_USER,
+                 (derive_t)cpu_info.cpu_ticks[CPU_STATE_USER]);
+    usage_record(&usage, (size_t)cpu, STATE_NICE,
+                 (derive_t)cpu_info.cpu_ticks[CPU_STATE_NICE]);
+    usage_record(&usage, (size_t)cpu, STATE_SYSTEM,
+                 (derive_t)cpu_info.cpu_ticks[CPU_STATE_SYSTEM]);
+    usage_record(&usage, (size_t)cpu, STATE_IDLE,
+                 (derive_t)cpu_info.cpu_ticks[CPU_STATE_IDLE]);
   }
   /* }}} #endif PROCESSOR_CPU_LOAD_INFO */
 
 #elif defined(KERNEL_LINUX) /* {{{ */
-  int cpu;
   FILE *fh;
   char buf[1024];
 
@@ -659,31 +784,29 @@ static int cpu_read(void) {
     if (numfields < 5)
       continue;
 
-    cpu = atoi(fields[0] + 3);
+    size_t cpu = (size_t)strtoul(fields[0] + 3, NULL, 10);
 
     /* Do not stage User and Nice immediately: we may need to alter them later:
      */
     long long user_value = atoll(fields[1]);
     long long nice_value = atoll(fields[2]);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_SYSTEM, (derive_t)atoll(fields[3]), now);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_IDLE, (derive_t)atoll(fields[4]), now);
+    usage_record(&usage, cpu, STATE_SYSTEM, (derive_t)atoll(fields[3]));
+    usage_record(&usage, cpu, STATE_IDLE, (derive_t)atoll(fields[4]));
 
     if (numfields >= 8) {
-      cpu_stage(cpu, COLLECTD_CPU_STATE_WAIT, (derive_t)atoll(fields[5]), now);
-      cpu_stage(cpu, COLLECTD_CPU_STATE_INTERRUPT, (derive_t)atoll(fields[6]),
-                now);
-      cpu_stage(cpu, COLLECTD_CPU_STATE_SOFTIRQ, (derive_t)atoll(fields[7]),
-                now);
+      usage_record(&usage, cpu, STATE_WAIT, (derive_t)atoll(fields[5]));
+      usage_record(&usage, cpu, STATE_INTERRUPT, (derive_t)atoll(fields[6]));
+      usage_record(&usage, cpu, STATE_SOFTIRQ, (derive_t)atoll(fields[7]));
     }
 
     if (numfields >= 9) { /* Steal (since Linux 2.6.11) */
-      cpu_stage(cpu, COLLECTD_CPU_STATE_STEAL, (derive_t)atoll(fields[8]), now);
+      usage_record(&usage, cpu, STATE_STEAL, (derive_t)atoll(fields[8]));
     }
 
     if (numfields >= 10) { /* Guest (since Linux 2.6.24) */
       if (report_guest) {
         long long value = atoll(fields[9]);
-        cpu_stage(cpu, COLLECTD_CPU_STATE_GUEST, (derive_t)value, now);
+        usage_record(&usage, cpu, STATE_GUEST, (derive_t)value);
         /* Guest is included in User; optionally subtract Guest from User: */
         if (subtract_guest) {
           user_value -= value;
@@ -696,7 +819,7 @@ static int cpu_read(void) {
     if (numfields >= 11) { /* Guest_nice (since Linux 2.6.33) */
       if (report_guest) {
         long long value = atoll(fields[10]);
-        cpu_stage(cpu, COLLECTD_CPU_STATE_GUEST_NICE, (derive_t)value, now);
+        usage_record(&usage, cpu, STATE_GUEST_NICE, (derive_t)value);
         /* Guest_nice is included in Nice; optionally subtract Guest_nice from
            Nice: */
         if (subtract_guest) {
@@ -708,8 +831,8 @@ static int cpu_read(void) {
     }
 
     /* Eventually stage User and Nice: */
-    cpu_stage(cpu, COLLECTD_CPU_STATE_USER, (derive_t)user_value, now);
-    cpu_stage(cpu, COLLECTD_CPU_STATE_NICE, (derive_t)nice_value, now);
+    usage_record(&usage, cpu, STATE_USER, (derive_t)user_value);
+    usage_record(&usage, cpu, STATE_NICE, (derive_t)nice_value);
   }
   fclose(fh);
   /* }}} #endif defined(KERNEL_LINUX) */
@@ -724,14 +847,14 @@ static int cpu_read(void) {
     if (kstat_read(kc, ksp[cpu], &cs) == -1)
       continue; /* error message? */
 
-    cpu_stage(ksp[cpu]->ks_instance, COLLECTD_CPU_STATE_IDLE,
-              (derive_t)cs.cpu_sysinfo.cpu[CPU_IDLE], now);
-    cpu_stage(ksp[cpu]->ks_instance, COLLECTD_CPU_STATE_USER,
-              (derive_t)cs.cpu_sysinfo.cpu[CPU_USER], now);
-    cpu_stage(ksp[cpu]->ks_instance, COLLECTD_CPU_STATE_SYSTEM,
-              (derive_t)cs.cpu_sysinfo.cpu[CPU_KERNEL], now);
-    cpu_stage(ksp[cpu]->ks_instance, COLLECTD_CPU_STATE_WAIT,
-              (derive_t)cs.cpu_sysinfo.cpu[CPU_WAIT], now);
+    usage_record(&usage, ksp[cpu]->ks_instance, STATE_IDLE,
+                 (derive_t)cs.cpu_sysinfo.cpu[CPU_IDLE]);
+    usage_record(&usage, ksp[cpu]->ks_instance, STATE_USER,
+                 (derive_t)cs.cpu_sysinfo.cpu[CPU_USER]);
+    usage_record(&usage, ksp[cpu]->ks_instance, STATE_SYSTEM,
+                 (derive_t)cs.cpu_sysinfo.cpu[CPU_KERNEL]);
+    usage_record(&usage, ksp[cpu]->ks_instance, STATE_WAIT,
+                 (derive_t)cs.cpu_sysinfo.cpu[CPU_WAIT]);
   }
   /* }}} #endif defined(HAVE_LIBKSTAT) */
 
@@ -803,12 +926,11 @@ static int cpu_read(void) {
 #endif /* defined(KERN_CP_TIME) && defined(KERNEL_NETBSD) */
 
   for (int i = 0; i < numcpu; i++) {
-    cpu_stage(i, COLLECTD_CPU_STATE_USER, (derive_t)cpuinfo[i][CP_USER], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_NICE, (derive_t)cpuinfo[i][CP_NICE], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_SYSTEM, (derive_t)cpuinfo[i][CP_SYS], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_IDLE, (derive_t)cpuinfo[i][CP_IDLE], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_INTERRUPT, (derive_t)cpuinfo[i][CP_INTR],
-              now);
+    usage_record(&usage, i, STATE_USER, (derive_t)cpuinfo[i][CP_USER]);
+    usage_record(&usage, i, STATE_NICE, (derive_t)cpuinfo[i][CP_NICE]);
+    usage_record(&usage, i, STATE_SYSTEM, (derive_t)cpuinfo[i][CP_SYS]);
+    usage_record(&usage, i, STATE_IDLE, (derive_t)cpuinfo[i][CP_IDLE]);
+    usage_record(&usage, i, STATE_INTERRUPT, (derive_t)cpuinfo[i][CP_INTR]);
   }
   /* }}} #endif CAN_USE_SYSCTL */
 
@@ -827,12 +949,11 @@ static int cpu_read(void) {
   }
 
   for (int i = 0; i < numcpu; i++) {
-    cpu_stage(i, COLLECTD_CPU_STATE_USER, (derive_t)cpuinfo[i][CP_USER], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_NICE, (derive_t)cpuinfo[i][CP_NICE], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_SYSTEM, (derive_t)cpuinfo[i][CP_SYS], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_IDLE, (derive_t)cpuinfo[i][CP_IDLE], now);
-    cpu_stage(i, COLLECTD_CPU_STATE_INTERRUPT, (derive_t)cpuinfo[i][CP_INTR],
-              now);
+    usage_record(&usage, i, STATE_USER, (derive_t)cpuinfo[i][CP_USER]);
+    usage_record(&usage, i, STATE_NICE, (derive_t)cpuinfo[i][CP_NICE]);
+    usage_record(&usage, i, STATE_SYSTEM, (derive_t)cpuinfo[i][CP_SYS]);
+    usage_record(&usage, i, STATE_IDLE, (derive_t)cpuinfo[i][CP_IDLE]);
+    usage_record(&usage, i, STATE_INTERRUPT, (derive_t)cpuinfo[i][CP_INTR]);
   }
   /* }}} #endif HAVE_SYSCTL_KERN_CP_TIMES */
 
@@ -848,11 +969,11 @@ static int cpu_read(void) {
     return -1;
   }
 
-  cpu_stage(0, COLLECTD_CPU_STATE_USER, (derive_t)cpuinfo[CP_USER], now);
-  cpu_stage(0, COLLECTD_CPU_STATE_NICE, (derive_t)cpuinfo[CP_NICE], now);
-  cpu_stage(0, COLLECTD_CPU_STATE_SYSTEM, (derive_t)cpuinfo[CP_SYS], now);
-  cpu_stage(0, COLLECTD_CPU_STATE_IDLE, (derive_t)cpuinfo[CP_IDLE], now);
-  cpu_stage(0, COLLECTD_CPU_STATE_INTERRUPT, (derive_t)cpuinfo[CP_INTR], now);
+  usage_record(&usage, 0, STATE_USER, (derive_t)cpuinfo[CP_USER]);
+  usage_record(&usage, 0, STATE_NICE, (derive_t)cpuinfo[CP_NICE]);
+  usage_record(&usage, 0, STATE_SYSTEM, (derive_t)cpuinfo[CP_SYS]);
+  usage_record(&usage, 0, STATE_IDLE, (derive_t)cpuinfo[CP_IDLE]);
+  usage_record(&usage, 0, STATE_INTERRUPT, (derive_t)cpuinfo[CP_INTR]);
   /* }}} #endif HAVE_SYSCTLBYNAME */
 
 #elif defined(HAVE_LIBSTATGRAB) /* {{{ */
@@ -864,12 +985,12 @@ static int cpu_read(void) {
     return -1;
   }
 
-  cpu_state(0, COLLECTD_CPU_STATE_IDLE, (derive_t)cs->idle);
-  cpu_state(0, COLLECTD_CPU_STATE_NICE, (derive_t)cs->nice);
-  cpu_state(0, COLLECTD_CPU_STATE_SWAP, (derive_t)cs->swap);
-  cpu_state(0, COLLECTD_CPU_STATE_SYSTEM, (derive_t)cs->kernel);
-  cpu_state(0, COLLECTD_CPU_STATE_USER, (derive_t)cs->user);
-  cpu_state(0, COLLECTD_CPU_STATE_WAIT, (derive_t)cs->iowait);
+  usage_record(&usage, 0, STATE_IDLE, (derive_t)cs->idle);
+  usage_record(&usage, 0, STATE_NICE, (derive_t)cs->nice);
+  usage_record(&usage, 0, STATE_SWAP, (derive_t)cs->swap);
+  usage_record(&usage, 0, STATE_SYSTEM, (derive_t)cs->kernel);
+  usage_record(&usage, 0, STATE_USER, (derive_t)cs->user);
+  usage_record(&usage, 0, STATE_WAIT, (derive_t)cs->iowait);
   /* }}} #endif HAVE_LIBSTATGRAB */
 
 #elif defined(HAVE_PERFSTAT) /* {{{ */
@@ -895,15 +1016,19 @@ static int cpu_read(void) {
   }
 
   for (int i = 0; i < cpus; i++) {
-    cpu_stage(i, COLLECTD_CPU_STATE_IDLE, (derive_t)perfcpu[i].idle, now);
-    cpu_stage(i, COLLECTD_CPU_STATE_SYSTEM, (derive_t)perfcpu[i].sys, now);
-    cpu_stage(i, COLLECTD_CPU_STATE_USER, (derive_t)perfcpu[i].user, now);
-    cpu_stage(i, COLLECTD_CPU_STATE_WAIT, (derive_t)perfcpu[i].wait, now);
+    usage_record(&usage, i, STATE_IDLE, (derive_t)perfcpu[i].idle);
+    usage_record(&usage, i, STATE_SYSTEM, (derive_t)perfcpu[i].sys);
+    usage_record(&usage, i, STATE_USER, (derive_t)perfcpu[i].user);
+    usage_record(&usage, i, STATE_WAIT, (derive_t)perfcpu[i].wait);
   }
 #endif                       /* }}} HAVE_PERFSTAT */
 
-  cpu_commit();
-  cpu_reset();
+  cpu_commit(&usage);
+  return 0;
+}
+
+static int cpu_shutdown(void) {
+  usage_reset(&usage);
   return 0;
 }
 
@@ -911,4 +1036,5 @@ void module_register(void) {
   plugin_register_init("cpu", init);
   plugin_register_config("cpu", cpu_config, config_keys, config_keys_num);
   plugin_register_read("cpu", cpu_read);
+  plugin_register_shutdown("cpu", cpu_shutdown);
 } /* void module_register */

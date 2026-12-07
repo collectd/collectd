@@ -83,9 +83,7 @@ enum mb_register_type_e /* {{{ */
   REG_TYPE_INT64,
   REG_TYPE_UINT64,
   REG_TYPE_FLOAT,
-  REG_TYPE_FLOAT_CDAB,
-  REG_TYPE_DOUBLE,
-}; /* }}} */
+  REG_TYPE_FLOAT_CDAB }; /* }}} */
 
 enum mb_mreg_type_e /* {{{ */
 { MREG_HOLDING,
@@ -298,38 +296,6 @@ static float mb_register_to_float(uint16_t hi, uint16_t lo) /* {{{ */
   return conv.f;
 } /* }}} float mb_register_to_float */
 
-static double mb_register_to_double(uint16_t b0, uint16_t b1, uint16_t b2,
-                                    uint16_t b3) /* {{{ */
-{
-  union {
-    uint8_t b[8];
-    double d;
-  } conv;
-
-#if BYTE_ORDER == LITTLE_ENDIAN
-  /* little endian */
-  conv.b[0] = b3 & 0x00ff;
-  conv.b[1] = (b3 >> 8) & 0x00ff;
-  conv.b[2] = b2 & 0x00ff;
-  conv.b[3] = (b2 >> 8) & 0x00ff;
-  conv.b[4] = b1 & 0x00ff;
-  conv.b[5] = (b1 >> 8) & 0x00ff;
-  conv.b[6] = b0 & 0x00ff;
-  conv.b[7] = (b0 >> 8) & 0x00ff;
-#else
-  conv.b[7] = b3 & 0x00ff;
-  conv.b[6] = (b3 >> 8) & 0x00ff;
-  conv.b[5] = b2 & 0x00ff;
-  conv.b[4] = (b2 >> 8) & 0x00ff;
-  conv.b[3] = b1 & 0x00ff;
-  conv.b[2] = (b1 >> 8) & 0x00ff;
-  conv.b[1] = b0 & 0x00ff;
-  conv.b[0] = (b0 >> 8) & 0x00ff;
-#endif
-
-  return (conv.d);
-} /* }}} double mb_register_to_double */
-
 #if LEGACY_LIBMODBUS
 /* Version 2.0.3 */
 static int mb_init_connection(mb_host_t *host) /* {{{ */
@@ -456,8 +422,6 @@ static int mb_init_connection(mb_host_t *host) /* {{{ */
       (vt).gauge = (((gauge_t)(raw)*scale) + shift);                           \
     else if ((ds)->ds[0].type == DS_TYPE_DERIVE)                               \
       (vt).derive = (((derive_t)(raw)*scale) + shift);                         \
-    else /* if (ds->ds[0].type == DS_TYPE_ABSOLUTE) */                         \
-      (vt).absolute = (((absolute_t)(raw)*scale) + shift);                     \
   } while (0)
 
 static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
@@ -505,8 +469,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
       (data->register_type == REG_TYPE_FLOAT_CDAB))
     values_num = 2;
   else if ((data->register_type == REG_TYPE_INT64) ||
-           (data->register_type == REG_TYPE_UINT64) ||
-           (data->register_type == REG_TYPE_DOUBLE))
+           (data->register_type == REG_TYPE_UINT64))
     values_num = 4;
   else
     values_num = 1;
@@ -585,7 +548,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
 
   if (data->register_type == REG_TYPE_FLOAT) {
     float float_value;
-    value_t vt;
+    value_t vt = {0};
 
     float_value = mb_register_to_float(values[0], values[1]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -596,7 +559,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
     mb_submit(host, slave, data, vt);
   } else if (data->register_type == REG_TYPE_FLOAT_CDAB) {
     float float_value;
-    value_t vt;
+    value_t vt = {0};
 
     float_value = mb_register_to_float(values[1], values[0]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -605,24 +568,12 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
 
     CAST_TO_VALUE_T(ds, vt, float_value, data->scale, data->shift);
     mb_submit(host, slave, data, vt);
-  } else if (data->register_type == REG_TYPE_DOUBLE) {
-    double double_value;
-    value_t vt;
-
-    double_value =
-        mb_register_to_double(values[0], values[1], values[2], values[3]);
-    DEBUG("Modbus plugin: mb_read_data: "
-          "Returned double value is %g",
-          double_value);
-
-    CAST_TO_VALUE_T(ds, vt, double_value, data->scale, data->shift);
-    mb_submit(host, slave, data, vt);
   } else if (data->register_type == REG_TYPE_INT32) {
     union {
       uint32_t u32;
       int32_t i32;
     } v;
-    value_t vt;
+    value_t vt = {0};
 
     v.u32 = (((uint32_t)values[0]) << 16) | ((uint32_t)values[1]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -636,7 +587,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
       uint32_t u32;
       int32_t i32;
     } v;
-    value_t vt;
+    value_t vt = {0};
 
     v.u32 = (((uint32_t)values[1]) << 16) | ((uint32_t)values[0]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -650,7 +601,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
       uint16_t u16;
       int16_t i16;
     } v;
-    value_t vt;
+    value_t vt = {0};
 
     v.u16 = values[0];
 
@@ -662,7 +613,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
     mb_submit(host, slave, data, vt);
   } else if (data->register_type == REG_TYPE_UINT32) {
     uint32_t v32;
-    value_t vt;
+    value_t vt = {0};
 
     v32 = (((uint32_t)values[0]) << 16) | ((uint32_t)values[1]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -673,7 +624,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
     mb_submit(host, slave, data, vt);
   } else if (data->register_type == REG_TYPE_UINT32_CDAB) {
     uint32_t v32;
-    value_t vt;
+    value_t vt = {0};
 
     v32 = (((uint32_t)values[1]) << 16) | ((uint32_t)values[0]);
     DEBUG("Modbus plugin: mb_read_data: "
@@ -684,7 +635,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
     mb_submit(host, slave, data, vt);
   } else if (data->register_type == REG_TYPE_UINT64) {
     uint64_t v64;
-    value_t vt;
+    value_t vt = {0};
 
     v64 = (((uint64_t)values[0]) << 48) | (((uint64_t)values[1]) << 32) |
           (((uint64_t)values[2]) << 16) | (((uint64_t)values[3]));
@@ -699,7 +650,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
       uint64_t u64;
       int64_t i64;
     } v;
-    value_t vt;
+    value_t vt = {0};
 
     v.u64 = (((uint64_t)values[0]) << 48) | (((uint64_t)values[1]) << 32) |
             (((uint64_t)values[2]) << 16) | ((uint64_t)values[3]);
@@ -711,7 +662,7 @@ static int mb_read_data(mb_host_t *host, mb_slave_t *slave, /* {{{ */
     mb_submit(host, slave, data, vt);
   } else /* if (data->register_type == REG_TYPE_UINT16) */
   {
-    value_t vt;
+    value_t vt = {0};
 
     DEBUG("Modbus plugin: mb_read_data: "
           "Returned uint16 value is %" PRIu16,
@@ -870,8 +821,6 @@ static int mb_config_add_data(oconfig_item_t *ci) /* {{{ */
         data.register_type = REG_TYPE_UINT64;
       else if (strcasecmp("Int64", tmp) == 0)
         data.register_type = REG_TYPE_INT64;
-      else if (strcasecmp("Double", tmp) == 0)
-        data.register_type = REG_TYPE_DOUBLE;
       else {
         ERROR("Modbus plugin: The register type \"%s\" is unknown.", tmp);
         status = -1;

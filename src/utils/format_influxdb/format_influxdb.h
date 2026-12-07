@@ -21,8 +21,6 @@
  *   Florian octo Forster <octo at collectd.org>
  *   Aman Gupta <aman at tmm1.net>
  *   Carlos Peon Costa <carlospeon at gmail.com>
- *   multiple Server directives by:
- *   Paul (systemcrash) <newtwen thatfunny_at_symbol gmail.com>
  **/
 
 #ifndef UTILS_FORMAT_INFLUXDB_H
@@ -32,15 +30,6 @@
 
 #include "plugin.h"
 
-typedef enum {
-  NS,
-  US,
-  MS,
-} format_influxdb_time_precision_t;
-
-int format_influxdb_value_list(char *buffer, int buffer_len,
-                               const data_set_t *ds, const value_list_t *vl,
-                               format_influxdb_time_precision_t time_precision,
-                               bool store_rates, bool write_meta);
+int format_influxdb_point(strbuf_t *sb, metric_t const *m, bool store_rate);
 
 #endif /* UTILS_FORMAT_INFLUXDB_H */

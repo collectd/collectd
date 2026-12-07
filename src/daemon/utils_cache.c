@@ -24,6 +24,7 @@
  * Authors:
  *   Florian octo Forster <octo at collectd.org>
  *   Sebastian tokkee Harl <sh at tokkee.org>
+ *   Manoj Srivastava <srivasta at google.com>
  **/
 
 #include "collectd.h"
@@ -32,20 +33,23 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/metadata/meta_data.h"
+#include "utils/strbuf/strbuf.h"
 #include "utils_cache.h"
 
 #include <assert.h>
 
 typedef struct cache_entry_s {
   char name[6 * DATA_MAX_NAME_LEN];
-  size_t values_num;
-  gauge_t *values_gauge;
-  value_t *values_raw;
-  /* Time contained in the package
-   * (for calculating rates) */
+  gauge_t values_gauge;
+  /* First observed metric time */
+  cdtime_t first_time;
+  /* First observed metric value */
+  value_t first_value;
+  /* Last observed metric time (for calculating rates) */
   cdtime_t last_time;
-  /* Time according to the local clock
-   * (for purging old entries) */
+  /* Last observed metric value (for calculating rates) */
+  value_t last_value;
+  /* Time according to the local clock (for purging old entries) */
   cdtime_t last_update;
   /* Interval in which the data is collected
    * (for purging old entries) */
@@ -67,6 +71,7 @@ typedef struct cache_entry_s {
   size_t history_length;
 
   meta_data_t *meta;
+
   unsigned long callbacks_mask;
 } cache_entry_t;
 
@@ -80,14 +85,17 @@ struct uc_iter_s {
 static c_avl_tree_t *cache_tree;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int cache_compare(const cache_entry_t *a, const cache_entry_t *b) {
+static int cache_compare(void const *a, void const *b) {
+  cache_entry_t const *ea = a;
+  cache_entry_t const *eb = b;
+
 #if COLLECT_DEBUG
   assert((a != NULL) && (b != NULL));
 #endif
-  return strcmp(a->name, b->name);
+  return strcmp(ea->name, eb->name);
 } /* int cache_compare */
 
-static cache_entry_t *cache_alloc(size_t values_num) {
+static cache_entry_t *cache_alloc(void) {
   cache_entry_t *ce;
 
   ce = calloc(1, sizeof(*ce));
@@ -95,18 +103,9 @@ static cache_entry_t *cache_alloc(size_t values_num) {
     ERROR("utils_cache: cache_alloc: calloc failed.");
     return NULL;
   }
-  ce->values_num = values_num;
 
-  ce->values_gauge = calloc(values_num, sizeof(*ce->values_gauge));
-  ce->values_raw = calloc(values_num, sizeof(*ce->values_raw));
-  if ((ce->values_gauge == NULL) || (ce->values_raw == NULL)) {
-    sfree(ce->values_gauge);
-    sfree(ce->values_raw);
-    sfree(ce);
-    ERROR("utils_cache: cache_alloc: calloc failed.");
-    return NULL;
-  }
-
+  ce->values_gauge = 0;
+  ce->last_value = (value_t){.gauge = 0};
   ce->history = NULL;
   ce->history_length = 0;
   ce->meta = NULL;
@@ -118,30 +117,17 @@ static void cache_free(cache_entry_t *ce) {
   if (ce == NULL)
     return;
 
-  sfree(ce->values_gauge);
-  sfree(ce->values_raw);
   sfree(ce->history);
-  if (ce->meta != NULL) {
-    meta_data_destroy(ce->meta);
-    ce->meta = NULL;
-  }
+
+  meta_data_destroy(ce->meta);
+  ce->meta = NULL;
+
   sfree(ce);
 } /* void cache_free */
 
-static void uc_check_range(const data_set_t *ds, cache_entry_t *ce) {
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    if (isnan(ce->values_gauge[i]))
-      continue;
-    else if (ce->values_gauge[i] < ds->ds[i].min)
-      ce->values_gauge[i] = NAN;
-    else if (ce->values_gauge[i] > ds->ds[i].max)
-      ce->values_gauge[i] = NAN;
-  }
-} /* void uc_check_range */
-
-static int uc_insert(const data_set_t *ds, const value_list_t *vl,
-                     const char *key) {
-  /* `cache_lock' has been locked by `uc_update' */
+static int uc_insert(metric_t const *m, char const *key) {
+  // cache_lock has been locked by uc_update().
+  // uc_init has been called by uc_update().
 
   char *key_copy = strdup(key);
   if (key_copy == NULL) {
@@ -149,65 +135,33 @@ static int uc_insert(const data_set_t *ds, const value_list_t *vl,
     return -1;
   }
 
-  cache_entry_t *ce = cache_alloc(ds->ds_num);
+  cache_entry_t *ce = cache_alloc();
   if (ce == NULL) {
     sfree(key_copy);
-    ERROR("uc_insert: cache_alloc (%" PRIsz ") failed.", ds->ds_num);
+    ERROR("uc_insert: cache_alloc failed.");
     return -1;
   }
 
+  *ce = (cache_entry_t){
+      .first_time = m->time,
+      .first_value = m->value,
+      .last_time = m->time,
+      .last_value = m->value,
+      .last_update = cdtime(),
+      .interval = m->interval,
+      .state = STATE_UNKNOWN,
+      .values_gauge = NAN,
+  };
   sstrncpy(ce->name, key, sizeof(ce->name));
 
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    switch (ds->ds[i].type) {
-    case DS_TYPE_COUNTER:
-      ce->values_gauge[i] = NAN;
-      ce->values_raw[i].counter = vl->values[i].counter;
-      break;
-
-    case DS_TYPE_GAUGE:
-      ce->values_gauge[i] = vl->values[i].gauge;
-      ce->values_raw[i].gauge = vl->values[i].gauge;
-      break;
-
-    case DS_TYPE_DERIVE:
-      ce->values_gauge[i] = NAN;
-      ce->values_raw[i].derive = vl->values[i].derive;
-      break;
-
-    case DS_TYPE_ABSOLUTE:
-      ce->values_gauge[i] = NAN;
-      if (vl->interval > 0)
-        ce->values_gauge[i] =
-            ((double)vl->values[i].absolute) / CDTIME_T_TO_DOUBLE(vl->interval);
-      ce->values_raw[i].absolute = vl->values[i].absolute;
-      break;
-
-    default:
-      /* This shouldn't happen. */
-      ERROR("uc_insert: Don't know how to handle data source type %i.",
-            ds->ds[i].type);
-      sfree(key_copy);
-      cache_free(ce);
-      return -1;
-    } /* switch (ds->ds[i].type) */
-  }   /* for (i) */
-
-  /* Prune invalid gauge data */
-  uc_check_range(ds, ce);
-
-  ce->last_time = vl->time;
-  ce->last_update = cdtime();
-  ce->interval = vl->interval;
-  ce->state = STATE_UNKNOWN;
-
-  if (vl->meta != NULL) {
-    ce->meta = meta_data_clone(vl->meta);
+  if (m->family->type == METRIC_TYPE_GAUGE) {
+    ce->values_gauge = m->value.gauge;
   }
 
   if (c_avl_insert(cache_tree, key_copy, ce) != 0) {
-    sfree(key_copy);
     ERROR("uc_insert: c_avl_insert failed.");
+    sfree(key_copy);
+    cache_free(ce);
     return -1;
   }
 
@@ -215,13 +169,12 @@ static int uc_insert(const data_set_t *ds, const value_list_t *vl,
   return 0;
 } /* int uc_insert */
 
-int uc_init(void) {
-  if (cache_tree == NULL)
-    cache_tree =
-        c_avl_create((int (*)(const void *, const void *))cache_compare);
-
-  return 0;
-} /* int uc_init */
+static void uc_init(void) {
+  if (cache_tree != NULL) {
+    return;
+  }
+  cache_tree = c_avl_create(cache_compare);
+}
 
 int uc_check_timeout(void) {
   struct {
@@ -233,6 +186,8 @@ int uc_check_timeout(void) {
   size_t expired_num = 0;
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
+
   cdtime_t now = cdtime();
 
   /* Build a list of entries to be flushed */
@@ -278,22 +233,25 @@ int uc_check_timeout(void) {
    * without holding the lock, otherwise we will run into a deadlock if a
    * plugin calls the cache interface. */
   for (size_t i = 0; i < expired_num; i++) {
-    value_list_t vl = {
-        .time = expired[i].time,
-        .interval = expired[i].interval,
-    };
-
-    if (parse_identifier_vl(expired[i].key, &vl) != 0) {
-      ERROR("uc_check_timeout: parse_identifier_vl (\"%s\") failed.",
-            expired[i].key);
+    metric_t *m = metric_parse_identity(expired[i].key);
+    if (m == NULL) {
+      ERROR("uc_check_timeout: metric_parse_identity(\"%s\") failed: %s",
+            expired[i].key, STRERRNO);
       continue;
     }
 
-    plugin_dispatch_missing(&vl);
+    int status = plugin_dispatch_missing(m->family);
+    if (status != 0) {
+      ERROR("uc_check_timeout: plugin_dispatch_missing(\"%s\") failed: %s",
+            expired[i].key, STRERROR(status));
+    }
 
-    if (expired[i].callbacks_mask)
+    if (expired[i].callbacks_mask) {
       plugin_dispatch_cache_event(CE_VALUE_EXPIRED, expired[i].callbacks_mask,
-                                  expired[i].key, &vl);
+                                  expired[i].key, m);
+    }
+
+    metric_family_free(m->family);
   } /* for (i = 0; i < expired_num; i++) */
 
   /* Now actually remove all the values from the cache. We don't re-evaluate
@@ -321,113 +279,155 @@ int uc_check_timeout(void) {
   return 0;
 } /* int uc_check_timeout */
 
-int uc_update(const data_set_t *ds, const value_list_t *vl) {
-  char name[6 * DATA_MAX_NAME_LEN];
+static int uc_update_rate(metric_t const *m, cache_entry_t *ce) {
+  switch (m->family->type) {
+  case METRIC_TYPE_GAUGE: {
+    ce->values_gauge = m->value.gauge;
+    return 0;
+  }
 
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_update: FORMAT_VL failed.");
-    return -1;
+  case METRIC_TYPE_COUNTER: {
+    // Counter overflows and counter resets are signaled to plugins by resetting
+    // "first_time". Since we can't distinguish between an overflow and a
+    // reset, we still provide a non-NAN rate value. In case of a counter
+    // reset, the rate value will likely be unreasonably huge.
+    if (ce->last_value.counter > m->value.counter) {
+      // counter reset
+      ce->first_time = m->time;
+      ce->first_value = m->value;
+    }
+    counter_t diff = counter_diff(ce->last_value.counter, m->value.counter);
+    ce->values_gauge =
+        ((double)diff) / CDTIME_T_TO_DOUBLE(m->time - ce->last_time);
+    return 0;
+  }
+
+  case METRIC_TYPE_COUNTER_FP: {
+    // For floating point counters, the logic is slightly different from
+    // integer counters. Floating point counters don't have a (meaningful)
+    // overflow, and we will always assume a counter reset.
+    if (ce->last_value.counter_fp > m->value.counter_fp) {
+      // counter reset
+      ce->first_time = m->time;
+      ce->first_value = m->value;
+      ce->values_gauge = NAN;
+      return 0;
+    }
+    gauge_t diff = m->value.counter_fp - ce->last_value.counter_fp;
+    ce->values_gauge = diff / CDTIME_T_TO_DOUBLE(m->time - ce->last_time);
+    return 0;
+  }
+
+  case METRIC_TYPE_UP_DOWN: {
+    ce->values_gauge = (gauge_t)m->value.up_down;
+    return 0;
+  }
+
+  case METRIC_TYPE_UP_DOWN_FP: {
+    ce->values_gauge = (gauge_t)m->value.up_down_fp;
+    return 0;
+  }
+
+  case METRIC_TYPE_UNTYPED:
+    break;
+  } /* switch (m->family->type) */
+
+  /* This shouldn't happen. */
+  ERROR("uc_update: invalid metric type: %d", m->family->type);
+  return EINVAL;
+}
+
+static int uc_update_metric(metric_t const *m) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_update: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
   cache_entry_t *ce = NULL;
-  int status = c_avl_get(cache_tree, name, (void *)&ce);
+  status = c_avl_get(cache_tree, buf.ptr, (void *)&ce);
   if (status != 0) /* entry does not yet exist */
   {
-    status = uc_insert(ds, vl, name);
+    int status = uc_insert(m, buf.ptr);
     pthread_mutex_unlock(&cache_lock);
 
-    if (status == 0)
-      plugin_dispatch_cache_event(CE_VALUE_NEW, 0 /* mask */, name, vl);
+    if (status == 0) {
+      plugin_dispatch_cache_event(CE_VALUE_NEW, 0 /* mask */, buf.ptr, m);
+    }
 
+    STRBUF_DESTROY(buf);
     return status;
   }
 
   assert(ce != NULL);
-  assert(ce->values_num == ds->ds_num);
-
-  if (ce->last_time >= vl->time) {
+  if (ce->last_time >= m->time) {
     pthread_mutex_unlock(&cache_lock);
     NOTICE("uc_update: Value too old: name = %s; value time = %.3f; "
            "last cache update = %.3f;",
-           name, CDTIME_T_TO_DOUBLE(vl->time),
+           buf.ptr, CDTIME_T_TO_DOUBLE(m->time),
            CDTIME_T_TO_DOUBLE(ce->last_time));
+    STRBUF_DESTROY(buf);
     return -1;
   }
 
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    switch (ds->ds[i].type) {
-    case DS_TYPE_COUNTER: {
-      counter_t diff =
-          counter_diff(ce->values_raw[i].counter, vl->values[i].counter);
-      ce->values_gauge[i] =
-          ((double)diff) / (CDTIME_T_TO_DOUBLE(vl->time - ce->last_time));
-      ce->values_raw[i].counter = vl->values[i].counter;
-    } break;
+  int err = uc_update_rate(m, ce);
+  if (err) {
+    pthread_mutex_unlock(&cache_lock);
+    STRBUF_DESTROY(buf);
+    return err;
+  }
 
-    case DS_TYPE_GAUGE:
-      ce->values_raw[i].gauge = vl->values[i].gauge;
-      ce->values_gauge[i] = vl->values[i].gauge;
-      break;
+  DEBUG("uc_update: %s = %f", buf.ptr, ce->values_gauge);
 
-    case DS_TYPE_DERIVE: {
-      derive_t diff = vl->values[i].derive - ce->values_raw[i].derive;
-
-      ce->values_gauge[i] =
-          ((double)diff) / (CDTIME_T_TO_DOUBLE(vl->time - ce->last_time));
-      ce->values_raw[i].derive = vl->values[i].derive;
-    } break;
-
-    case DS_TYPE_ABSOLUTE:
-      ce->values_gauge[i] = ((double)vl->values[i].absolute) /
-                            (CDTIME_T_TO_DOUBLE(vl->time - ce->last_time));
-      ce->values_raw[i].absolute = vl->values[i].absolute;
-      break;
-
-    default:
-      /* This shouldn't happen. */
-      pthread_mutex_unlock(&cache_lock);
-      ERROR("uc_update: Don't know how to handle data source type %i.",
-            ds->ds[i].type);
-      return -1;
-    } /* switch (ds->ds[i].type) */
-
-    DEBUG("uc_update: %s: ds[%" PRIsz "] = %lf", name, i, ce->values_gauge[i]);
-  } /* for (i) */
-
-  /* Update the history if it exists. */
+  /* Update the history if it exists. TODO: Does history need to be an array? */
   if (ce->history != NULL) {
     assert(ce->history_index < ce->history_length);
-    for (size_t i = 0; i < ce->values_num; i++) {
-      size_t hist_idx = (ce->values_num * ce->history_index) + i;
-      ce->history[hist_idx] = ce->values_gauge[i];
-    }
+    ce->history[ce->history_index] = ce->values_gauge;
 
     assert(ce->history_length > 0);
     ce->history_index = (ce->history_index + 1) % ce->history_length;
   }
 
-  /* Prune invalid gauge data */
-  uc_check_range(ds, ce);
-
-  ce->last_time = vl->time;
+  ce->last_value = m->value;
+  ce->last_time = m->time;
   ce->last_update = cdtime();
-  ce->interval = vl->interval;
+  ce->interval = m->interval;
 
   /* Check if cache entry has registered callbacks */
   unsigned long callbacks_mask = ce->callbacks_mask;
 
   pthread_mutex_unlock(&cache_lock);
 
-  if (callbacks_mask)
-    plugin_dispatch_cache_event(CE_VALUE_UPDATE, callbacks_mask, name, vl);
+  if (callbacks_mask) {
+    plugin_dispatch_cache_event(CE_VALUE_UPDATE, callbacks_mask, buf.ptr, m);
+  }
 
+  STRBUF_DESTROY(buf);
   return 0;
-} /* int uc_update */
+} /* int uc_update_metric */
+
+int uc_update(metric_family_t const *fam) {
+  int ret = 0;
+  for (size_t i = 0; i < fam->metric.num; i++) {
+    int status = uc_update_metric(fam->metric.ptr + i);
+    if (status != 0) {
+      ERROR("uc_update: uc_update_metric failed: %s", STRERROR(status));
+      ret = ret || status;
+    }
+  }
+
+  return ret;
+}
 
 int uc_set_callbacks_mask(const char *name, unsigned long mask) {
   pthread_mutex_lock(&cache_lock);
+  uc_init();
+
   cache_entry_t *ce = NULL;
   int status = c_avl_get(cache_tree, name, (void *)&ce);
   if (status != 0) { /* Ouch, just created entry disappeared ?! */
@@ -437,18 +437,17 @@ int uc_set_callbacks_mask(const char *name, unsigned long mask) {
   }
   DEBUG("uc_set_callbacks_mask: set mask for \"%s\" to %lu.", name, mask);
   ce->callbacks_mask = mask;
+
   pthread_mutex_unlock(&cache_lock);
   return 0;
 }
 
-int uc_get_rate_by_name(const char *name, gauge_t **ret_values,
-                        size_t *ret_values_num) {
-  gauge_t *ret = NULL;
-  size_t ret_num = 0;
+int uc_get_rate_by_name(const char *name, gauge_t *ret_values) {
   cache_entry_t *ce = NULL;
   int status = 0;
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
   if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
     assert(ce != NULL);
@@ -458,135 +457,166 @@ int uc_get_rate_by_name(const char *name, gauge_t **ret_values,
       DEBUG("utils_cache: uc_get_rate_by_name: requested metric \"%s\" is in "
             "state \"missing\".",
             name);
-      status = -1;
+      status = EAGAIN;
     } else {
-      ret_num = ce->values_num;
-      ret = malloc(ret_num * sizeof(*ret));
-      if (ret == NULL) {
-        ERROR("utils_cache: uc_get_rate_by_name: malloc failed.");
-        status = -1;
-      } else {
-        memcpy(ret, ce->values_gauge, ret_num * sizeof(gauge_t));
-      }
+      *ret_values = ce->values_gauge;
     }
   } else {
     DEBUG("utils_cache: uc_get_rate_by_name: No such value: %s", name);
-    status = -1;
+    status = ENOENT;
   }
 
   pthread_mutex_unlock(&cache_lock);
 
-  if (status == 0) {
-    *ret_values = ret;
-    *ret_values_num = ret_num;
-  }
-
   return status;
 } /* gauge_t *uc_get_rate_by_name */
 
-gauge_t *uc_get_rate(const data_set_t *ds, const value_list_t *vl) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  gauge_t *ret = NULL;
-  size_t ret_num = 0;
-  int status;
+int uc_get_rate(metric_t const *m, gauge_t *ret) {
+  if (m == NULL || m->family == NULL || ret == NULL) {
+    return EINVAL;
+  }
+  switch (m->family->type) {
+  case METRIC_TYPE_GAUGE:
+    *ret = m->value.gauge;
+    return 0;
+  case METRIC_TYPE_COUNTER:
+  case METRIC_TYPE_COUNTER_FP:
+    break;
+  case METRIC_TYPE_UP_DOWN:
+    *ret = (gauge_t)m->value.up_down;
+    return 0;
+  case METRIC_TYPE_UP_DOWN_FP:
+    *ret = (gauge_t)m->value.up_down_fp;
+    return 0;
+  case METRIC_TYPE_UNTYPED:
+    return EINVAL;
+  }
 
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("utils_cache: uc_get_rate: FORMAT_VL failed.");
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_get_rate: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
+  }
+
+  status = uc_get_rate_by_name(buf.ptr, ret);
+  STRBUF_DESTROY(buf);
+  return status;
+} /* gauge_t *uc_get_rate */
+
+gauge_t *uc_get_rate_vl(const data_set_t *ds, const value_list_t *vl) {
+  gauge_t *ret = calloc(ds->ds_num, sizeof(*ret));
+  if (ret == NULL) {
+    ERROR("uc_get_rate_vl: failed to allocate memory.");
     return NULL;
   }
 
-  status = uc_get_rate_by_name(name, &ret, &ret_num);
-  if (status != 0)
-    return NULL;
+  for (size_t i = 0; i < ds->ds_num; i++) {
+    metric_family_t *fam = plugin_value_list_to_metric_family(vl, ds, i);
+    if (fam == NULL) {
+      int status = errno;
+      free(ret);
+      errno = status;
+      return NULL;
+    }
 
-  /* This is important - the caller has no other way of knowing how many
-   * values are returned. */
-  if (ret_num != ds->ds_num) {
-    ERROR("utils_cache: uc_get_rate: ds[%s] has %" PRIsz " values, "
-          "but uc_get_rate_by_name returned %" PRIsz ".",
-          ds->type, ds->ds_num, ret_num);
-    sfree(ret);
-    return NULL;
+    int status = uc_get_rate(fam->metric.ptr, ret + i);
+    if (status != 0) {
+      free(ret);
+      errno = status;
+      return NULL;
+    }
+
+    metric_family_free(fam);
   }
 
   return ret;
-} /* gauge_t *uc_get_rate */
+}
 
-int uc_get_value_by_name(const char *name, value_t **ret_values,
-                         size_t *ret_values_num) {
-  value_t *ret = NULL;
-  size_t ret_num = 0;
+int uc_get_value_by_name(const char *name, value_t *ret_values) {
+  pthread_mutex_lock(&cache_lock);
+  uc_init();
+
   cache_entry_t *ce = NULL;
   int status = 0;
-
-  pthread_mutex_lock(&cache_lock);
-
   if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
     assert(ce != NULL);
 
     /* remove missing values from getval */
     if (ce->state == STATE_MISSING) {
-      status = -1;
+      status = EAGAIN;
     } else {
-      ret_num = ce->values_num;
-      ret = malloc(ret_num * sizeof(*ret));
-      if (ret == NULL) {
-        ERROR("utils_cache: uc_get_value_by_name: malloc failed.");
-        status = -1;
-      } else {
-        memcpy(ret, ce->values_raw, ret_num * sizeof(value_t));
-      }
+      *ret_values = ce->last_value;
     }
   } else {
     DEBUG("utils_cache: uc_get_value_by_name: No such value: %s", name);
-    status = -1;
+    status = ENOENT;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
-  if (status == 0) {
-    *ret_values = ret;
-    *ret_values_num = ret_num;
-  }
-
-  return (status);
+  return status;
 } /* int uc_get_value_by_name */
 
-value_t *uc_get_value(const data_set_t *ds, const value_list_t *vl) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  value_t *ret = NULL;
-  size_t ret_num = 0;
-  int status;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("utils_cache: uc_get_value: FORMAT_VL failed.");
-    return (NULL);
+int uc_get_value(metric_t const *m, value_t *ret) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_get_value: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
-  status = uc_get_value_by_name(name, &ret, &ret_num);
-  if (status != 0)
-    return (NULL);
-
-  /* This is important - the caller has no other way of knowing how many
-   * values are returned. */
-  if (ret_num != (size_t)ds->ds_num) {
-    ERROR("utils_cache: uc_get_value: ds[%s] has %" PRIsz " values, "
-          "but uc_get_value_by_name returned %" PRIsz ".",
-          ds->type, ds->ds_num, ret_num);
-    sfree(ret);
-    return (NULL);
-  }
-
-  return (ret);
+  status = uc_get_value_by_name(buf.ptr, ret);
+  STRBUF_DESTROY(buf);
+  return status;
 } /* value_t *uc_get_value */
 
-size_t uc_get_size(void) {
-  size_t size_arrays = 0;
+static uc_first_metric_result_t uc_first_metric_by_name(const char *name) {
+  uc_init();
+
+  cache_entry_t *ce = NULL;
+  int err = c_avl_get(cache_tree, name, (void *)&ce);
+  if (err == ENOENT) {
+    DEBUG("utils_cache: uc_first_metric: No such value: \"%s\"", name);
+    return (uc_first_metric_result_t){.err = err};
+  }
+  if (err != 0) {
+    ERROR("utils_cache: uc_first_metric: c_avl_get(\"%s\") failed: %s", name,
+          STRERROR(err));
+    return (uc_first_metric_result_t){.err = err};
+  }
+
+  return (uc_first_metric_result_t){
+      .time = ce->first_time,
+      .value = ce->first_value,
+  };
+}
+
+uc_first_metric_result_t uc_first_metric(metric_t const *m) {
+  strbuf_t id = STRBUF_CREATE;
+  int err = metric_identity(&id, m);
+  if (err != 0) {
+    ERROR("uc_first_metric: metric_identity failed with status %d.", err);
+    STRBUF_DESTROY(id);
+    return (uc_first_metric_result_t){.err = err};
+  }
 
   pthread_mutex_lock(&cache_lock);
-  size_arrays = (size_t)c_avl_size(cache_tree);
+  uc_first_metric_result_t res = uc_first_metric_by_name(id.ptr);
   pthread_mutex_unlock(&cache_lock);
 
+  STRBUF_DESTROY(id);
+  return res;
+}
+
+size_t uc_get_size(void) {
+  pthread_mutex_lock(&cache_lock);
+  uc_init();
+
+  size_t size_arrays = (size_t)c_avl_size(cache_tree);
+
+  pthread_mutex_unlock(&cache_lock);
   return size_arrays;
 }
 
@@ -606,6 +636,7 @@ int uc_get_names(char ***ret_names, cdtime_t **ret_times, size_t *ret_number) {
     return -1;
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
   size_arrays = (size_t)c_avl_size(cache_tree);
   if (size_arrays < 1) {
@@ -670,83 +701,80 @@ int uc_get_names(char ***ret_names, cdtime_t **ret_times, size_t *ret_number) {
   return 0;
 } /* int uc_get_names */
 
-int uc_get_state(const value_list_t *vl) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int ret = STATE_ERROR;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_get_state: FORMAT_VL failed.");
-    return STATE_ERROR;
+int uc_get_state(metric_t const *m) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_get_state: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
-  if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
+  cache_entry_t *ce = NULL;
+  int ret = STATE_ERROR;
+  if (c_avl_get(cache_tree, buf.ptr, (void *)&ce) == 0) {
     assert(ce != NULL);
     ret = ce->state;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
+  STRBUF_DESTROY(buf);
   return ret;
 } /* int uc_get_state */
 
-int uc_set_state(const value_list_t *vl, int state) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int ret = -1;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_set_state: FORMAT_VL failed.");
-    return STATE_ERROR;
+int uc_set_state(metric_t const *m, int state) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_set_state: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
-  if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
+  cache_entry_t *ce = NULL;
+  int ret = -1;
+  if (c_avl_get(cache_tree, buf.ptr, (void *)&ce) == 0) {
     assert(ce != NULL);
     ret = ce->state;
     ce->state = state;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
+  STRBUF_DESTROY(buf);
   return ret;
 } /* int uc_set_state */
 
 int uc_get_history_by_name(const char *name, gauge_t *ret_history,
-                           size_t num_steps, size_t num_ds) {
+                           size_t num_steps) {
   cache_entry_t *ce = NULL;
   int status = 0;
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
   status = c_avl_get(cache_tree, name, (void *)&ce);
   if (status != 0) {
     pthread_mutex_unlock(&cache_lock);
-    return -ENOENT;
+    return ENOENT;
   }
-
-  if (((size_t)ce->values_num) != num_ds) {
-    pthread_mutex_unlock(&cache_lock);
-    return -EINVAL;
-  }
-
   /* Check if there are enough values available. If not, increase the buffer
    * size. */
   if (ce->history_length < num_steps) {
     gauge_t *tmp;
 
-    tmp =
-        realloc(ce->history, sizeof(*ce->history) * num_steps * ce->values_num);
+    tmp = realloc(ce->history, sizeof(*ce->history) * num_steps);
     if (tmp == NULL) {
       pthread_mutex_unlock(&cache_lock);
-      return -ENOMEM;
+      return ENOMEM;
     }
 
-    for (size_t i = ce->history_length * ce->values_num;
-         i < (num_steps * ce->values_num); i++)
+    for (size_t i = ce->history_length; i < num_steps; i++)
       tmp[i] = NAN;
 
     ce->history = tmp;
@@ -762,84 +790,88 @@ int uc_get_history_by_name(const char *name, gauge_t *ret_history,
       src_index = ce->history_index - (i + 1);
     else
       src_index = ce->history_length + ce->history_index - (i + 1);
-    src_index = src_index * num_ds;
 
-    dst_index = i * num_ds;
+    dst_index = i;
 
     memcpy(ret_history + dst_index, ce->history + src_index,
-           sizeof(*ret_history) * num_ds);
+           sizeof(*ret_history));
   }
 
   pthread_mutex_unlock(&cache_lock);
-
   return 0;
 } /* int uc_get_history_by_name */
 
-int uc_get_hits(const value_list_t *vl) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int ret = STATE_ERROR;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_get_hits: FORMAT_VL failed.");
-    return STATE_ERROR;
+int uc_get_hits(metric_t const *m) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_update: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
-  if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
+  cache_entry_t *ce = NULL;
+  int ret = STATE_ERROR;
+  if (c_avl_get(cache_tree, buf.ptr, (void *)&ce) == 0) {
     assert(ce != NULL);
     ret = ce->hits;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
+  STRBUF_DESTROY(buf);
   return ret;
 } /* int uc_get_hits */
 
-int uc_set_hits(const value_list_t *vl, int hits) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int ret = -1;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_set_hits: FORMAT_VL failed.");
-    return STATE_ERROR;
+int uc_set_hits(metric_t const *m, int hits) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_set_hits: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
-  if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
+  cache_entry_t *ce = NULL;
+  int ret = -1;
+  if (c_avl_get(cache_tree, buf.ptr, (void *)&ce) == 0) {
     assert(ce != NULL);
     ret = ce->hits;
     ce->hits = hits;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
+  STRBUF_DESTROY(buf);
   return ret;
 } /* int uc_set_hits */
 
-int uc_inc_hits(const value_list_t *vl, int step) {
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int ret = -1;
-
-  if (FORMAT_VL(name, sizeof(name), vl) != 0) {
-    ERROR("uc_inc_hits: FORMAT_VL failed.");
-    return STATE_ERROR;
+int uc_inc_hits(metric_t const *m, int step) {
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
+  if (status != 0) {
+    ERROR("uc_inc_hits: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    return status;
   }
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
-  if (c_avl_get(cache_tree, name, (void *)&ce) == 0) {
+  cache_entry_t *ce = NULL;
+  int ret = -1;
+  if (c_avl_get(cache_tree, buf.ptr, (void *)&ce) == 0) {
     assert(ce != NULL);
     ret = ce->hits;
-    ce->hits = ret + step;
+    ce->hits += step;
   }
 
   pthread_mutex_unlock(&cache_lock);
-
+  STRBUF_DESTROY(buf);
   return ret;
 } /* int uc_inc_hits */
 
@@ -852,6 +884,7 @@ uc_iter_t *uc_get_iterator(void) {
     return NULL;
 
   pthread_mutex_lock(&cache_lock);
+  uc_init();
 
   iter->iter = c_avl_get_iterator(cache_tree);
   if (iter->iter == NULL) {
@@ -870,8 +903,9 @@ int uc_iterator_next(uc_iter_t *iter, char **ret_name) {
 
   while ((status = c_avl_iterator_next(iter->iter, (void *)&iter->name,
                                        (void *)&iter->entry)) == 0) {
-    if (iter->entry->state == STATE_MISSING)
+    if (iter->entry->state == STATE_MISSING) {
       continue;
+    }
 
     break;
   }
@@ -905,20 +939,11 @@ int uc_iterator_get_time(uc_iter_t *iter, cdtime_t *ret_time) {
   return 0;
 } /* int uc_iterator_get_name */
 
-int uc_iterator_get_values(uc_iter_t *iter, value_t **ret_values,
-                           size_t *ret_num) {
-  if ((iter == NULL) || (iter->entry == NULL) || (ret_values == NULL) ||
-      (ret_num == NULL))
+int uc_iterator_get_values(uc_iter_t *iter, value_t *ret_values) {
+  if ((iter == NULL) || (iter->entry == NULL) || (ret_values == NULL))
     return -1;
-  *ret_values =
-      calloc(iter->entry->values_num, sizeof(*iter->entry->values_raw));
-  if (*ret_values == NULL)
-    return -1;
-  for (size_t i = 0; i < iter->entry->values_num; ++i)
-    (*ret_values)[i] = iter->entry->values_raw[i];
 
-  *ret_num = iter->entry->values_num;
-
+  *ret_values = iter->entry->last_value;
   return 0;
 } /* int uc_iterator_get_values */
 
@@ -942,102 +967,111 @@ int uc_iterator_get_meta(uc_iter_t *iter, meta_data_t **ret_meta) {
 /*
  * Meta data interface
  */
-/* XXX: This function will acquire `cache_lock' but will not free it! */
-static meta_data_t *uc_get_meta(const value_list_t *vl) /* {{{ */
-{
-  char name[6 * DATA_MAX_NAME_LEN];
-  cache_entry_t *ce = NULL;
-  int status;
+/* XXX: Must hold cache_lock when calling this function! */
+static meta_data_t *uc_get_meta(metric_t const *m) {
+  uc_init();
 
-  status = FORMAT_VL(name, sizeof(name), vl);
+  strbuf_t buf = STRBUF_CREATE;
+  int status = metric_identity(&buf, m);
   if (status != 0) {
-    ERROR("utils_cache: uc_get_meta: FORMAT_VL failed.");
+    ERROR("uc_update: metric_identity failed with status %d.", status);
+    STRBUF_DESTROY(buf);
+    errno = status;
     return NULL;
   }
 
-  pthread_mutex_lock(&cache_lock);
-
-  status = c_avl_get(cache_tree, name, (void *)&ce);
+  cache_entry_t *ce = NULL;
+  status = c_avl_get(cache_tree, buf.ptr, (void *)&ce);
+  STRBUF_DESTROY(buf);
   if (status != 0) {
-    pthread_mutex_unlock(&cache_lock);
+    errno = status;
     return NULL;
   }
   assert(ce != NULL);
 
-  if (ce->meta == NULL)
+  if (ce->meta == NULL) {
     ce->meta = meta_data_create();
-
-  if (ce->meta == NULL)
-    pthread_mutex_unlock(&cache_lock);
+  }
 
   return ce->meta;
-} /* }}} meta_data_t *uc_get_meta */
+}
 
 /* Sorry about this preprocessor magic, but it really makes this file much
  * shorter.. */
 #define UC_WRAP(wrap_function)                                                 \
-  {                                                                            \
-    meta_data_t *meta;                                                         \
-    int status;                                                                \
-    meta = uc_get_meta(vl);                                                    \
-    if (meta == NULL)                                                          \
-      return -1;                                                               \
-    status = wrap_function(meta, key);                                         \
+  do {                                                                         \
+    pthread_mutex_lock(&cache_lock);                                           \
+    errno = 0;                                                                 \
+    meta_data_t *meta = uc_get_meta(m);                                        \
+    if ((meta == NULL) && (errno != 0)) {                                      \
+      pthread_mutex_unlock(&cache_lock);                                       \
+      return errno;                                                            \
+    }                                                                          \
+    int ret = wrap_function(meta, key);                                        \
     pthread_mutex_unlock(&cache_lock);                                         \
-    return status;                                                             \
-  }
-int uc_meta_data_exists(const value_list_t *vl, const char *key)
-    UC_WRAP(meta_data_exists)
+    return ret;                                                                \
+  } while (0)
 
-        int uc_meta_data_delete(const value_list_t *vl, const char *key)
-            UC_WRAP(meta_data_delete)
-
-    /* The second argument is called `toc` in the API, but the macro expects
-     * `key`. */
-    int uc_meta_data_toc(const value_list_t *vl,
-                         char ***key) UC_WRAP(meta_data_toc)
-
+int uc_meta_data_exists(metric_t const *m, const char *key) {
+  UC_WRAP(meta_data_exists);
+}
+int uc_meta_data_delete(metric_t const *m, const char *key) {
+  UC_WRAP(meta_data_delete);
+}
+/* The second argument is called `toc` in the API, but the macro expects
+ * `key`. */
+int uc_meta_data_toc(metric_t const *m, char ***key) { UC_WRAP(meta_data_toc); }
 #undef UC_WRAP
 
 /* We need a new version of this macro because the following functions take
- * two argumetns. */
+ * two arguments. */
 #define UC_WRAP(wrap_function)                                                 \
-  {                                                                            \
-    meta_data_t *meta;                                                         \
-    int status;                                                                \
-    meta = uc_get_meta(vl);                                                    \
-    if (meta == NULL)                                                          \
-      return -1;                                                               \
-    status = wrap_function(meta, key, value);                                  \
+  do {                                                                         \
+    pthread_mutex_lock(&cache_lock);                                           \
+    errno = 0;                                                                 \
+    meta_data_t *meta = uc_get_meta(m);                                        \
+    if ((meta == NULL) && (errno != 0)) {                                      \
+      pthread_mutex_unlock(&cache_lock);                                       \
+      return errno;                                                            \
+    }                                                                          \
+    int ret = wrap_function(meta, key, value);                                 \
     pthread_mutex_unlock(&cache_lock);                                         \
-    return status;                                                             \
-  }
-        int uc_meta_data_add_string(const value_list_t *vl, const char *key,
-                                    const char *value)
-            UC_WRAP(meta_data_add_string) int uc_meta_data_add_signed_int(
-                const value_list_t *vl, const char *key, int64_t value)
-                UC_WRAP(meta_data_add_signed_int) int uc_meta_data_add_unsigned_int(
-                    const value_list_t *vl, const char *key, uint64_t value)
-                    UC_WRAP(meta_data_add_unsigned_int) int uc_meta_data_add_double(
-                        const value_list_t *vl, const char *key, double value)
-                        UC_WRAP(meta_data_add_double) int uc_meta_data_add_boolean(
-                            const value_list_t *vl, const char *key,
-                            bool value) UC_WRAP(meta_data_add_boolean)
+    return ret;                                                                \
+  } while (0)
 
-                            int uc_meta_data_get_string(const value_list_t *vl,
-                                                        const char *key,
-                                                        char **value)
-                                UC_WRAP(meta_data_get_string) int uc_meta_data_get_signed_int(
-                                    const value_list_t *vl, const char *key,
-                                    int64_t *value)
-                                    UC_WRAP(meta_data_get_signed_int) int uc_meta_data_get_unsigned_int(
-                                        const value_list_t *vl, const char *key,
-                                        uint64_t *value)
-                                        UC_WRAP(meta_data_get_unsigned_int) int uc_meta_data_get_double(
-                                            const value_list_t *vl,
-                                            const char *key, double *value)
-                                            UC_WRAP(meta_data_get_double) int uc_meta_data_get_boolean(
-                                                const value_list_t *vl,
-                                                const char *key, bool *value)
-                                                UC_WRAP(meta_data_get_boolean)
+int uc_meta_data_add_string(metric_t const *m, const char *key,
+                            const char *value) {
+  UC_WRAP(meta_data_add_string);
+}
+int uc_meta_data_add_signed_int(metric_t const *m, const char *key,
+                                int64_t value) {
+  UC_WRAP(meta_data_add_signed_int);
+}
+int uc_meta_data_add_unsigned_int(metric_t const *m, const char *key,
+                                  uint64_t value) {
+  UC_WRAP(meta_data_add_unsigned_int);
+}
+int uc_meta_data_add_double(metric_t const *m, const char *key, double value) {
+  UC_WRAP(meta_data_add_double);
+}
+int uc_meta_data_add_boolean(metric_t const *m, const char *key, bool value) {
+  UC_WRAP(meta_data_add_boolean);
+}
+int uc_meta_data_get_string(metric_t const *m, const char *key, char **value) {
+  UC_WRAP(meta_data_get_string);
+}
+int uc_meta_data_get_signed_int(metric_t const *m, const char *key,
+                                int64_t *value) {
+  UC_WRAP(meta_data_get_signed_int);
+}
+int uc_meta_data_get_unsigned_int(metric_t const *m, const char *key,
+                                  uint64_t *value) {
+  UC_WRAP(meta_data_get_unsigned_int);
+}
+int uc_meta_data_get_double(metric_t const *m, const char *key, double *value) {
+  UC_WRAP(meta_data_get_double);
+}
+int uc_meta_data_get_boolean(metric_t const *m, const char *key, bool *value) {
+  UC_WRAP(meta_data_get_boolean);
+}
 #undef UC_WRAP

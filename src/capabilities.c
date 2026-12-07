@@ -203,11 +203,10 @@ static MHD_RESULT cap_http_handler(void *cls, struct MHD_Connection *connection,
 
   /* On the first call for each connection, return without anything further.
    * The first time only the headers are valid, do not respond in the first
-   * round. The docs are not very specific on the issue. */
+   * round. */
   if (*connection_state == NULL) {
-    /* set to a random non-NULL pointer. */
-    static int rnd_state = 44;
-    *connection_state = &rnd_state;
+    /* keep track of connection state */
+    *connection_state = (void *)"called";
     return MHD_YES;
   }
   DEBUG(CAP_PLUGIN ": formatted response: %s", g_cap_json);
@@ -241,7 +240,7 @@ static void cap_logger(__attribute__((unused)) void *arg, char const *fmt,
 }
 
 #if defined(MHD_VERSION) && MHD_VERSION >= 0x00090000
-static int cap_open_socket() {
+static int cap_open_socket(void) {
   char service[NI_MAXSERV];
   snprintf(service, sizeof(service), "%hu", httpd_port);
 
@@ -306,7 +305,7 @@ static int cap_open_socket() {
 }
 #endif
 
-static struct MHD_Daemon *cap_start_daemon() {
+static struct MHD_Daemon *cap_start_daemon(void) {
 #if defined(MHD_VERSION) && MHD_VERSION >= 0x00090000
   int fd = cap_open_socket();
   if (fd == -1) {
@@ -369,7 +368,7 @@ static int cap_config(oconfig_item_t *ci) {
   return status;
 }
 
-static int cap_shutdown() {
+static int cap_shutdown(void) {
   if (httpd != NULL) {
     MHD_stop_daemon(httpd);
     httpd = NULL;

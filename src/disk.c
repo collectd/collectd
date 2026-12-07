@@ -75,6 +75,12 @@
 #include <sys/protosw.h>
 #endif
 
+static char const *const device_label = "system.device";
+static char const *const direction_label = "disk.io.direction";
+
+static char const *const read_direction = "read";
+static char const *const write_direction = "write";
+
 #if (MAC_OS_X_VERSION_MIN_REQUIRED < 120000) // Before macOS 12 Monterey
 #define IOMainPort IOMasterPort
 #endif
@@ -93,35 +99,18 @@ typedef struct diskstats {
   /* This overflows in roughly 1361 years */
   unsigned int poll_count;
 
-  derive_t read_sectors;
-  derive_t write_sectors;
+  counter_t read_sectors;
+  counter_t write_sectors;
 
-  derive_t read_bytes;
-  derive_t write_bytes;
+  counter_t read_bytes;
+  counter_t write_bytes;
 
-  derive_t read_ops;
-  derive_t write_ops;
-  derive_t read_time;
-  derive_t write_time;
-
-  derive_t avg_read_time;
-  derive_t avg_write_time;
-
-  derive_t io_time;
-
-  bool has_merged;
-  bool has_in_progress;
-  bool has_io_time;
-  bool has_discard;
-  bool has_flush;
+  value_to_rate_state_t io_time_state;
 
   struct diskstats *next;
 } diskstats_t;
 
 static diskstats_t *disklist;
-
-static bool report_discard;
-static bool report_flush;
 /* #endif KERNEL_LINUX */
 #elif KERNEL_FREEBSD
 static struct gmesh geom_tree;
@@ -167,9 +156,8 @@ static char *conf_udev_name_attr;
 static struct udev *handle_udev;
 #endif
 
-static const char *config_keys[] = {"Disk",           "UseBSDName",
-                                    "IgnoreSelected", "UdevNameAttr",
-                                    "ReportDiscard",  "ReportFlush"};
+static const char *config_keys[] = {"Disk", "UseBSDName", "IgnoreSelected",
+                                    "UdevNameAttr"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static ignorelist_t *ignorelist;
@@ -205,20 +193,6 @@ static int disk_config(const char *key, const char *value) {
 #else
     WARNING("disk plugin: The \"UdevNameAttr\" option is only supported "
             "if collectd is built with libudev support");
-#endif
-  } else if (strcasecmp("ReportDiscard", key) == 0) {
-#if KERNEL_LINUX
-    report_discard = IS_TRUE(value);
-#else
-    WARNING("disk plugin: The \"ReportDiscard\" option is only supported "
-            "on Linux and will be ignored.");
-#endif
-  } else if (strcasecmp("ReportFlush", key) == 0) {
-#if KERNEL_LINUX
-    report_flush = IS_TRUE(value);
-#else
-    WARNING("disk plugin: The \"ReportFlush\" option is only supported "
-            "on Linux and will be ignored.");
 #endif
   } else {
     return -1;
@@ -329,99 +303,10 @@ static int disk_shutdown(void) {
 } /* int disk_shutdown */
 
 #if KERNEL_LINUX
-static void disk_submit_single(const char *plugin_instance, const char *type,
-                               derive_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.derive = value};
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "disk", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-} /* void disk_submit_single */
-#endif
-
-static void disk_submit(const char *plugin_instance, const char *type,
-                        derive_t read, derive_t write) {
-  value_list_t vl = VALUE_LIST_INIT;
-  value_t values[] = {
-      {.derive = read},
-      {.derive = write},
-  };
-
-  vl.values = values;
-  vl.values_len = STATIC_ARRAY_SIZE(values);
-  sstrncpy(vl.plugin, "disk", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-} /* void disk_submit */
-
-#if KERNEL_FREEBSD || (HAVE_SYSCTL && KERNEL_NETBSD) || KERNEL_LINUX
-static void submit_io_time(char const *plugin_instance, derive_t io_time,
-                           derive_t weighted_time) {
-  value_list_t vl = VALUE_LIST_INIT;
-  value_t values[] = {
-      {.derive = io_time},
-      {.derive = weighted_time},
-  };
-
-  vl.values = values;
-  vl.values_len = STATIC_ARRAY_SIZE(values);
-  sstrncpy(vl.plugin, "disk", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, "disk_io_time", sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-} /* void submit_io_time */
-#endif /* KERNEL_FREEBSD || (HAVE_SYSCTL && KERNEL_NETBSD) || KERNEL_LINUX */
-
-#if KERNEL_FREEBSD || KERNEL_LINUX
-static void submit_in_progress(char const *disk_name, gauge_t in_progress) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = in_progress};
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "disk", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, disk_name, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, "pending_operations", sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-}
-#endif /* KERNEL_FREEBSD || KERNEL_LINUX */
-
-#if KERNEL_LINUX
-static void submit_utilization(char const *disk_name, derive_t delta_time) {
-  value_t v;
-  value_list_t vl = VALUE_LIST_INIT;
-
-  long interval = CDTIME_T_TO_MS(plugin_get_interval());
-  if (interval == 0) {
-    DEBUG("disk plugin: got zero plugin interval");
-  }
-
-  v.gauge = ((delta_time / (double)interval) * 100.0);
-
-  vl.values = &v;
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "disk", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, disk_name, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, "percent", sizeof(vl.type));
-  sstrncpy(vl.type_instance, "utilization", sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
-}
-
-static counter_t disk_calc_time_incr(counter_t delta_time,
-                                     counter_t delta_ops) {
-  double interval = CDTIME_T_TO_DOUBLE(plugin_get_interval());
-  double avg_time = ((double)delta_time) / ((double)delta_ops);
-  double avg_time_incr = interval * avg_time;
-
-  return (counter_t)(avg_time_incr + .5);
+static counter_t parse_counter(char const *s) {
+  char **const endptr = NULL;
+  int const base = 0;
+  return (counter_t)strtoull(s, endptr, base);
 }
 #endif
 
@@ -486,6 +371,74 @@ static signed long long dict_get_value(CFDictionaryRef dict, const char *key) {
 #endif /* HAVE_IOKIT_IOKITLIB_H */
 
 static int disk_read(void) {
+  metric_family_t fam_io = {
+      .name = "system.disk.io",
+      .help = "Bytes read from and written to disk.",
+      .unit = "By",
+      .type = METRIC_TYPE_COUNTER,
+  };
+  metric_family_t fam_ops = {
+      .name = "system.disk.operations",
+      .help = "Read and write operations performed by the disk. Operations are "
+              "reported separately even if they were merged into one operation "
+              "by the I/O subsystem.",
+      .unit = "{operation}",
+      .type = METRIC_TYPE_COUNTER,
+  };
+  metric_family_t fam_ops_time = {
+      .name = "system.disk.operation_time",
+      .help = "Sum of the time each operation took to complete",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
+  };
+  metric_family_t fam_merged = {
+      .name = "system.disk.merged",
+      .help = "I/O operations that were merged into reduce load on the disk.",
+      .unit = "{operation}",
+      .type = METRIC_TYPE_COUNTER,
+  };
+  metric_family_t fam_disk_io_time = {
+      .name = "system.disk.io_time",
+      .help = "Time disk spent activated",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
+  };
+  metric_family_t fam_disk_io_weighted_time = {
+      .name = "system.disk.weighted_io_time",
+      .help = "This metric is incremented at each I/O start, I/O completion, "
+              "or I/O merge by the number of I/Os in progress, times the "
+              "number of milliseconds spent doing I/O since the last update of "
+              "this field. This can provide an easy measure of both I/O "
+              "completion time and the backlog that may be accumulating.",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
+  };
+  metric_family_t fam_disk_pending_operations = {
+      .name = "system.disk.pending_operations",
+      .help = "Number of I/O operations currently in progress.",
+      .unit = "{operation}",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_t fam_utilization = {
+      .name = "system.disk.utilization",
+      .help = "The ratio of time the device had one or more transactions "
+              "outstanding.",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
+
+  metric_family_t *fams[] = {
+      &fam_io,
+      &fam_ops,
+      &fam_ops_time,
+      &fam_merged,
+      &fam_disk_io_time,
+      &fam_disk_io_weighted_time,
+      &fam_disk_pending_operations,
+      &fam_utilization,
+      NULL,
+  };
+
 #if HAVE_IOKIT_IOKITLIB_H
   io_registry_entry_t disk;
   io_registry_entry_t disk_child;
@@ -495,8 +448,8 @@ static int disk_read(void) {
   CFStringRef tmp_cf_string_ref;
   kern_return_t status;
 
-  signed long long read_ops, read_byt, read_tme;
-  signed long long write_ops, write_byt, write_tme;
+  signed long long read_ops, read_byt;
+  signed long long write_ops, write_byt;
 
   int disk_major, disk_minor;
   char disk_name[DATA_MAX_NAME_LEN];
@@ -610,24 +563,41 @@ static int disk_read(void) {
         dict_get_value(stats_dict, kIOBlockStorageDriverStatisticsReadsKey);
     read_byt =
         dict_get_value(stats_dict, kIOBlockStorageDriverStatisticsBytesReadKey);
-    read_tme = dict_get_value(stats_dict,
-                              kIOBlockStorageDriverStatisticsTotalReadTimeKey);
+    long long read_time_ns = dict_get_value(
+        stats_dict, kIOBlockStorageDriverStatisticsTotalReadTimeKey);
     write_ops =
         dict_get_value(stats_dict, kIOBlockStorageDriverStatisticsWritesKey);
     write_byt = dict_get_value(stats_dict,
                                kIOBlockStorageDriverStatisticsBytesWrittenKey);
-    write_tme = dict_get_value(
+    long long write_time_ns = dict_get_value(
         stats_dict, kIOBlockStorageDriverStatisticsTotalWriteTimeKey);
     CFRelease(props_dict);
     IOObjectRelease(disk);
 
     /* and submit */
-    if ((read_byt != -1LL) || (write_byt != -1LL))
-      disk_submit(disk_name, "disk_octets", read_byt, write_byt);
-    if ((read_ops != -1LL) || (write_ops != -1LL))
-      disk_submit(disk_name, "disk_ops", read_ops, write_ops);
-    if ((read_tme != -1LL) || (write_tme != -1LL))
-      disk_submit(disk_name, "disk_time", read_tme / 1000, write_tme / 1000);
+    metric_t m = {0};
+    metric_label_set(&m, device_label, disk_name);
+    if ((read_byt != -1LL) || (write_byt != -1LL)) {
+      metric_family_append(&fam_io, direction_label, read_direction,
+                           (value_t){.counter = read_byt}, &m);
+      metric_family_append(&fam_io, direction_label, write_direction,
+                           (value_t){.counter = write_byt}, &m);
+    }
+    if ((read_ops != -1LL) || (write_ops != -1LL)) {
+      metric_family_append(&fam_ops, direction_label, read_direction,
+                           (value_t){.counter = read_ops}, &m);
+      metric_family_append(&fam_ops, direction_label, write_direction,
+                           (value_t){.counter = write_ops}, &m);
+    }
+    if ((read_time_ns != -1LL) || (write_time_ns != -1LL)) {
+      metric_family_append(
+          &fam_ops_time, direction_label, read_direction,
+          (value_t){.counter_fp = ((double)read_time_ns) / 1e9}, &m);
+      metric_family_append(
+          &fam_ops_time, direction_label, write_direction,
+          (value_t){.counter_fp = ((double)write_time_ns) / 1e9}, &m);
+    }
+    metric_reset(&m);
   }
   IOObjectRelease(disk_list);
   /* #endif HAVE_IOKIT_IOKITLIB_H */
@@ -641,8 +611,6 @@ static int disk_read(void) {
   struct gident *geom_id;
 
   const char *disk_name;
-  long double read_time, write_time, busy_time, total_duration;
-  uint64_t queue_length;
 
   for (retry = 0, dirty = 1; retry < 5 && dirty == 1; retry++) {
     if (snap != NULL)
@@ -722,36 +690,63 @@ static int disk_read(void) {
     if (ignorelist_match(ignorelist, disk_name) != 0)
       continue;
 
+    metric_t m = {0};
+    metric_label_set(&m, device_label, disk_name);
+
     if ((snap_iter->bytes[DEVSTAT_READ] != 0) ||
         (snap_iter->bytes[DEVSTAT_WRITE] != 0)) {
-      disk_submit(disk_name, "disk_octets",
-                  (derive_t)snap_iter->bytes[DEVSTAT_READ],
-                  (derive_t)snap_iter->bytes[DEVSTAT_WRITE]);
+      metric_family_append(
+          &fam_io, direction_label, read_direction,
+          (value_t){.counter = (counter_t)snap_iter->bytes[DEVSTAT_READ]}, &m);
+      metric_family_append(
+          &fam_io, direction_label, write_direction,
+          (value_t){.counter = (counter_t)snap_iter->bytes[DEVSTAT_WRITE]}, &m);
     }
 
     if ((snap_iter->operations[DEVSTAT_READ] != 0) ||
         (snap_iter->operations[DEVSTAT_WRITE] != 0)) {
-      disk_submit(disk_name, "disk_ops",
-                  (derive_t)snap_iter->operations[DEVSTAT_READ],
-                  (derive_t)snap_iter->operations[DEVSTAT_WRITE]);
+      metric_family_append(
+          &fam_ops, direction_label, read_direction,
+          (value_t){.counter = (counter_t)snap_iter->operations[DEVSTAT_READ]},
+          &m);
+      metric_family_append(
+          &fam_ops, direction_label, write_direction,
+          (value_t){.counter = (counter_t)snap_iter->operations[DEVSTAT_WRITE]},
+          &m);
     }
 
-    read_time = devstat_compute_etime(&snap_iter->duration[DEVSTAT_READ], NULL);
-    write_time =
+    long double read_time_s =
+        devstat_compute_etime(&snap_iter->duration[DEVSTAT_READ], NULL);
+    long double write_time_s =
         devstat_compute_etime(&snap_iter->duration[DEVSTAT_WRITE], NULL);
-    if ((read_time != 0) || (write_time != 0)) {
-      disk_submit(disk_name, "disk_time", (derive_t)(read_time * 1000),
-                  (derive_t)(write_time * 1000));
+    if ((read_time_s != 0) || (write_time_s != 0)) {
+      metric_family_append(&fam_ops_time, direction_label, read_direction,
+                           (value_t){.counter_fp = (double)read_time_s}, &m);
+      metric_family_append(&fam_ops_time, direction_label, write_direction,
+                           (value_t){.counter_fp = (double)write_time_s}, &m);
     }
-    if (devstat_compute_statistics(snap_iter, NULL, 1.0, DSM_TOTAL_BUSY_TIME,
-                                   &busy_time, DSM_TOTAL_DURATION,
-                                   &total_duration, DSM_QUEUE_LENGTH,
-                                   &queue_length, DSM_NONE) != 0) {
+
+    long double busy_time = 0, utilization = 0, total_duration_s = 0;
+    uint64_t queue_length = 0;
+    if (devstat_compute_statistics(
+            snap_iter, NULL, 1.0, DSM_TOTAL_BUSY_TIME, &busy_time, DSM_BUSY_PCT,
+            &utilization, DSM_TOTAL_DURATION, &total_duration_s,
+            DSM_QUEUE_LENGTH, &queue_length, DSM_NONE) != 0) {
       WARNING("%s", devstat_errbuf);
     } else {
-      submit_io_time(disk_name, busy_time, total_duration);
-      submit_in_progress(disk_name, (gauge_t)queue_length);
+      m.value.counter_fp = (double)busy_time;
+      metric_family_metric_append(&fam_disk_io_time, m);
+
+      m.value.gauge = (gauge_t)utilization;
+      metric_family_metric_append(&fam_utilization, m);
+
+      m.value.counter_fp = (double)total_duration_s;
+      metric_family_metric_append(&fam_disk_io_weighted_time, m);
+
+      m.value.gauge = (gauge_t)queue_length;
+      metric_family_metric_append(&fam_disk_pending_operations, m);
     }
+    metric_reset(&m);
   }
   geom_stats_snapshot_free(snap);
 
@@ -762,30 +757,22 @@ static int disk_read(void) {
   char *fields[32];
   static unsigned int poll_count = 0;
 
-  derive_t read_sectors = 0;
-  derive_t write_sectors = 0;
+  counter_t read_sectors = 0;
+  counter_t write_sectors = 0;
 
-  derive_t read_ops = 0;
-  derive_t read_merged = 0;
-  derive_t read_time = 0;
-  derive_t write_ops = 0;
-  derive_t write_merged = 0;
-  derive_t write_time = 0;
+  counter_t read_ops = 0;
+  counter_t read_merged = 0;
+  counter_t read_time_ms = 0;
+  counter_t write_ops = 0;
+  counter_t write_merged = 0;
+  counter_t write_time_ms = 0;
   gauge_t in_progress = NAN;
-  derive_t io_time = 0;
-  derive_t weighted_time = 0;
-  derive_t diff_io_time = 0;
-  derive_t discard_ops = 0;
-  derive_t discard_merged = 0;
-  derive_t discard_sectors = 0;
-  derive_t discard_time = 0;
-  derive_t flush_ops = 0;
-  derive_t flush_time = 0;
-  int is_disk = 0;
+  counter_t io_time_ms = 0;
+  counter_t weighted_time_ms = 0;
+  gauge_t io_time_rate_ms = NAN; // unit: ms/s
 
   diskstats_t *ds, *pre_ds;
 
-  /* https://www.kernel.org/doc/Documentation/ABI/testing/procfs-diskstats */
   if ((fh = fopen("/proc/diskstats", "r")) == NULL) {
     ERROR("disk plugin: fopen(\"/proc/diskstats\"): %s", STRERRNO);
     return -1;
@@ -821,61 +808,37 @@ static int disk_read(void) {
         pre_ds->next = ds;
     }
 
-    is_disk = 0;
     if (numfields == 7) {
       /* Kernel 2.6, Partition */
-      read_ops = atoll(fields[3]);
-      read_sectors = atoll(fields[4]);
-      write_ops = atoll(fields[5]);
-      write_sectors = atoll(fields[6]);
+      read_ops = parse_counter(fields[3]);
+      read_sectors = parse_counter(fields[4]);
+      write_ops = parse_counter(fields[5]);
+      write_sectors = parse_counter(fields[6]);
     } else {
       assert(numfields >= 14);
+      read_ops = parse_counter(fields[3]);
+      write_ops = parse_counter(fields[7]);
 
-      /* Kernel 4.18+, Discards */
-      if (numfields >= 18) {
-        discard_ops = atoll(fields[14]);
-        discard_merged = atoll(fields[15]);
-        discard_sectors = atoll(fields[16]);
-        discard_time = atoll(fields[17]);
-      }
+      read_sectors = parse_counter(fields[5]);
+      write_sectors = parse_counter(fields[9]);
 
-      /* Kernel 5.5+, Flush */
-      if (numfields >= 20) {
-        flush_ops = atoll(fields[18]);
-        flush_time = atoll(fields[19]);
-      }
-
-      read_ops = atoll(fields[3]);
-      write_ops = atoll(fields[7]);
-
-      read_sectors = atoll(fields[5]);
-      write_sectors = atoll(fields[9]);
-
-      is_disk = 1;
-      read_merged = atoll(fields[4]);
-      read_time = atoll(fields[6]);
-      write_merged = atoll(fields[8]);
-      write_time = atoll(fields[10]);
+      read_merged = parse_counter(fields[4]);
+      read_time_ms = parse_counter(fields[6]);
+      write_merged = parse_counter(fields[8]);
+      write_time_ms = parse_counter(fields[10]);
 
       in_progress = atof(fields[11]);
 
-      io_time = atof(fields[12]);
-      weighted_time = atof(fields[13]);
+      io_time_ms = parse_counter(fields[12]);
+      weighted_time_ms = parse_counter(fields[13]);
     }
 
+    /* Scale the "sectors" counters to bytes. */
     {
-      derive_t diff_read_sectors;
-      derive_t diff_write_sectors;
-
-      /* If the counter wraps around, it's only 32 bits.. */
-      if (read_sectors < ds->read_sectors)
-        diff_read_sectors = 1 + read_sectors + (UINT_MAX - ds->read_sectors);
-      else
-        diff_read_sectors = read_sectors - ds->read_sectors;
-      if (write_sectors < ds->write_sectors)
-        diff_write_sectors = 1 + write_sectors + (UINT_MAX - ds->write_sectors);
-      else
-        diff_write_sectors = write_sectors - ds->write_sectors;
+      counter_t diff_read_sectors =
+          counter_diff(ds->read_sectors, read_sectors);
+      counter_t diff_write_sectors =
+          counter_diff(ds->write_sectors, write_sectors);
 
       ds->read_bytes += 512 * diff_read_sectors;
       ds->write_bytes += 512 * diff_write_sectors;
@@ -883,77 +846,9 @@ static int disk_read(void) {
       ds->write_sectors = write_sectors;
     }
 
-    /* Calculate the average time an io-op needs to complete */
-    if (is_disk) {
-      derive_t diff_read_ops;
-      derive_t diff_write_ops;
-      derive_t diff_read_time;
-      derive_t diff_write_time;
+    value_to_rate(&io_time_rate_ms, (value_t){.counter = io_time_ms},
+                  DS_TYPE_COUNTER, cdtime(), &ds->io_time_state);
 
-      if (read_ops < ds->read_ops)
-        diff_read_ops = 1 + read_ops + (UINT_MAX - ds->read_ops);
-      else
-        diff_read_ops = read_ops - ds->read_ops;
-      DEBUG("disk plugin: disk_name = %s; read_ops = %" PRIi64 "; "
-            "ds->read_ops = %" PRIi64 "; diff_read_ops = %" PRIi64 ";",
-            disk_name, read_ops, ds->read_ops, diff_read_ops);
-
-      if (write_ops < ds->write_ops)
-        diff_write_ops = 1 + write_ops + (UINT_MAX - ds->write_ops);
-      else
-        diff_write_ops = write_ops - ds->write_ops;
-
-      if (read_time < ds->read_time)
-        diff_read_time = 1 + read_time + (UINT_MAX - ds->read_time);
-      else
-        diff_read_time = read_time - ds->read_time;
-
-      if (write_time < ds->write_time)
-        diff_write_time = 1 + write_time + (UINT_MAX - ds->write_time);
-      else
-        diff_write_time = write_time - ds->write_time;
-
-      if (io_time < ds->io_time)
-        diff_io_time = 1 + io_time + (UINT_MAX - ds->io_time);
-      else
-        diff_io_time = io_time - ds->io_time;
-
-      if (diff_read_ops != 0)
-        ds->avg_read_time += disk_calc_time_incr(diff_read_time, diff_read_ops);
-      if (diff_write_ops != 0)
-        ds->avg_write_time +=
-            disk_calc_time_incr(diff_write_time, diff_write_ops);
-
-      ds->read_ops = read_ops;
-      ds->read_time = read_time;
-      ds->write_ops = write_ops;
-      ds->write_time = write_time;
-      ds->io_time = io_time;
-
-      if (read_merged || write_merged)
-        ds->has_merged = true;
-
-      if (in_progress)
-        ds->has_in_progress = true;
-
-      if (io_time)
-        ds->has_io_time = true;
-
-      ds->has_discard =
-          discard_ops || discard_merged || discard_sectors || discard_time;
-
-      /* There is chance 'has_flush' is true while 'has_discard' remains false
-       */
-      ds->has_flush = flush_ops || flush_time;
-
-    } /* if (is_disk) */
-
-    /* Skip first cycle for newly-added disk */
-    if (ds->poll_count == 0) {
-      DEBUG("disk plugin: (ds->poll_count = 0) => Skipping.");
-      ds->poll_count = poll_count;
-      continue;
-    }
     ds->poll_count = poll_count;
 
     if ((read_ops == 0) && (write_ops == 0)) {
@@ -981,38 +876,61 @@ static int disk_read(void) {
 #endif
       continue;
     }
+    metric_t m = {0};
+    metric_label_set(&m, device_label, output_name);
 
-    if ((ds->read_bytes != 0) || (ds->write_bytes != 0))
-      disk_submit(output_name, "disk_octets", ds->read_bytes, ds->write_bytes);
+    if ((ds->read_bytes != 0) || (ds->write_bytes != 0)) {
+      metric_family_append(&fam_io, direction_label, read_direction,
+                           (value_t){.counter = (counter_t)ds->read_bytes}, &m);
+      metric_family_append(&fam_io, direction_label, write_direction,
+                           (value_t){.counter = (counter_t)ds->write_bytes},
+                           &m);
+    }
 
-    if ((ds->read_ops != 0) || (ds->write_ops != 0))
-      disk_submit(output_name, "disk_ops", read_ops, write_ops);
+    if ((read_ops != 0) || (write_ops != 0)) {
+      metric_family_append(&fam_ops, direction_label, read_direction,
+                           (value_t){.counter = (counter_t)read_ops}, &m);
+      metric_family_append(&fam_ops, direction_label, write_direction,
+                           (value_t){.counter = (counter_t)write_ops}, &m);
+    }
 
-    if ((ds->avg_read_time != 0) || (ds->avg_write_time != 0))
-      disk_submit(output_name, "disk_time", ds->avg_read_time,
-                  ds->avg_write_time);
+    if ((read_time_ms != 0) || (write_time_ms != 0)) {
+      metric_family_append(
+          &fam_ops_time, direction_label, read_direction,
+          (value_t){.counter_fp = ((double)read_time_ms) / 1000}, &m);
+      metric_family_append(
+          &fam_ops_time, direction_label, write_direction,
+          (value_t){.counter_fp = ((double)write_time_ms) / 1000}, &m);
+    }
 
-    if (is_disk) {
-      if (ds->has_merged)
-        disk_submit(output_name, "disk_merged", read_merged, write_merged);
-      if (ds->has_in_progress)
-        submit_in_progress(output_name, in_progress);
-      if (ds->has_io_time)
-        submit_io_time(output_name, io_time, weighted_time);
-      if (report_discard && ds->has_discard) {
-        disk_submit_single(output_name, "disk_discard_ops", discard_ops);
-        disk_submit_single(output_name, "disk_discard_merged", discard_merged);
-        disk_submit_single(output_name, "disk_discard_sectors",
-                           discard_sectors);
-        disk_submit_single(output_name, "disk_discard_time", discard_time);
-      }
-      if (report_flush && ds->has_flush) {
-        disk_submit_single(output_name, "disk_flush_ops", flush_ops);
-        disk_submit_single(output_name, "disk_flush_time", flush_time);
-      }
+    if (read_merged != 0 || write_merged != 0) {
+      metric_family_append(&fam_merged, direction_label, read_direction,
+                           (value_t){.counter = (counter_t)read_merged}, &m);
+      metric_family_append(&fam_merged, direction_label, write_direction,
+                           (value_t){.counter = (counter_t)write_merged}, &m);
+    }
 
-      submit_utilization(output_name, diff_io_time);
-    } /* if (is_disk) */
+    if (!isnan(in_progress)) {
+      m.value.gauge = in_progress;
+      metric_family_metric_append(&fam_disk_pending_operations, m);
+    }
+
+    if (io_time_ms != 0) {
+      m.value.counter_fp = ((double)io_time_ms) / 1000.0;
+      metric_family_metric_append(&fam_disk_io_time, m);
+    }
+
+    if (weighted_time_ms != 0) {
+      m.value.counter_fp = ((double)weighted_time_ms) / 1000.0;
+      metric_family_metric_append(&fam_disk_io_weighted_time, m);
+    }
+
+    if (!isnan(io_time_rate_ms)) {
+      m.value.gauge = io_time_rate_ms / 1000.0;
+      metric_family_metric_append(&fam_utilization, m);
+    }
+
+    metric_reset(&m);
 
 #if HAVE_LIBUDEV_H
     /* release udev-based alternate name, if allocated */
@@ -1051,16 +969,12 @@ static int disk_read(void) {
 #define KIO_WOCTETS writes
 #define KIO_ROPS nreads
 #define KIO_WOPS nwrites
-#define KIO_RTIME rtime
-#define KIO_WTIME wtime
 #elif HAVE_KSTAT_IO_T_NWRITTEN && HAVE_KSTAT_IO_T_WRITES &&                    \
     HAVE_KSTAT_IO_T_WTIME
 #define KIO_ROCTETS nread
 #define KIO_WOCTETS nwritten
 #define KIO_ROPS reads
 #define KIO_WOPS writes
-#define KIO_RTIME rtime
-#define KIO_WTIME wtime
 #else
 #error "kstat_io_t does not have the required members"
 #endif
@@ -1070,26 +984,46 @@ static int disk_read(void) {
     return -1;
 
   for (int i = 0; i < numdisk; i++) {
-    if (kstat_read(kc, ksp[i], &kio) == -1)
+    if (kstat_read(kc, ksp[i], &kio) == -1) {
       continue;
-
-    if (strncmp(ksp[i]->ks_class, "disk", 4) == 0) {
-      if (ignorelist_match(ignorelist, ksp[i]->ks_name) != 0)
-        continue;
-
-      disk_submit(ksp[i]->ks_name, "disk_octets", kio.KIO_ROCTETS,
-                  kio.KIO_WOCTETS);
-      disk_submit(ksp[i]->ks_name, "disk_ops", kio.KIO_ROPS, kio.KIO_WOPS);
-      /* FIXME: Convert this to microseconds if necessary */
-      disk_submit(ksp[i]->ks_name, "disk_time", kio.KIO_RTIME, kio.KIO_WTIME);
-    } else if (strncmp(ksp[i]->ks_class, "partition", 9) == 0) {
-      if (ignorelist_match(ignorelist, ksp[i]->ks_name) != 0)
-        continue;
-
-      disk_submit(ksp[i]->ks_name, "disk_octets", kio.KIO_ROCTETS,
-                  kio.KIO_WOCTETS);
-      disk_submit(ksp[i]->ks_name, "disk_ops", kio.KIO_ROPS, kio.KIO_WOPS);
     }
+    if ((strncmp(ksp[i]->ks_class, "disk", 4) != 0) &&
+        (strncmp(ksp[i]->ks_class, "partition", 9) != 0)) {
+      continue;
+    }
+    if (ignorelist_match(ignorelist, ksp[i]->ks_name) != 0) {
+      continue;
+    }
+
+    metric_t m = {0};
+    metric_label_set(&m, device_label, ksp[i]->ks_name);
+
+    metric_family_append(&fam_io, direction_label, read_direction,
+                         (value_t){.counter = kio.KIO_ROCTETS}, &m);
+    metric_family_append(&fam_io, direction_label, write_direction,
+                         (value_t){.counter = kio.KIO_WOCTETS}, &m);
+
+    metric_family_append(&fam_ops, direction_label, read_direction,
+                         (value_t){.counter = kio.KIO_ROPS}, &m);
+    metric_family_append(&fam_ops, direction_label, write_direction,
+                         (value_t){.counter = kio.KIO_WOPS}, &m);
+
+    if (strncmp(ksp[i]->ks_class, "disk", strlen("disk")) == 0) {
+      hrtime_t run_time_ns = kio.rtime;
+      m.value.counter_fp = ((double)run_time_ns) / 1e9;
+      metric_family_metric_append(&fam_disk_io_time, m);
+
+      hrtime_t weighted_io_time_ns = kio.rlentime;
+      m.value.counter_fp = ((double)weighted_io_time_ns) / 1e9;
+      metric_family_metric_append(&fam_disk_io_weighted_time, m);
+
+      uint_t ops_waiting = kio.wcnt;
+      uint_t ops_running = kio.rcnt;
+      m.value.gauge = (gauge_t)(ops_running + ops_waiting);
+      metric_family_metric_append(&fam_disk_pending_operations, m);
+    }
+
+    metric_reset(&m);
   }
   /* #endif defined(HAVE_LIBKSTAT) */
 
@@ -1100,36 +1034,29 @@ static int disk_read(void) {
 #else
   int disks;
 #endif
-  char name[DATA_MAX_NAME_LEN];
 
   if ((ds = sg_get_disk_io_stats(&disks)) == NULL)
     return 0;
 
   for (int counter = 0; counter < disks; counter++) {
-    strncpy(name, ds->disk_name, sizeof(name));
-    name[sizeof(name) - 1] =
-        '\0'; /* strncpy doesn't terminate longer strings */
-
-    if (ignorelist_match(ignorelist, name) != 0) {
+    if (ignorelist_match(ignorelist, ds->disk_name) != 0) {
       ds++;
       continue;
     }
+    metric_t m = {0};
+    metric_label_set(&m, device_label, ds->disk_name);
 
-    disk_submit(name, "disk_octets", ds->read_bytes, ds->write_bytes);
+    metric_family_append(&fam_io, direction_label, read_direction,
+                         (value_t){.counter = ds->read_bytes}, &m);
+    metric_family_append(&fam_io, direction_label, write_direction,
+                         (value_t){.counter = ds->write_bytes}, &m);
+
+    metric_reset(&m);
     ds++;
   }
   /* #endif defined(HAVE_LIBSTATGRAB) */
 
 #elif defined(HAVE_PERFSTAT)
-  derive_t read_sectors;
-  derive_t write_sectors;
-  derive_t read_time;
-  derive_t write_time;
-  derive_t read_ops;
-  derive_t write_ops;
-  perfstat_id_t firstpath;
-  int rnumdisk;
-
   if ((numdisk = perfstat_disk(NULL, NULL, sizeof(perfstat_disk_t), 0)) < 0) {
     WARNING("disk plugin: perfstat_disk: %s", STRERRNO);
     return -1;
@@ -1141,9 +1068,12 @@ static int disk_read(void) {
   }
   pnumdisk = numdisk;
 
-  firstpath.name[0] = '\0';
-  if ((rnumdisk = perfstat_disk(&firstpath, stat_disk, sizeof(perfstat_disk_t),
-                                numdisk)) < 0) {
+  perfstat_id_t firstpath = {
+      .name = "",
+  };
+  int rnumdisk =
+      perfstat_disk(&firstpath, stat_disk, sizeof(perfstat_disk_t), numdisk);
+  if (rnumdisk < 0) {
     WARNING("disk plugin: perfstat_disk : %s", STRERRNO);
     return -1;
   }
@@ -1151,24 +1081,41 @@ static int disk_read(void) {
   for (int i = 0; i < rnumdisk; i++) {
     if (ignorelist_match(ignorelist, stat_disk[i].name) != 0)
       continue;
+    metric_t m = {0};
+    metric_label_set(&m, device_label, stat_disk[i].name);
 
-    read_sectors = stat_disk[i].rblks * stat_disk[i].bsize;
-    write_sectors = stat_disk[i].wblks * stat_disk[i].bsize;
-    disk_submit(stat_disk[i].name, "disk_octets", read_sectors, write_sectors);
+    metric_family_append(&fam_io, direction_label, read_direction,
+                         (value_t){.counter = (counter_t)(stat_disk[i].rblks *
+                                                          stat_disk[i].bsize)},
+                         &m);
+    metric_family_append(&fam_io, direction_label, write_direction,
+                         (value_t){.counter = (counter_t)(stat_disk[i].wblks *
+                                                          stat_disk[i].bsize)},
+                         &m);
 
-    read_ops = stat_disk[i].xrate;
-    write_ops = stat_disk[i].xfers - stat_disk[i].xrate;
-    disk_submit(stat_disk[i].name, "disk_ops", read_ops, write_ops);
+    metric_family_append(&fam_ops, direction_label, read_direction,
+                         (value_t){.counter = (counter_t)stat_disk[i].xrate},
+                         &m);
+    metric_family_append(&fam_ops, direction_label, write_direction,
+                         (value_t){.counter = (counter_t)(stat_disk[i].xfers -
+                                                          stat_disk[i].xrate)},
+                         &m);
 
-    read_time = stat_disk[i].rserv;
-    read_time *= ((double)(_system_configuration.Xint) /
-                  (double)(_system_configuration.Xfrac)) /
-                 1000000.0;
-    write_time = stat_disk[i].wserv;
-    write_time *= ((double)(_system_configuration.Xint) /
-                   (double)(_system_configuration.Xfrac)) /
-                  1000000.0;
-    disk_submit(stat_disk[i].name, "disk_time", read_time, write_time);
+    double xintfrac = ((double)_system_configuration.Xint) /
+                      ((double)_system_configuration.Xfrac);
+
+    derive_t read_time_ns = stat_disk[i].rserv * _system_configuration.Xint /
+                            _system_configuration.Xfrac;
+    derive_t write_time_ns = stat_disk[i].wserv * _system_configuration.Xint /
+                             _system_configuration.Xfrac;
+    metric_family_append(&fam_ops_time, direction_label, read_direction,
+                         (value_t){.counter_fp = ((double)read_time_ns) / 1e9},
+                         &m);
+    metric_family_append(&fam_ops_time, direction_label, write_direction,
+                         (value_t){.counter_fp = ((double)write_time_ns) / 1e9},
+                         &m);
+
+    metric_reset(&m);
   }
 /* #endif defined(HAVE_PERFSTAT) */
 #elif HAVE_SYSCTL && KERNEL_NETBSD
@@ -1214,13 +1161,34 @@ static int disk_read(void) {
     if (ignorelist_match(ignorelist, drives[i].name))
       continue;
 
-    disk_submit(drives[i].name, "disk_octets", drives[i].rbytes,
-                drives[i].wbytes);
-    disk_submit(drives[i].name, "disk_ops", drives[i].rxfer, drives[i].wxfer);
-    submit_io_time(drives[i].name,
-                   drives[i].time_sec * 1000 + drives[i].time_usec / 1000, 0);
+    metric_t m = {0};
+    metric_label_set(&m, device_label, drives[i].name);
+
+    metric_family_append(&fam_io, direction_label, read_direction,
+                         (value_t){.counter = drives[i].rbytes}, &m);
+    metric_family_append(&fam_io, direction_label, write_direction,
+                         (value_t){.counter = drives[i].wbytes}, &m);
+
+    metric_family_append(&fam_ops, direction_label, read_direction,
+                         (value_t){.counter = drives[i].rxfer}, &m);
+    metric_family_append(&fam_ops, direction_label, write_direction,
+                         (value_t){.counter = drives[i].wxfer}, &m);
+
+    m.value.counter_fp =
+        ((double)drives[i].time_sec) + ((double)drives[i].time_usec) / 1e6;
+    metric_family_metric_append(&fam_disk_io_time, m);
+
+    metric_reset(&m);
   }
 #endif /* HAVE_SYSCTL && KERNEL_NETBSD */
+
+  for (size_t i = 0; fams[i] != NULL; i++) {
+    int status = plugin_dispatch_metric_family(fams[i]);
+    if (status != 0) {
+      ERROR("disk: plugin_dispatch_metric_family failed: %s", STRERROR(status));
+    }
+    metric_family_metric_reset(fams[i]);
+  }
 
   return 0;
 } /* int disk_read */

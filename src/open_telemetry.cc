@@ -1,6 +1,6 @@
 /**
- * collectd - src/xmms.c
- * Copyright (C) 2007       Florian octo Forster
+ * collectd - src/open_telemetry.cc
+ * Copyright (C) 2024       Florian octo Forster
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the "Software"),
@@ -24,45 +24,46 @@
  *   Florian octo Forster <octo at collectd.org>
  **/
 
+extern "C" {
 #include "collectd.h"
 
-#include "plugin.h"
-#include "utils/common/common.h"
+#include "daemon/configfile.h"
+#include "daemon/plugin.h"
+}
 
-#include <xmms/xmmsctrl.h>
+#include "open_telemetry.h"
 
-static gint xmms_session;
+static int ot_config(oconfig_item_t *ci) {
+  for (int i = 0; i < ci->children_num; i++) {
+    oconfig_item_t *child = ci->children + i;
 
-static void cxmms_submit(const char *type, gauge_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "xmms", sizeof(vl.plugin));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-} /* void cxmms_submit */
-
-static int cxmms_read(void) {
-  gint rate;
-  gint freq;
-  gint nch;
-
-  if (!xmms_remote_is_running(xmms_session))
-    return 0;
-
-  xmms_remote_get_info(xmms_session, &rate, &freq, &nch);
-
-  if ((freq == 0) || (nch == 0))
-    return -1;
-
-  cxmms_submit("bitrate", rate);
-  cxmms_submit("frequency", freq);
+    if (strcasecmp("Exporter", child->key) == 0) {
+      int err = exporter_config(child);
+      if (err) {
+        ERROR("open_telemetry plugin: Configuring exporter failed "
+              "with status %d",
+              err);
+        return err;
+      }
+    } else if (strcasecmp("Receiver", child->key) == 0) {
+      int err = receiver_config(child);
+      if (err) {
+        ERROR("open_telemetry plugin: Configuring receiver failed "
+              "with status %d",
+              err);
+        return err;
+      }
+    } else {
+      ERROR("open_telemetry plugin: invalid config option: \"%s\"", child->key);
+      return EINVAL;
+    }
+  }
 
   return 0;
-} /* int read */
+}
 
+extern "C" {
 void module_register(void) {
-  plugin_register_read("xmms", cxmms_read);
-} /* void module_register */
+  plugin_register_complex_config("open_telemetry", ot_config);
+}
+}

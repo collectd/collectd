@@ -30,13 +30,12 @@
 /*
  * Private variables
  */
-static const char *config_keys[] = {"DataDir", "StoreRates", "FileDate"};
+static const char *config_keys[] = {"DataDir", "StoreRates"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static char *datadir;
 static int store_rates;
 static int use_stdio;
-static int file_date = 1;
 
 static int value_list_to_string(char *buffer, int buffer_len,
                                 const data_set_t *ds, const value_list_t *vl) {
@@ -56,8 +55,7 @@ static int value_list_to_string(char *buffer, int buffer_len,
   for (size_t i = 0; i < ds->ds_num; i++) {
     if ((ds->ds[i].type != DS_TYPE_COUNTER) &&
         (ds->ds[i].type != DS_TYPE_GAUGE) &&
-        (ds->ds[i].type != DS_TYPE_DERIVE) &&
-        (ds->ds[i].type != DS_TYPE_ABSOLUTE)) {
+        (ds->ds[i].type != DS_TYPE_DERIVE)) {
       sfree(rates);
       return -1;
     }
@@ -67,10 +65,10 @@ static int value_list_to_string(char *buffer, int buffer_len,
                         vl->values[i].gauge);
     } else if (store_rates != 0) {
       if (rates == NULL)
-        rates = uc_get_rate(ds, vl);
+        rates = uc_get_rate_vl(ds, vl);
       if (rates == NULL) {
         WARNING("csv plugin: "
-                "uc_get_rate failed.");
+                "uc_get_rate_vl failed.");
         return -1;
       }
       status = snprintf(buffer + offset, buffer_len - offset, ",%lf", rates[i]);
@@ -80,9 +78,6 @@ static int value_list_to_string(char *buffer, int buffer_len,
     } else if (ds->ds[i].type == DS_TYPE_DERIVE) {
       status = snprintf(buffer + offset, buffer_len - offset, ",%" PRIi64,
                         vl->values[i].derive);
-    } else if (ds->ds[i].type == DS_TYPE_ABSOLUTE) {
-      status = snprintf(buffer + offset, buffer_len - offset, ",%" PRIu64,
-                        vl->values[i].absolute);
     }
 
     if ((status < 1) || (status >= (buffer_len - offset))) {
@@ -125,9 +120,6 @@ static int value_list_to_filename(char *buffer, size_t buffer_size,
   /* Skip all the time formatting stuff when printing to STDOUT or
    * STDERR. */
   if (use_stdio)
-    return 0;
-
-  if (!file_date)
     return 0;
 
   ptr_size -= strlen(ptr);
@@ -209,11 +201,6 @@ static int csv_config(const char *key, const char *value) {
       store_rates = 1;
     else
       store_rates = 0;
-  } else if (strcasecmp("FileDate", key) == 0) {
-    if (IS_TRUE(value))
-      file_date = 1;
-    else
-      file_date = 0;
   } else {
     return -1;
   }

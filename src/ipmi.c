@@ -859,7 +859,7 @@ static void smi_event_handler(ipmi_con_t __attribute__((unused)) * ipmi,
   unsigned int type = ipmi_event_get_type(event);
   ipmi_domain_t *domain = cb_data;
 
-  DEBUG("%s: Event received: type %u", __FUNCTION__, type);
+  DEBUG("%s: Event received: type %u", __func__, type);
 
   if (type != 0x02)
     /* It's not a standard IPMI event. */
@@ -987,7 +987,7 @@ static void *c_ipmi_thread_main(void *user_data) {
   return (void *)0;
 } /* void *c_ipmi_thread_main */
 
-static c_ipmi_instance_t *c_ipmi_init_instance() {
+static c_ipmi_instance_t *c_ipmi_init_instance(void) {
   c_ipmi_instance_t *st;
 
   st = calloc(1, sizeof(*st));

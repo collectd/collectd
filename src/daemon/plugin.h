@@ -23,6 +23,7 @@
  * Authors:
  *   Florian octo Forster <octo at collectd.org>
  *   Sebastian Harl <sh at tokkee.org>
+ *   Manoj Srivastava <srivasta at google.com>
  **/
 
 #ifndef PLUGIN_H
@@ -31,25 +32,13 @@
 #include "collectd.h"
 
 #include "configfile.h"
+#include "metric.h"
 #include "utils/metadata/meta_data.h"
+#include "utils/value_list/value_list.h" /* for legacy plugins */
 #include "utils_time.h"
 
 #include <inttypes.h>
 #include <pthread.h>
-
-#define DS_TYPE_COUNTER 0
-#define DS_TYPE_GAUGE 1
-#define DS_TYPE_DERIVE 2
-#define DS_TYPE_ABSOLUTE 3
-
-#define DS_TYPE_TO_STRING(t)                                                   \
-  (t == DS_TYPE_COUNTER)                                                       \
-      ? "counter"                                                              \
-      : (t == DS_TYPE_GAUGE)                                                   \
-            ? "gauge"                                                          \
-            : (t == DS_TYPE_DERIVE)                                            \
-                  ? "derive"                                                   \
-                  : (t == DS_TYPE_ABSOLUTE) ? "absolute" : "unknown"
 
 #ifndef LOG_ERR
 #define LOG_ERR 3
@@ -86,51 +75,6 @@ struct identifier_s {
   char *type_instance;
 };
 typedef struct identifier_s identifier_t;
-
-typedef unsigned long long counter_t;
-typedef double gauge_t;
-typedef int64_t derive_t;
-typedef uint64_t absolute_t;
-
-union value_u {
-  counter_t counter;
-  gauge_t gauge;
-  derive_t derive;
-  absolute_t absolute;
-};
-typedef union value_u value_t;
-
-struct value_list_s {
-  value_t *values;
-  size_t values_len;
-  cdtime_t time;
-  cdtime_t interval;
-  char host[DATA_MAX_NAME_LEN];
-  char plugin[DATA_MAX_NAME_LEN];
-  char plugin_instance[DATA_MAX_NAME_LEN];
-  char type[DATA_MAX_NAME_LEN];
-  char type_instance[DATA_MAX_NAME_LEN];
-  meta_data_t *meta;
-};
-typedef struct value_list_s value_list_t;
-
-#define VALUE_LIST_INIT                                                        \
-  { .values = NULL, .meta = NULL }
-
-struct data_source_s {
-  char name[DATA_MAX_NAME_LEN];
-  int type;
-  double min;
-  double max;
-};
-typedef struct data_source_s data_source_t;
-
-struct data_set_s {
-  char type[DATA_MAX_NAME_LEN];
-  size_t ds_num;
-  data_source_t *ds;
-};
-typedef struct data_set_s data_set_t;
 
 enum notification_meta_type_e {
   NM_TYPE_STRING,
@@ -175,7 +119,7 @@ enum cache_event_type_e { CE_VALUE_NEW, CE_VALUE_UPDATE, CE_VALUE_EXPIRED };
 
 typedef struct cache_event_s {
   enum cache_event_type_e type;
-  const value_list_t *value_list;
+  metric_t const *metric;
   const char *value_list_name;
   int ret;
 } cache_event_t;
@@ -193,14 +137,13 @@ typedef struct plugin_ctx_s plugin_ctx_t;
  */
 typedef int (*plugin_init_cb)(void);
 typedef int (*plugin_read_cb)(user_data_t *);
-typedef int (*plugin_write_cb)(const data_set_t *, const value_list_t *,
-                               user_data_t *);
+typedef int (*plugin_write_cb)(metric_family_t const *, user_data_t *);
 typedef int (*plugin_flush_cb)(cdtime_t timeout, const char *identifier,
                                user_data_t *);
 /* "missing" callback. Returns less than zero on failure, zero if other
  * callbacks should be called, greater than zero if no more callbacks should be
  * called. */
-typedef int (*plugin_missing_cb)(const value_list_t *, user_data_t *);
+typedef int (*plugin_missing_cb)(metric_family_t const *, user_data_t *);
 /* "cache event" callback. CE_VALUE_NEW events are sent to all registered
  * callbacks. Callback should check if it interested in further CE_VALUE_UPDATE
  * and CE_VALUE_EXPIRED events for metric and set event->ret = 1 if so.
@@ -259,30 +202,25 @@ int plugin_shutdown_all(void);
  *  plugin_write
  *
  * DESCRIPTION
- *  Calls the write function of the given plugin with the provided data set and
- *  value list. It differs from `plugin_dispatch_values' in that it does not
- *  update the cache, does not do threshold checking, call the chain subsystem
- *  and so on. It looks up the requested plugin and invokes the function, end
- *  of story.
+ *  Directly enqueues the given metric family without updating the cache or
+ *  calling the chain subsystem. The metric family may still be dropped from
+ *  the queue if collectd is stopped or the queue length surpasses the
+ *  configured limit.
  *
  * ARGUMENTS
  *  plugin     Name of the plugin. If NULL, the value is sent to all registered
  *             write functions.
- *  ds         Pointer to the data_set_t structure. If NULL, the data set is
- *             looked up according to the `type' member in the `vl' argument.
- *  vl         The actual value to be processed. Must not be NULL.
+ *  fam   The actual metric family to be processed. Must not be NULL.
  *
  * RETURN VALUE
- *  Returns zero upon success or non-zero if an error occurred. If `plugin' is
- *  NULL and more than one plugin is called, an error is only returned if *all*
- *  plugins fail.
+ *  Returns zero if the metric family was sucessfully enqueued or non-zero if
+ *  an error occurred.
  *
  * NOTES
  *  This is the function used by the `write' built-in target. May be used by
  *  other target plugins.
  */
-int plugin_write(const char *plugin, const data_set_t *ds,
-                 const value_list_t *vl);
+int plugin_write(const char *plugin, metric_family_t const *fam);
 
 int plugin_flush(const char *plugin, cdtime_t timeout, const char *identifier);
 
@@ -313,7 +251,6 @@ int plugin_register_cache_event(const char *name,
                                 plugin_cache_event_cb callback,
                                 user_data_t const *ud);
 int plugin_register_shutdown(const char *name, plugin_shutdown_cb callback);
-int plugin_register_data_set(const data_set_t *ds);
 int plugin_register_log(const char *name, plugin_log_cb callback,
                         user_data_t const *user_data);
 int plugin_register_notification(const char *name,
@@ -330,7 +267,6 @@ int plugin_unregister_flush(const char *name);
 int plugin_unregister_missing(const char *name);
 int plugin_unregister_cache_event(const char *name);
 int plugin_unregister_shutdown(const char *name);
-int plugin_unregister_data_set(const char *name);
 int plugin_unregister_log(const char *name);
 int plugin_unregister_notification(const char *name);
 
@@ -348,60 +284,25 @@ void plugin_log_available_writers(void);
 
 /*
  * NAME
- *  plugin_dispatch_values
+ *  plugin_dispatch_metric_list
  *
  * DESCRIPTION
- *  This function is called by reading processes with the values they've
- *  aquired. The function fetches the data-set definition (that has been
+
+ *  This function is called by reading processes with the list of metrics
+ *  they've aquired. The function fetches the data-set definition (that has been
  *  registered using `plugin_register_data_set') and calls _all_ registered
  *  write-functions.
  *
  * ARGUMENTS
- *  `vl'        Value list of the values that have been read by a `read'
+ *  `ml'        Value list of the metrics that have been read by a `read'
  *              function.
  */
-int plugin_dispatch_values(value_list_t const *vl);
+int plugin_dispatch_metric_family(metric_family_t const *fam);
 
-/*
- * NAME
- *  plugin_dispatch_multivalue
- *
- * SYNOPSIS
- *  plugin_dispatch_multivalue (vl, true, DS_TYPE_GAUGE,
- *                              "free", 42.0,
- *                              "used", 58.0,
- *                              NULL);
- *
- * DESCRIPTION
- *  Takes a list of type instances and values and dispatches that in a batch,
- *  making sure that all values have the same time stamp. If "store_percentage"
- *  is set to true, the "type" is set to "percent" and a percentage is
- *  calculated and dispatched, rather than the absolute values. Values that are
- *  NaN are dispatched as NaN and will not influence the total.
- *
- *  The variadic arguments is a list of type_instance / type pairs, that are
- *  interpreted as type "char const *" and type, encoded by their corresponding
- *  "store_type":
- *
- *     - "gauge_t"    when "DS_TYPE_GAUGE"
- *     - "absolute_t" when "DS_TYPE_ABSOLUTE"
- *     - "derive_t"   when "DS_TYPE_DERIVE"
- *     - "counter_t"  when "DS_TYPE_COUNTER"
- *
- *  The last argument must be
- *  a NULL pointer to signal end-of-list.
- *
- * RETURNS
- *  The number of values it failed to dispatch (zero on success).
- */
-__attribute__((sentinel)) int plugin_dispatch_multivalue(value_list_t const *vl,
-                                                         bool store_percentage,
-                                                         int store_type, ...);
-
-int plugin_dispatch_missing(const value_list_t *vl);
+int plugin_dispatch_missing(metric_family_t const *fam);
 void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
                                  unsigned long callbacks_mask, const char *name,
-                                 const value_list_t *vl);
+                                 metric_t const *m);
 
 int plugin_dispatch_notification(const notification_t *notif);
 
@@ -430,8 +331,6 @@ void daemon_log(int level, const char *format, ...)
 #define P_WARNING(...) daemon_log(LOG_WARNING, __VA_ARGS__)
 #define P_NOTICE(...) daemon_log(LOG_NOTICE, __VA_ARGS__)
 #define P_INFO(...) daemon_log(LOG_INFO, __VA_ARGS__)
-
-const data_set_t *plugin_get_ds(const char *name);
 
 int plugin_notification_meta_add_string(notification_t *n, const char *name,
                                         const char *value);

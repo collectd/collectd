@@ -25,12 +25,14 @@
  *   Niki W. Waibel <niki.waibel@gmx.net>
  *   Sebastian Harl <sh at tokkee.org>
  *   Michał Mirosław <mirq-linux at rere.qmqm.pl>
+ *   Manoj Srivastava <srivasta at google.com>
  **/
 
 #include "collectd.h"
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/strbuf/strbuf.h"
 #include "utils_cache.h"
 
 /* for getaddrinfo */
@@ -83,8 +85,12 @@ static pthread_mutex_t strerror_r_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 char *sstrncpy(char *dest, const char *src, size_t n) {
-  strncpy(dest, src, n);
-  dest[n - 1] = '\0';
+  if (dest == NULL || n == 0) {
+    return NULL;
+  }
+
+  strncpy(dest, src != NULL ? src : "", n - 1);
+  dest[n - 1] = 0;
 
   return dest;
 } /* char *sstrncpy */
@@ -160,14 +166,16 @@ char *sstrdup(const char *s) {
   return r;
 } /* char *sstrdup */
 
-size_t sstrnlen(const char *s, size_t n) {
-  const char *p = s;
-
-  while (n-- > 0 && *p)
-    p++;
-
-  return p - s;
-} /* size_t sstrnlen */
+#if !HAVE_STRNLEN
+size_t strnlen(const char *s, size_t maxlen) {
+  for (size_t i = 0; i < maxlen; i++) {
+    if (s[i] == 0) {
+      return i;
+    }
+  }
+  return maxlen;
+}
+#endif
 
 char *sstrndup(const char *s, size_t n) {
   char *r;
@@ -176,7 +184,7 @@ char *sstrndup(const char *s, size_t n) {
   if (s == NULL)
     return NULL;
 
-  sz = sstrnlen(s, n);
+  sz = strnlen(s, n);
   r = malloc(sz + 1);
   if (r == NULL) {
     ERROR("sstrndup: Out of memory.");
@@ -346,13 +354,9 @@ int swrite(int fd, const void *buf, size_t count) {
 }
 
 int strsplit(char *string, char **fields, size_t size) {
-  size_t i;
-  char *ptr;
-  char *saveptr;
-
-  i = 0;
-  ptr = string;
-  saveptr = NULL;
+  size_t i = 0;
+  char *ptr = string;
+  char *saveptr = NULL;
   while ((fields[i] = strtok_r(ptr, " \t\r\n", &saveptr)) != NULL) {
     ptr = NULL;
     i++;
@@ -421,6 +425,21 @@ int strjoin(char *buffer, size_t buffer_size, char **fields, size_t fields_num,
   }
 
   return (int)buffer_req;
+}
+
+bool string_has_suffix(char const *s, char const *suffix) {
+  if (s == NULL || suffix == NULL) {
+    return false;
+  }
+
+  size_t s_len = strlen(s);
+  size_t suffix_len = strlen(suffix);
+  if (s_len < suffix_len) {
+    return false;
+  }
+
+  s += (s_len - suffix_len);
+  return strcmp(s, suffix) == 0;
 }
 
 int escape_string(char *buffer, size_t buffer_size) {
@@ -913,281 +932,87 @@ int format_name(char *ret, int ret_len, const char *hostname,
   return 0;
 } /* int format_name */
 
-int format_values(char *ret, size_t ret_len, /* {{{ */
-                  const data_set_t *ds, const value_list_t *vl,
-                  bool store_rates) {
-  size_t offset = 0;
-  int status;
-  gauge_t *rates = NULL;
+int format_values(strbuf_t *buf, metric_t const *m, bool store_rates) {
+  strbuf_printf(buf, "%.3f:", CDTIME_T_TO_DOUBLE(m->time));
 
-  assert(0 == strcmp(ds->type, vl->type));
+  if (!store_rates) {
+    return value_marshal_text(buf, m->value, m->family->type);
+  }
 
-  memset(ret, 0, ret_len);
-
-#define BUFFER_ADD(...)                                                        \
-  do {                                                                         \
-    status = snprintf(ret + offset, ret_len - offset, __VA_ARGS__);            \
-    if (status < 1) {                                                          \
-      sfree(rates);                                                            \
-      return -1;                                                               \
-    } else if (((size_t)status) >= (ret_len - offset)) {                       \
-      sfree(rates);                                                            \
-      return -1;                                                               \
-    } else                                                                     \
-      offset += ((size_t)status);                                              \
-  } while (0)
-
-  BUFFER_ADD("%.3f", CDTIME_T_TO_DOUBLE(vl->time));
-
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    if (ds->ds[i].type == DS_TYPE_GAUGE)
-      BUFFER_ADD(":" GAUGE_FORMAT, vl->values[i].gauge);
-    else if (store_rates) {
-      if (rates == NULL)
-        rates = uc_get_rate(ds, vl);
-      if (rates == NULL) {
-        WARNING("format_values: uc_get_rate failed.");
-        return -1;
-      }
-      BUFFER_ADD(":" GAUGE_FORMAT, rates[i]);
-    } else if (ds->ds[i].type == DS_TYPE_COUNTER)
-      BUFFER_ADD(":%" PRIu64, (uint64_t)vl->values[i].counter);
-    else if (ds->ds[i].type == DS_TYPE_DERIVE)
-      BUFFER_ADD(":%" PRIi64, vl->values[i].derive);
-    else if (ds->ds[i].type == DS_TYPE_ABSOLUTE)
-      BUFFER_ADD(":%" PRIu64, vl->values[i].absolute);
-    else {
-      ERROR("format_values: Unknown data source type: %i", ds->ds[i].type);
-      sfree(rates);
-      return -1;
-    }
-  } /* for ds->ds_num */
-
-#undef BUFFER_ADD
-
-  sfree(rates);
+  gauge_t rates = NAN;
+  int err = uc_get_rate(m, &rates);
+  if (err) {
+    ERROR("format_values: uc_get_rate failed: %s", STRERROR(err));
+    return err;
+  }
+  if (isnan(rates)) {
+    strbuf_print(buf, "nan");
+  } else {
+    strbuf_printf(buf, GAUGE_FORMAT, rates);
+  }
   return 0;
 } /* }}} int format_values */
 
-int parse_identifier(char *str, char **ret_host, char **ret_plugin,
-                     char **ret_plugin_instance, char **ret_type,
-                     char **ret_type_instance, char *default_host) {
-  char *hostname = NULL;
-  char *plugin = NULL;
-  char *plugin_instance = NULL;
-  char *type = NULL;
-  char *type_instance = NULL;
-
-  hostname = str;
-  if (hostname == NULL)
-    return -1;
-
-  plugin = strchr(hostname, '/');
-  if (plugin == NULL)
-    return -1;
-  *plugin = '\0';
-  plugin++;
-
-  type = strchr(plugin, '/');
-  if (type == NULL) {
-    if (default_host == NULL)
-      return -1;
-    /* else: no host specified; use default */
-    type = plugin;
-    plugin = hostname;
-    hostname = default_host;
-  } else {
-    *type = '\0';
-    type++;
-  }
-
-  plugin_instance = strchr(plugin, '-');
-  if (plugin_instance != NULL) {
-    *plugin_instance = '\0';
-    plugin_instance++;
-  }
-
-  type_instance = strchr(type, '-');
-  if (type_instance != NULL) {
-    *type_instance = '\0';
-    type_instance++;
-  }
-
-  *ret_host = hostname;
-  *ret_plugin = plugin;
-  *ret_plugin_instance = plugin_instance;
-  *ret_type = type;
-  *ret_type_instance = type_instance;
-  return 0;
-} /* int parse_identifier */
-
-int parse_identifier_vl(const char *str, value_list_t *vl) /* {{{ */
-{
-  char str_copy[6 * DATA_MAX_NAME_LEN];
-  char *host = NULL;
-  char *plugin = NULL;
-  char *plugin_instance = NULL;
-  char *type = NULL;
-  char *type_instance = NULL;
-  int status;
-
-  if ((str == NULL) || (vl == NULL))
-    return EINVAL;
-
-  sstrncpy(str_copy, str, sizeof(str_copy));
-
-  status = parse_identifier(str_copy, &host, &plugin, &plugin_instance, &type,
-                            &type_instance,
-                            /* default_host = */ NULL);
-  if (status != 0)
-    return status;
-
-  sstrncpy(vl->host, host, sizeof(vl->host));
-  sstrncpy(vl->plugin, plugin, sizeof(vl->plugin));
-  sstrncpy(vl->plugin_instance,
-           (plugin_instance != NULL) ? plugin_instance : "",
-           sizeof(vl->plugin_instance));
-  sstrncpy(vl->type, type, sizeof(vl->type));
-  sstrncpy(vl->type_instance, (type_instance != NULL) ? type_instance : "",
-           sizeof(vl->type_instance));
-
-  return 0;
-} /* }}} int parse_identifier_vl */
-
-int parse_value(const char *value_orig, value_t *ret_value, int ds_type) {
-  char *value;
+int parse_value(char const *value, value_t *ret_value, metric_type_t type) {
   char *endptr = NULL;
-  size_t value_len;
-
-  if (value_orig == NULL)
-    return EINVAL;
-
-  value = strdup(value_orig);
-  if (value == NULL)
-    return ENOMEM;
-  value_len = strlen(value);
-
-  while ((value_len > 0) && isspace((int)value[value_len - 1])) {
-    value[value_len - 1] = '\0';
-    value_len--;
-  }
-
-  switch (ds_type) {
-  case DS_TYPE_COUNTER:
-    ret_value->counter = (counter_t)strtoull(value, &endptr, 0);
-    break;
-
-  case DS_TYPE_GAUGE:
+  switch (type) {
+  case METRIC_TYPE_GAUGE:
     ret_value->gauge = (gauge_t)strtod(value, &endptr);
     break;
 
-  case DS_TYPE_DERIVE:
-    ret_value->derive = (derive_t)strtoll(value, &endptr, 0);
+  case METRIC_TYPE_COUNTER:
+    ret_value->counter = (counter_t)strtoull(value, &endptr, 0);
     break;
 
-  case DS_TYPE_ABSOLUTE:
-    ret_value->absolute = (absolute_t)strtoull(value, &endptr, 0);
+  case METRIC_TYPE_COUNTER_FP:
+    ret_value->counter_fp = (double)strtod(value, &endptr);
     break;
 
-  default:
-    sfree(value);
-    P_ERROR("parse_value: Invalid data source type: %i.", ds_type);
-    return -1;
+  case METRIC_TYPE_UP_DOWN:
+    ret_value->up_down = (int64_t)strtoll(value, &endptr, 0);
+    break;
+
+  case METRIC_TYPE_UP_DOWN_FP:
+    ret_value->up_down_fp = (double)strtod(value, &endptr);
+    break;
+
+  case METRIC_TYPE_UNTYPED:
+    P_ERROR("parse_value: invalid metric type: %d.", type);
+    return EINVAL;
   }
 
   if (value == endptr) {
     P_ERROR("parse_value: Failed to parse string as %s: \"%s\".",
-            DS_TYPE_TO_STRING(ds_type), value);
-    sfree(value);
-    return -1;
-  } else if ((NULL != endptr) && ('\0' != *endptr))
-    P_INFO("parse_value: Ignoring trailing garbage \"%s\" after %s value. "
-           "Input string was \"%s\".",
-           endptr, DS_TYPE_TO_STRING(ds_type), value_orig);
+            METRIC_TYPE_TO_STRING(type), value);
+    return EINVAL;
+  }
+  if (NULL != endptr) {
+    if (*endptr != 0 && !isspace(*endptr)) {
+      P_INFO("parse_value: Ignoring trailing garbage \"%s\" after %s value. "
+             "Input string was \"%s\".",
+             endptr, METRIC_TYPE_TO_STRING(type), value);
+    }
+  }
 
-  sfree(value);
   return 0;
 } /* int parse_value */
 
-int parse_values(char const *s, value_list_t *vl, const data_set_t *ds) {
-  if ((s == NULL) || (vl == NULL) || (ds == NULL))
-    return EINVAL;
-
-  char *buffer = sstrdup(s);
-
-  size_t i = 0;
-  char *dummy = buffer;
-  char *saveptr = NULL;
-  vl->time = 0;
-
-  char *ptr;
-  while ((ptr = strtok_r(dummy, ":", &saveptr)) != NULL) {
-    dummy = NULL;
-
-    if (i >= vl->values_len) {
-      /* Make sure i is invalid. */
-      i = 0;
-      break;
-    }
-
-    if (vl->time == 0) {
-      if (strcmp("N", ptr) == 0)
-        vl->time = cdtime();
-      else {
-        char *endptr = NULL;
-        double tmp;
-
-        errno = 0;
-        tmp = strtod(ptr, &endptr);
-        if ((errno != 0)         /* Overflow */
-            || (endptr == ptr)   /* Invalid string */
-            || (endptr == NULL)  /* This should not happen */
-            || (*endptr != 0)) { /* Trailing chars */
-          sfree(buffer);
-          return -1;
-        }
-
-        vl->time = DOUBLE_TO_CDTIME_T(tmp);
-      }
-
-      continue;
-    }
-
-    if ((strcmp("U", ptr) == 0) && (ds->ds[i].type == DS_TYPE_GAUGE)) {
-      vl->values[i].gauge = NAN;
-    } else if (0 != parse_value(ptr, &vl->values[i], ds->ds[i].type)) {
-      sfree(buffer);
-      return -1;
-    }
-
-    i++;
-  } /* while (strtok_r) */
-
-  sfree(buffer);
-  if ((ptr != NULL) || (i == 0)) {
-    return -1;
+int parse_value_file(char const *path, value_t *ret_value, metric_type_t type) {
+  FILE *fh = fopen(path, "r");
+  if (fh == NULL) {
+    return errno;
   }
-  return 0;
-} /* int parse_values */
 
-int parse_value_file(char const *path, value_t *ret_value, int ds_type) {
-  FILE *fh;
   char buffer[256];
-
-  fh = fopen(path, "r");
-  if (fh == NULL)
-    return -1;
-
   if (fgets(buffer, sizeof(buffer), fh) == NULL) {
     fclose(fh);
-    return -1;
+    return EINVAL;
   }
 
   fclose(fh);
-
   strstripnewline(buffer);
 
-  return parse_value(buffer, ret_value, ds_type);
+  return parse_value(buffer, ret_value, type);
 } /* int parse_value_file */
 
 #if !HAVE_GETPWNAM_R
@@ -1265,6 +1090,26 @@ int notification_init(notification_t *n, int severity, const char *message,
 
   return 0;
 } /* int notification_init */
+
+int notification_init_metric(notification_t *n, int severity,
+                             char const *message, metric_t const *m) {
+  if ((n == NULL) || (message == NULL) || (m == NULL)) {
+    return EINVAL;
+  }
+
+  (*n) = (notification_t){
+      /* TODO(octo): add "identity" to the notification_t type. */
+      /* .identity = identity_clone(m->identity), */
+      .severity = severity,
+      .time = m->time,
+      /* TODO(octo): change the type of the "meta" field to "meta_data_t". */
+      /* .meta = meta_data_clone(m->meta), */
+  };
+
+  sstrncpy(n->message, message, sizeof(n->message));
+
+  return 0;
+}
 
 int walk_directory(const char *dir, dirwalk_callback_f callback,
                    void *user_data, int include_hidden) {
@@ -1351,11 +1196,9 @@ counter_t counter_diff(counter_t old_value, counter_t new_value) {
 } /* counter_t counter_diff */
 
 int rate_to_value(value_t *ret_value, gauge_t rate, /* {{{ */
-                  rate_to_value_state_t *state, int ds_type, cdtime_t t) {
-  gauge_t delta_gauge;
-  cdtime_t delta_t;
-
-  if (ds_type == DS_TYPE_GAUGE) {
+                  rate_to_value_state_t *state, metric_type_t type,
+                  cdtime_t t) {
+  if (type == METRIC_TYPE_GAUGE) {
     state->last_value.gauge = rate;
     state->last_time = t;
 
@@ -1363,11 +1206,10 @@ int rate_to_value(value_t *ret_value, gauge_t rate, /* {{{ */
     return 0;
   }
 
-  /* Counter and absolute can't handle negative rates. Reset "last time"
-   * to zero, so that the next valid rate will re-initialize the
-   * structure. */
+  /* Counter can't handle negative rates. Reset "last time" to zero, so that
+   * the next valid rate will re-initialize the structure. */
   if ((rate < 0.0) &&
-      ((ds_type == DS_TYPE_COUNTER) || (ds_type == DS_TYPE_ABSOLUTE))) {
+      (type == METRIC_TYPE_COUNTER || type == METRIC_TYPE_COUNTER_FP)) {
     memset(state, 0, sizeof(*state));
     return EINVAL;
   }
@@ -1378,46 +1220,72 @@ int rate_to_value(value_t *ret_value, gauge_t rate, /* {{{ */
     return EINVAL;
   }
 
-  delta_t = t - state->last_time;
-  delta_gauge = (rate * CDTIME_T_TO_DOUBLE(delta_t)) + state->residual;
+  cdtime_t delta_t = t - state->last_time;
+  gauge_t delta_gauge = (rate * CDTIME_T_TO_DOUBLE(delta_t)) + state->residual;
 
   /* Previous value is invalid. */
   if (state->last_time == 0) /* {{{ */
   {
-    if (ds_type == DS_TYPE_DERIVE) {
-      state->last_value.derive = (derive_t)rate;
-      state->residual = rate - ((gauge_t)state->last_value.derive);
-    } else if (ds_type == DS_TYPE_COUNTER) {
+    switch (type) {
+    case METRIC_TYPE_GAUGE:
+      /* not reached */
+      break;
+    case METRIC_TYPE_COUNTER:
       state->last_value.counter = (counter_t)rate;
       state->residual = rate - ((gauge_t)state->last_value.counter);
-    } else if (ds_type == DS_TYPE_ABSOLUTE) {
-      state->last_value.absolute = (absolute_t)rate;
-      state->residual = rate - ((gauge_t)state->last_value.absolute);
-    } else {
-      assert(23 == 42);
+      break;
+    case METRIC_TYPE_COUNTER_FP:
+      state->last_value.counter_fp = (double)rate;
+      state->residual = 0;
+      break;
+    case METRIC_TYPE_UP_DOWN:
+      state->last_value.up_down = (int64_t)floor(rate);
+      state->residual = rate - ((gauge_t)state->last_value.up_down);
+      break;
+    case METRIC_TYPE_UP_DOWN_FP:
+      state->last_value.up_down_fp = (double)rate;
+      state->residual = 0;
+      break;
+    case METRIC_TYPE_UNTYPED:
+      ERROR("rate_to_value: invalid metric type: %d", type);
+      return EINVAL;
     }
 
     state->last_time = t;
     return EAGAIN;
   } /* }}} */
 
-  if (ds_type == DS_TYPE_DERIVE) {
-    derive_t delta_derive = (derive_t)delta_gauge;
-
-    state->last_value.derive += delta_derive;
-    state->residual = delta_gauge - ((gauge_t)delta_derive);
-  } else if (ds_type == DS_TYPE_COUNTER) {
-    counter_t delta_counter = (counter_t)delta_gauge;
-
-    state->last_value.counter += delta_counter;
-    state->residual = delta_gauge - ((gauge_t)delta_counter);
-  } else if (ds_type == DS_TYPE_ABSOLUTE) {
-    absolute_t delta_absolute = (absolute_t)delta_gauge;
-
-    state->last_value.absolute = delta_absolute;
-    state->residual = delta_gauge - ((gauge_t)delta_absolute);
-  } else {
-    assert(23 == 42);
+  switch (type) {
+  case METRIC_TYPE_GAUGE:
+    /* not reached */
+    break;
+  case METRIC_TYPE_COUNTER: {
+    counter_t delta = (counter_t)delta_gauge;
+    state->last_value.counter += delta;
+    state->residual = delta_gauge - ((gauge_t)delta);
+    break;
+  }
+  case METRIC_TYPE_COUNTER_FP: {
+    double delta = (double)delta_gauge;
+    state->last_value.counter_fp += delta;
+    state->residual = 0;
+    break;
+  }
+  case METRIC_TYPE_UP_DOWN: {
+    int64_t delta = (int64_t)floor(delta_gauge);
+    state->last_value.up_down += delta;
+    state->residual = delta_gauge - ((gauge_t)delta);
+    break;
+  }
+  case METRIC_TYPE_UP_DOWN_FP: {
+    double delta = (double)delta_gauge;
+    state->last_value.up_down_fp += delta;
+    state->residual = 0;
+    break;
+  }
+  case METRIC_TYPE_UNTYPED:
+    ERROR("rate_to_value: invalid metric type: %d", type);
+    return EINVAL;
   }
 
   state->last_time = t;
@@ -1425,18 +1293,51 @@ int rate_to_value(value_t *ret_value, gauge_t rate, /* {{{ */
   return 0;
 } /* }}} value_t rate_to_value */
 
-int value_to_rate(gauge_t *ret_rate, /* {{{ */
-                  value_t value, int ds_type, cdtime_t t,
-                  value_to_rate_state_t *state) {
-  gauge_t interval;
+static int calculate_rate(gauge_t *ret_rate, value_t value, metric_type_t type,
+                          gauge_t interval, value_to_rate_state_t *state) {
+  switch (type) {
+  case METRIC_TYPE_GAUGE:
+    *ret_rate = value.gauge;
+    return 0;
+  case METRIC_TYPE_COUNTER: {
+    counter_t diff = counter_diff(state->last_value.counter, value.counter);
+    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
+    return 0;
+  }
+  case METRIC_TYPE_COUNTER_FP: {
+    if (state->last_value.counter_fp > value.counter_fp) {
+      *ret_rate = NAN;
+      return EAGAIN;
+    }
+    double diff = value.counter_fp - state->last_value.counter_fp;
+    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
+    return 0;
+  }
+  case METRIC_TYPE_UP_DOWN: {
+    int64_t diff = value.up_down - state->last_value.up_down;
+    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
+    return 0;
+  }
+  case METRIC_TYPE_UP_DOWN_FP: {
+    double diff = value.up_down_fp - state->last_value.up_down_fp;
+    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
+    return 0;
+  }
+  case METRIC_TYPE_UNTYPED:
+    break;
+  }
+  ERROR("value_to_rate: invalid metric type: %d", type);
+  return EINVAL;
+}
 
+int value_to_rate(gauge_t *ret_rate, /* {{{ */
+                  value_t value, metric_type_t type, cdtime_t t,
+                  value_to_rate_state_t *state) {
   /* Another invalid state: The time is not increasing. */
   if (t <= state->last_time) {
     memset(state, 0, sizeof(*state));
     return EINVAL;
   }
-
-  interval = CDTIME_T_TO_DOUBLE(t - state->last_time);
 
   /* Previous value is invalid. */
   if (state->last_time == 0) {
@@ -1445,33 +1346,15 @@ int value_to_rate(gauge_t *ret_rate, /* {{{ */
     return EAGAIN;
   }
 
-  switch (ds_type) {
-  case DS_TYPE_DERIVE: {
-    derive_t diff = value.derive - state->last_value.derive;
-    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
-    break;
-  }
-  case DS_TYPE_GAUGE: {
-    *ret_rate = value.gauge;
-    break;
-  }
-  case DS_TYPE_COUNTER: {
-    counter_t diff = counter_diff(state->last_value.counter, value.counter);
-    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
-    break;
-  }
-  case DS_TYPE_ABSOLUTE: {
-    absolute_t diff = value.absolute;
-    *ret_rate = ((gauge_t)diff) / ((gauge_t)interval);
-    break;
-  }
-  default:
-    return EINVAL;
+  gauge_t interval = CDTIME_T_TO_DOUBLE(t - state->last_time);
+  int err = calculate_rate(ret_rate, value, type, interval, state);
+  if (err && err != EAGAIN) {
+    return err;
   }
 
   state->last_value = value;
   state->last_time = t;
-  return 0;
+  return err;
 } /* }}} value_t rate_to_value */
 
 int service_name_to_port_number(const char *service_name) {

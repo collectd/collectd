@@ -2,9 +2,9 @@ name: Build
 
 on:
   push:
-    branches: [ v5/main ]
+    branches: [ collectd-6.0 ]
   pull_request:
-    branches: [ v5/main ]
+    branches: [ collectd-6.0 ]
 
 permissions:
   contents: read
@@ -23,9 +23,8 @@ jobs:
       matrix:
         container_tag:
           # debian family
+          - debian13
           - debian12
-          - debian11
-          - debian10
           # Ubuntu
           - ubuntu23.10
           - ubuntu22.04
@@ -34,20 +33,28 @@ jobs:
           - centos9
           - fedora39
           - fedora38
-        configure_flags: ['']
+        configure_flags: ['--enable-compatibility-mode']
+        cflags: ['']
         include:
           - container_tag: debian12
-            configure_flags: '--enable-debug'
+            configure_flags: '--enable-compatibility-mode --enable-debug'
+            cflags: ''
           - container_tag: debian12
+            configure_flags: '--enable-compatibility-mode CC=clang CXX=clang++'
             # By default clang emits DWARF v5, which Valgrind cannot read yet.
             # https://github.com/llvm/llvm-project/issues/56550
-            configure_flags: 'CC=clang CXX=clang++ CFLAGS=-gdwarf-4'
+            cflags: '-gdwarf-4'
     env:
       CONFIGURE_FLAGS: ${{ matrix.configure_flags }}
+      CFLAGS: ${{ matrix.cflags }}
       # this env var picked up by valgrind during make check phase
       VALGRIND_OPTS: "--errors-for-leak-kinds=definite"
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
+    - run: |
+        git config --global --add safe.directory "$(pwd)"
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
     - run: type pkg-config
     - run: pkg-config --list-all | sort -u
     - name: Generate configure script
@@ -60,12 +67,14 @@ jobs:
       with:
         name: configure log for ${{ matrix.container_tag }} ${{ matrix.configure_flags }}
         path: config.log
+    # The configure script relies on the old syntax to check whether functions
+    # exist, so we can't specify `-Wstrict-prototypes` globally.
     - name: Build collectd
-      run: make -j$(nproc) -sk
+      run: make -j$(nproc) -sk CFLAGS="${CFLAGS} -Werror=strict-prototypes"
     - name: Run make check
       run: |
         set +e
-        make $MAKEFLAGS check
+        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes"
         echo "$?" >make-check.status
       continue-on-error: true
     - name: Upload log files
@@ -92,21 +101,26 @@ jobs:
         container_tag:
           - debian_unstable
           - fedora_main
+        configure_flags: ['--enable-compatibility-mode']
         # Add additional per-distro vars here.
         include:
           - container_tag: debian_unstable
-            configure_flags: "--disable-dpdkstat --disable-dpdkevents --disable-virt"
+            configure_flags: "--enable-compatibility-mode --disable-dpdkstat --disable-dpdkevents --disable-virt"
           - container_tag: fedora_main
             cflags: "-fPIE -Wno-deprecated-declarations"
             cppflags: "-fPIE -Wno-deprecated-declarations"
-            configure_flags: "--disable-dpdkstat --disable-dpdkevents --disable-virt --disable-xmms"
+            configure_flags: "--enable-compatibility-mode --disable-dpdkstat --disable-dpdkevents --disable-virt --disable-xmms"
     env:
       CFLAGS: ${{ matrix.cflags }}
       CPPFLAGS: ${{ matrix.cppflags }}
       CONFIGURE_FLAGS: ${{ matrix.configure_flags }}
       VALGRIND_OPTS: "--errors-for-leak-kinds=definite"
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
+    - run: |
+        git config --global --add safe.directory "$(pwd)"
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
     - run: type pkg-config
     - run: pkg-config --list-all | sort -u
     - name: Generate configure script
@@ -120,11 +134,11 @@ jobs:
         name: configure log for ${{ matrix.container_tag }} ${{ matrix.configure_flags }}
         path: config.log
     - name: Build collectd
-      run: make -j$(nproc) -sk
+      run: make -j$(nproc) -sk CFLAGS="${CFLAGS} -Werror=strict-prototypes"
     - name: Run make check
       run: |
         set +e
-        make $MAKEFLAGS check
+        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes"
         echo "$?" >make-check.status
       continue-on-error: true
     - name: Upload log files

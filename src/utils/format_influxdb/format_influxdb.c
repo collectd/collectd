@@ -21,192 +21,89 @@
  *   Florian octo Forster <octo at collectd.org>
  *   Aman Gupta <aman at tmm1.net>
  *   Carlos Peon Costa <carlospeon at gmail.com>
- *   multiple Server directives by:
- *   Paul (systemcrash) <newtwen thatfunny_at_symbol gmail.com>
  **/
 
 #include "collectd.h"
 
 #include "plugin.h"
 #include "utils/common/common.h"
-#include "utils/metadata/meta_data.h"
 #include "utils_cache.h"
 
 #include "utils/format_influxdb/format_influxdb.h"
 
-static int format_influxdb_escape_string(char *buffer, size_t buffer_size,
-                                         const char *string) {
+#define NEED_ESCAPE "\\ ,=\""
+#define ESCAPE_CHAR '\\'
 
-  if ((buffer == NULL) || (string == NULL))
-    return -EINVAL;
-
-  if (buffer_size < 3)
-    return -ENOMEM;
-
-  int dst_pos = 0;
-
-#define BUFFER_ADD(c)                                                          \
+#define ERR_COMBINE(err, f)                                                    \
   do {                                                                         \
-    if (dst_pos >= (buffer_size - 1)) {                                        \
-      buffer[buffer_size - 1] = '\0';                                          \
-      return -ENOMEM;                                                          \
-    }                                                                          \
-    buffer[dst_pos] = (c);                                                     \
-    dst_pos++;                                                                 \
+    err = err ? err : f;                                                       \
   } while (0)
 
-  /* Escape special characters */
-  for (int src_pos = 0; string[src_pos] != 0; src_pos++) {
-    if ((string[src_pos] == '\\') || (string[src_pos] == ' ') ||
-        (string[src_pos] == ',') || (string[src_pos] == '=') ||
-        (string[src_pos] == '"')) {
-      BUFFER_ADD('\\');
-      BUFFER_ADD(string[src_pos]);
-    } else
-      BUFFER_ADD(string[src_pos]);
-  } /* for */
-  buffer[dst_pos] = 0;
-
-#undef BUFFER_ADD
-
-  return dst_pos;
-} /* int format_influxdb_escape_string */
-
-int format_influxdb_value_list(char *buffer, int buffer_len,
-                               const data_set_t *ds, const value_list_t *vl,
-                               format_influxdb_time_precision_t time_precision,
-                               bool store_rates, bool write_meta) {
-  int status;
-  int offset = 0;
-  gauge_t *rates = NULL;
-  bool have_values = false;
-
-  assert(0 == strcmp(ds->type, vl->type));
-
-#define BUFFER_ADD_ESCAPE(...)                                                 \
-  do {                                                                         \
-    status = format_influxdb_escape_string(buffer + offset,                    \
-                                           buffer_len - offset, __VA_ARGS__);  \
-    if (status < 0)                                                            \
-      return status;                                                           \
-    offset += status;                                                          \
-  } while (0)
-
-#define BUFFER_ADD(...)                                                        \
-  do {                                                                         \
-    status = snprintf(buffer + offset, buffer_len - offset, __VA_ARGS__);      \
-    if ((status < 0) || (status >= (buffer_len - offset))) {                   \
-      sfree(rates);                                                            \
-      return -ENOMEM;                                                          \
-    }                                                                          \
-    offset += status;                                                          \
-  } while (0)
-
-  BUFFER_ADD_ESCAPE(vl->plugin);
-  BUFFER_ADD(",host=");
-  BUFFER_ADD_ESCAPE(vl->host);
-  if (strcmp(vl->plugin_instance, "") != 0) {
-    BUFFER_ADD(",instance=");
-    BUFFER_ADD_ESCAPE(vl->plugin_instance);
+static int format_metric_identity(strbuf_t *sb, metric_t const *m) {
+  int err = strbuf_print_escaped(sb, m->family->name, NEED_ESCAPE, ESCAPE_CHAR);
+  for (size_t j = 0; j < m->label.num; j++) {
+    label_pair_t label = m->label.ptr[j];
+    ERR_COMBINE(err, strbuf_printf(sb, ","));
+    ERR_COMBINE(err,
+                strbuf_print_escaped(sb, label.name, NEED_ESCAPE, ESCAPE_CHAR));
+    ERR_COMBINE(err, strbuf_printf(sb, "="));
+    ERR_COMBINE(err,
+                strbuf_print_escaped(sb, label.value, "\\ ,=\"", ESCAPE_CHAR));
   }
-  if (strcmp(vl->type, "") != 0) {
-    BUFFER_ADD(",type=");
-    BUFFER_ADD_ESCAPE(vl->type);
-  }
-  if (strcmp(vl->type_instance, "") != 0) {
-    BUFFER_ADD(",type_instance=");
-    BUFFER_ADD_ESCAPE(vl->type_instance);
-  }
-  if (write_meta && vl->meta) {
-    for (meta_entry_t *it = meta_data_iter(vl->meta); it != NULL;
-         it = meta_data_iter_next(it)) {
-      const char *key = meta_data_iter_key(it);
-      char *value;
+  ERR_COMBINE(err, strbuf_printf(sb, " "));
+  return err;
+}
 
-      if (meta_data_iter_type(it) != MD_TYPE_STRING ||
-          meta_data_iter_get_string(vl->meta, it, &value) != 0)
-        continue;
-
-      BUFFER_ADD(",");
-      BUFFER_ADD_ESCAPE(key);
-      BUFFER_ADD("=");
-      BUFFER_ADD_ESCAPE(value);
-      free(value);
-    }
+static int format_metric_rate(strbuf_t *sb, metric_t const *m) {
+  gauge_t rate = 0;
+  if (uc_get_rate(m, &rate) != 0) {
+    WARNING("write_influxdb_udp plugin: uc_get_rate failed.");
+    return EINVAL;
+  }
+  if (isnan(rate)) {
+    return EAGAIN;
   }
 
-  BUFFER_ADD(" ");
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    if ((ds->ds[i].type != DS_TYPE_COUNTER) &&
-        (ds->ds[i].type != DS_TYPE_GAUGE) &&
-        (ds->ds[i].type != DS_TYPE_DERIVE) &&
-        (ds->ds[i].type != DS_TYPE_ABSOLUTE)) {
-      sfree(rates);
-      return -EINVAL;
-    }
+  return strbuf_printf(sb, "value=" GAUGE_FORMAT, rate);
+}
 
-    if (ds->ds[i].type == DS_TYPE_GAUGE) {
-      if (isnan(vl->values[i].gauge))
-        continue;
-      if (have_values)
-        BUFFER_ADD(",");
-      BUFFER_ADD("%s=%lf", ds->ds[i].name, vl->values[i].gauge);
-      have_values = true;
-    } else if (store_rates) {
-      if (rates == NULL)
-        rates = uc_get_rate(ds, vl);
-      if (rates == NULL) {
-        WARNING("format_influxdb: "
-                "uc_get_rate failed.");
-        return -EINVAL;
-      }
-      if (isnan(rates[i]))
-        continue;
-      if (have_values)
-        BUFFER_ADD(",");
-      BUFFER_ADD("%s=%lf", ds->ds[i].name, rates[i]);
-      have_values = true;
-    } else if (ds->ds[i].type == DS_TYPE_COUNTER) {
-      if (have_values)
-        BUFFER_ADD(",");
-      BUFFER_ADD("%s=%" PRIu64 "i", ds->ds[i].name,
-                 (uint64_t)vl->values[i].counter);
-      have_values = true;
-    } else if (ds->ds[i].type == DS_TYPE_DERIVE) {
-      if (have_values)
-        BUFFER_ADD(",");
-      BUFFER_ADD("%s=%" PRIi64 "i", ds->ds[i].name, vl->values[i].derive);
-      have_values = true;
-    } else if (ds->ds[i].type == DS_TYPE_ABSOLUTE) {
-      if (have_values)
-        BUFFER_ADD(",");
-      BUFFER_ADD("%s=%" PRIu64 "i", ds->ds[i].name, vl->values[i].absolute);
-      have_values = true;
-    }
+static int format_metric_value(strbuf_t *sb, metric_t const *m,
+                               bool store_rate) {
+  if (store_rate) {
+    return format_metric_rate(sb, m);
+  }
 
-  } /* for ds->ds_num */
-  sfree(rates);
+  if ((m->family->type == METRIC_TYPE_GAUGE && isnan(m->value.gauge)) ||
+      (m->family->type == METRIC_TYPE_UP_DOWN_FP &&
+       isnan(m->value.up_down_fp))) {
+    return EAGAIN;
+  }
 
-  if (!have_values)
+  int err = strbuf_print(sb, "value=");
+  ERR_COMBINE(err, value_marshal_text(sb, m->value, m->family->type));
+  if (!IS_DOUBLE(m->family->type)) {
+    ERR_COMBINE(err, strbuf_print(sb, "i"));
+  }
+  return err;
+}
+
+static int format_metric_time(strbuf_t *sb, metric_t const *m) {
+  return strbuf_printf(sb, " %" PRIu64 "\n", CDTIME_T_TO_MS(m->time));
+}
+
+int format_influxdb_point(strbuf_t *sb, metric_t const *m, bool store_rate) {
+  int err = format_metric_identity(sb, m);
+  if (err != 0) {
+    return err;
+  }
+
+  err = format_metric_value(sb, m, store_rate);
+  if (err == EAGAIN) {
     return 0;
-
-  uint64_t influxdb_time = 0;
-  switch (time_precision) {
-  case NS:
-    influxdb_time = CDTIME_T_TO_NS(vl->time);
-    break;
-  case US:
-    influxdb_time = CDTIME_T_TO_US(vl->time);
-    break;
-  case MS:
-    influxdb_time = CDTIME_T_TO_MS(vl->time);
-    break;
+  }
+  if (err != 0) {
+    return err;
   }
 
-  BUFFER_ADD(" %" PRIu64 "\n", influxdb_time);
-
-#undef BUFFER_ADD_ESCAPE
-#undef BUFFER_ADD
-
-  return offset;
-} /* int format_influxdb_value_list */
+  return format_metric_time(sb, m);
+} /* int write_influxdb_point */

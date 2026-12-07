@@ -24,6 +24,7 @@
  * Authors:
  *   Florian octo Forster <octo at collectd.org>
  *   Sebastian tokkee Harl <sh at tokkee.org>
+ *   Manoj Srivastava <srivasta at google.com>
  **/
 
 #ifndef UTILS_CACHE_H
@@ -37,29 +38,63 @@
 #define STATE_ERROR 3
 #define STATE_MISSING 15
 
-int uc_init(void);
 int uc_check_timeout(void);
-int uc_update(const data_set_t *ds, const value_list_t *vl);
-int uc_get_rate_by_name(const char *name, gauge_t **ret_values,
-                        size_t *ret_values_num);
-gauge_t *uc_get_rate(const data_set_t *ds, const value_list_t *vl);
-int uc_get_value_by_name(const char *name, value_t **ret_values,
-                         size_t *ret_values_num);
-value_t *uc_get_value(const data_set_t *ds, const value_list_t *vl);
+int uc_update(metric_family_t const *fam);
+
+gauge_t *uc_get_rate_vl(const data_set_t *ds, const value_list_t *vl);
+int uc_get_value_by_name_vl(const char *name, value_t **ret_values,
+                            size_t *ret_values_num);
+value_t *uc_get_value_vl(const data_set_t *ds, const value_list_t *vl);
+
+int uc_get_rate_by_name(const char *name, gauge_t *ret_value);
+
+/* uc_get_rate returns the rate of change for cumulative types (counters) in
+ * `ret_value`. The rate is (approximately) calculcated as:
+ *
+ *   rate = (last_value - prev_value) / (last_time - prev_time)
+ *
+ * Counter overflows are handled correctly. This typically causes counter
+ * resets to result in huge spikes. Unfortunately it is not easily possible to
+ * distinguish between the two. You can determine whether a reset/overflow
+ * occurred by comparing the time returned by `uc_first_metric()` with the
+ * metric time: in an overflow/reset situation, the values are equal.
+ *
+ * For non-cumulative types (gauge), the function takes a short cut and returns
+ * `m->value.gauge` in `ret_value`. Since this is a fast operation, plugin
+ * authors are discouraged from writing special cases for gauge metrics.
+ *
+ * Returns zero on success, ENOENT if the metric is not in the cache, and
+ * EAGAIN if the metric has state STATE_MISSING. */
+int uc_get_rate(metric_t const *m, gauge_t *ret_value);
+
+int uc_get_value_by_name(const char *name, value_t *ret_value);
+int uc_get_value(metric_t const *m, value_t *ret_value);
+
+typedef struct {
+  cdtime_t time;
+  value_t value;
+  int err;
+} uc_first_metric_result_t;
+
+/* uc_first_metric returns the first observed metric value and time.
+ * For cumulative metrics (METRIC_TYPE_COUNTER and METRIC_TYPE_COUNTER_FP),
+ * counter resets and counter overflows will reset the value. */
+uc_first_metric_result_t uc_first_metric(metric_t const *m);
 
 size_t uc_get_size(void);
 int uc_get_names(char ***ret_names, cdtime_t **ret_times, size_t *ret_number);
 
-int uc_get_state(const value_list_t *vl);
-int uc_set_state(const value_list_t *vl, int state);
-int uc_get_hits(const value_list_t *vl);
-int uc_set_hits(const value_list_t *vl, int hits);
-int uc_inc_hits(const value_list_t *vl, int step);
+int uc_get_state(metric_t const *m);
+int uc_set_state(metric_t const *m, int state);
+
+int uc_get_hits(metric_t const *m);
+int uc_set_hits(metric_t const *m, int hits);
+int uc_inc_hits(metric_t const *m, int step);
 
 int uc_set_callbacks_mask(const char *name, unsigned long callbacks_mask);
 
 int uc_get_history_by_name(const char *name, gauge_t *ret_history,
-                           size_t num_steps, size_t num_ds);
+                           size_t num_steps);
 
 /*
  * Iterator interface
@@ -104,8 +139,7 @@ void uc_iterator_destroy(uc_iter_t *iter);
 /* Return the timestamp of the value at the current position. */
 int uc_iterator_get_time(uc_iter_t *iter, cdtime_t *ret_time);
 /* Return the (raw) value at the current position. */
-int uc_iterator_get_values(uc_iter_t *iter, value_t **ret_values,
-                           size_t *ret_num);
+int uc_iterator_get_values(uc_iter_t *iter, value_t *ret_value);
 /* Return the interval of the value at the current position. */
 int uc_iterator_get_interval(uc_iter_t *iter, cdtime_t *ret_interval);
 /* Return the metadata for the value at the current position. */
@@ -114,31 +148,26 @@ int uc_iterator_get_meta(uc_iter_t *iter, meta_data_t **ret_meta);
 /*
  * Meta data interface
  */
-int uc_meta_data_exists(const value_list_t *vl, const char *key);
-int uc_meta_data_delete(const value_list_t *vl, const char *key);
+int uc_meta_data_exists(metric_t const *m, const char *key);
+int uc_meta_data_delete(metric_t const *m, const char *key);
 /* Same API as meta_data_toc. */
-int uc_meta_data_toc(const value_list_t *vl, char ***toc);
+int uc_meta_data_toc(metric_t const *m, char ***toc);
 
-int uc_meta_data_add_string(const value_list_t *vl, const char *key,
+int uc_meta_data_add_string(metric_t const *m, const char *key,
                             const char *value);
-int uc_meta_data_add_signed_int(const value_list_t *vl, const char *key,
+int uc_meta_data_add_signed_int(metric_t const *m, const char *key,
                                 int64_t value);
-int uc_meta_data_add_unsigned_int(const value_list_t *vl, const char *key,
+int uc_meta_data_add_unsigned_int(metric_t const *m, const char *key,
                                   uint64_t value);
-int uc_meta_data_add_double(const value_list_t *vl, const char *key,
-                            double value);
-int uc_meta_data_add_boolean(const value_list_t *vl, const char *key,
-                             bool value);
+int uc_meta_data_add_double(metric_t const *m, const char *key, double value);
+int uc_meta_data_add_boolean(metric_t const *m, const char *key, bool value);
 
-int uc_meta_data_get_string(const value_list_t *vl, const char *key,
-                            char **value);
-int uc_meta_data_get_signed_int(const value_list_t *vl, const char *key,
+int uc_meta_data_get_string(metric_t const *m, const char *key, char **value);
+int uc_meta_data_get_signed_int(metric_t const *m, const char *key,
                                 int64_t *value);
-int uc_meta_data_get_unsigned_int(const value_list_t *vl, const char *key,
+int uc_meta_data_get_unsigned_int(metric_t const *m, const char *key,
                                   uint64_t *value);
-int uc_meta_data_get_double(const value_list_t *vl, const char *key,
-                            double *value);
-int uc_meta_data_get_boolean(const value_list_t *vl, const char *key,
-                             bool *value);
+int uc_meta_data_get_double(metric_t const *m, const char *key, double *value);
+int uc_meta_data_get_boolean(metric_t const *m, const char *key, bool *value);
 
 #endif /* !UTILS_CACHE_H */

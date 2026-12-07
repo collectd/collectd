@@ -29,33 +29,28 @@
 #include "collectd.h"
 
 #include "plugin.h"
+#include "utils/avltree/avltree.h"
 #include "utils/cmds/putval.h"
 #include "utils/common/common.h"
 #include "utils/format_graphite/format_graphite.h"
 #include "utils/format_json/format_json.h"
 #include "utils_random.h"
 
-#if HAVE_RABBITMQ_C_AMQP_H
-#include <rabbitmq-c/amqp.h>
-#if HAVE_RABBITMQ_C_FRAMING_H
-#include <rabbitmq-c/framing.h>
-#endif
-#if HAVE_RABBITMQ_C_TCP_SOCKET_H
-#include <rabbitmq-c/tcp_socket.h>
-#endif
-#if HAVE_RABBITMQ_C_SSL_SOCKET_H
-#include <rabbitmq-c/ssl_socket.h>
-#endif
-#elif HAVE_AMQP_H
 #include <amqp.h>
-#if HAVE_AMQP_FRAMING_H
 #include <amqp_framing.h>
-#endif
-#if HAVE_AMQP_TCP_SOCKET_H
+
+#ifdef HAVE_AMQP_TCP_SOCKET_H
+#include <amqp_ssl_socket.h>
 #include <amqp_tcp_socket.h>
 #endif
-#if HAVE_AMQP_SSL_SOCKET_H
-#include <amqp_ssl_socket.h>
+#ifdef HAVE_AMQP_SOCKET_H
+#include <amqp_socket.h>
+#endif
+#ifdef HAVE_AMQP_TCP_SOCKET
+#if defined HAVE_DECL_AMQP_SOCKET_CLOSE && !HAVE_DECL_AMQP_SOCKET_CLOSE
+/* rabbitmq-c does not currently ship amqp_socket.h
+ * and, thus, does not define this function. */
+int amqp_socket_close(amqp_socket_t *);
 #endif
 #endif
 
@@ -417,6 +412,14 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
 {
   static time_t last_connect_time;
 
+  amqp_rpc_reply_t reply;
+  int status;
+#ifdef HAVE_AMQP_TCP_SOCKET
+  amqp_socket_t *socket;
+#else
+  int sockfd;
+#endif
+
   if (conf->connection != NULL)
     return 0;
 
@@ -440,10 +443,13 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
   char *host = conf->hosts[cdrand_u() % conf->hosts_count];
   INFO("amqp plugin: Connecting to %s", host);
 
-  amqp_socket_t *socket = NULL;
+#ifdef HAVE_AMQP_TCP_SOCKET
+#define CLOSE_SOCKET() /* amqp_destroy_connection() closes the socket for us   \
+                        */
+
   if (conf->tls_enabled) {
     socket = amqp_ssl_socket_new(conf->connection);
-    if (socket == NULL) {
+    if (!socket) {
       ERROR("amqp plugin: amqp_ssl_socket_new failed.");
       amqp_destroy_connection(conf->connection);
       conf->connection = NULL;
@@ -456,7 +462,7 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
 #endif
 
     if (conf->tls_cacert) {
-      int status = amqp_ssl_socket_set_cacert(socket, conf->tls_cacert);
+      status = amqp_ssl_socket_set_cacert(socket, conf->tls_cacert);
       if (status < 0) {
         ERROR("amqp plugin: amqp_ssl_socket_set_cacert failed: %s",
               amqp_error_string2(status));
@@ -466,8 +472,8 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
       }
     }
     if (conf->tls_client_cert && conf->tls_client_key) {
-      int status = amqp_ssl_socket_set_key(socket, conf->tls_client_cert,
-                                           conf->tls_client_key);
+      status = amqp_ssl_socket_set_key(socket, conf->tls_client_cert,
+                                       conf->tls_client_key);
       if (status < 0) {
         ERROR("amqp plugin: amqp_ssl_socket_set_key failed: %s",
               amqp_error_string2(status));
@@ -486,7 +492,7 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
     }
   }
 
-  int status = amqp_socket_open(socket, host, conf->port);
+  status = amqp_socket_open(socket, host, conf->port);
   if (status < 0) {
     ERROR("amqp plugin: amqp_socket_open failed: %s",
           amqp_error_string2(status));
@@ -494,18 +500,31 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
     conf->connection = NULL;
     return status;
   }
+#else /* HAVE_AMQP_TCP_SOCKET */
+#define CLOSE_SOCKET() close(sockfd)
+  /* this interface is deprecated as of rabbitmq-c 0.4 */
+  sockfd = amqp_open_socket(host, conf->port);
+  if (sockfd < 0) {
+    status = (-1) * sockfd;
+    ERROR("amqp plugin: amqp_open_socket failed: %s", STRERROR(status));
+    amqp_destroy_connection(conf->connection);
+    conf->connection = NULL;
+    return status;
+  }
+  amqp_set_sockfd(conf->connection, sockfd);
+#endif
 
-  amqp_rpc_reply_t reply =
-      amqp_login(conf->connection, CONF(conf, vhost),
-                 /* channel max = */ 0,
-                 /* frame max   = */ 131072,
-                 /* heartbeat   = */ 0,
-                 /* authentication = */ AMQP_SASL_METHOD_PLAIN,
-                 CONF(conf, user), CONF(conf, password));
+  reply = amqp_login(conf->connection, CONF(conf, vhost),
+                     /* channel max = */ 0,
+                     /* frame max   = */ 131072,
+                     /* heartbeat   = */ 0,
+                     /* authentication = */ AMQP_SASL_METHOD_PLAIN,
+                     CONF(conf, user), CONF(conf, password));
   if (reply.reply_type != AMQP_RESPONSE_NORMAL) {
     ERROR("amqp plugin: amqp_login (vhost = %s, user = %s) failed.",
           CONF(conf, vhost), CONF(conf, user));
     amqp_destroy_connection(conf->connection);
+    CLOSE_SOCKET();
     conf->connection = NULL;
     return 1;
   }
@@ -517,6 +536,7 @@ static int camqp_connect(camqp_config_t *conf) /* {{{ */
     ERROR("amqp plugin: amqp_channel_open failed.");
     amqp_connection_close(conf->connection, AMQP_REPLY_SUCCESS);
     amqp_destroy_connection(conf->connection);
+    CLOSE_SOCKET();
     conf->connection = NULL;
     return 1;
   }
@@ -768,26 +788,56 @@ static int camqp_write_locked(camqp_config_t *conf, /* {{{ */
   return status;
 } /* }}} int camqp_write_locked */
 
-static int camqp_write(const data_set_t *ds, const value_list_t *vl, /* {{{ */
+static int camqp_write(metric_single_t const *m, /* {{{ */
                        user_data_t *user_data) {
   camqp_config_t *conf = user_data->data;
   char routing_key[6 * DATA_MAX_NAME_LEN];
   char buffer[8192];
   int status;
+  char *index_p = (char *)&buffer[0];
 
-  if ((ds == NULL) || (vl == NULL) || (conf == NULL))
+  if ((m == NULL) || (metric_p->ds == NULL) || (conf == NULL))
     return EINVAL;
 
   if (conf->routing_key != NULL) {
     sstrncpy(routing_key, conf->routing_key, sizeof(routing_key));
   } else {
-    ssnprintf(routing_key, sizeof(routing_key), "collectd/%s/%s/%s/%s/%s",
-              vl->host, vl->plugin, vl->plugin_instance, vl->type,
-              vl->type_instance);
+    int buffer_size = sizeof(routing_key);
+    int tmp_str_len = 0;
+    tmp_str_len = strlen(m->identity->name);
+    if (tmp_str_len < buffer_size) {
+      snprintf(index_p, tmp_str_len + 1, "%s", m->identity->name);
+      index_p += tmp_str_len; /* This is the location of the trailing nul */
+      buffer_size -= tmp_str_len;
+    }
+
+    if (m->identity->root_p != NULL) {
+      c_avl_iterator_t *iter_p = c_avl_get_iterator(m->identity->root_p);
+      if (iter_p != NULL) {
+        char *key_p = NULL;
+        char *value_p = NULL;
+        while ((c_avl_iterator_next(iter_p, (void **)&key_p,
+                                    (void **)&value_p)) == 0) {
+          if ((key_p != NULL) && (value_p != NULL)) {
+            tmp_str_len = strlen(key_p) + strlen(value_p) + 2;
+            if (tmp_str_len < buffer_size) {
+              snprintf(index_p, tmp_str_len + 1, ";%s=%s", key_p, value_p);
+              index_p += tmp_str_len;
+              buffer_size -= tmp_str_len;
+            } else {
+              snprintf(index_p, buffer_size, ";%s", value_p);
+              buffer_size = 0;
+              break;
+            }
+          }
+        }
+        c_avl_iterator_destroy(iter_p);
+      }
+    }
 
     /* Switch slashes (the only character forbidden by collectd) and dots
      * (the separation character used by AMQP). */
-    for (size_t i = 0; routing_key[i] != 0; i++) {
+    for (size_t i = 0; index_p[i] != 0; i++) {
       if (routing_key[i] == '.')
         routing_key[i] = '/';
       else if (routing_key[i] == '/')
@@ -796,7 +846,7 @@ static int camqp_write(const data_set_t *ds, const value_list_t *vl, /* {{{ */
   }
 
   if (conf->format == CAMQP_FORMAT_COMMAND) {
-    status = cmd_create_putval(buffer, sizeof(buffer), ds, vl);
+    status = cmd_create_putval(buffer, sizeof(buffer), m);
     if (status != 0) {
       ERROR("amqp plugin: cmd_create_putval failed with status %i.", status);
       return status;
@@ -806,12 +856,12 @@ static int camqp_write(const data_set_t *ds, const value_list_t *vl, /* {{{ */
     size_t bfill = 0;
 
     format_json_initialize(buffer, &bfill, &bfree);
-    format_json_value_list(buffer, &bfill, &bfree, ds, vl, conf->store_rates);
+    format_json_metric(buffer, &bfill, &bfree, m, conf->store_rates);
     format_json_finalize(buffer, &bfill, &bfree);
   } else if (conf->format == CAMQP_FORMAT_GRAPHITE) {
     status =
-        format_graphite(buffer, sizeof(buffer), ds, vl, conf->prefix,
-                        conf->postfix, conf->escape_char, conf->graphite_flags);
+        format_graphite(buffer, sizeof(buffer), m, conf->prefix, conf->postfix,
+                        conf->escape_char, conf->graphite_flags);
     if (status != 0) {
       ERROR("amqp plugin: format_graphite failed with status %i.", status);
       return status;

@@ -64,6 +64,13 @@ struct value_to_rate_state_s {
 };
 typedef struct value_to_rate_state_s value_to_rate_state_t;
 
+/* sstrncpy is a safe alternative to strncpy(3). It differs from strncpy(3) in
+ * the following ways:
+ * - If dest is NULL or n is zero, NULL is returned and no writes will take
+ *   place.
+ * - If src is NULL it behaves as if an empty string ("") was provided.
+ * - A null byte is written to dest[n-1] unconditionally. That means the return
+ *   value is either NULL or a null terminated string. */
 char *sstrncpy(char *dest, const char *src, size_t n);
 
 __attribute__((format(printf, 3, 4))) int ssnprintf(char *str, size_t size,
@@ -73,7 +80,11 @@ __attribute__((format(printf, 1, 2))) char *ssnprintf_alloc(char const *format,
                                                             ...);
 
 char *sstrdup(const char *s);
-size_t sstrnlen(const char *s, size_t n);
+
+#if !HAVE_STRNLEN
+size_t strnlen(const char *s, size_t maxlen);
+#endif
+
 char *sstrndup(const char *s, size_t n);
 void *scalloc(size_t nmemb, size_t size);
 void *smalloc(size_t size);
@@ -174,6 +185,10 @@ int strsplit(char *string, char **fields, size_t size);
  */
 int strjoin(char *dst, size_t dst_len, char **fields, size_t fields_num,
             const char *sep);
+
+/* string_has_suffix returns true if s ends with suffix. If either s or suffix
+ * are NULL, false is returned. */
+bool string_has_suffix(char const *s, char const *suffix);
 
 /*
  * NAME
@@ -324,27 +339,24 @@ int format_name(char *ret, int ret_len, const char *hostname,
 #define FORMAT_VL(ret, ret_len, vl)                                            \
   format_name(ret, ret_len, (vl)->host, (vl)->plugin, (vl)->plugin_instance,   \
               (vl)->type, (vl)->type_instance)
-int format_values(char *ret, size_t ret_len, const data_set_t *ds,
-                  const value_list_t *vl, bool store_rates);
+int format_values(strbuf_t *buf, metric_t const *m, bool store_rates);
 
-int parse_identifier(char *str, char **ret_host, char **ret_plugin,
-                     char **ret_plugin_instance, char **ret_type,
-                     char **ret_type_instance, char *default_host);
-int parse_identifier_vl(const char *str, value_list_t *vl);
-int parse_value(const char *value, value_t *ret_value, int ds_type);
-int parse_values(char const *s, value_list_t *vl, const data_set_t *ds);
+int parse_value(const char *value, value_t *ret_value, metric_type_t type);
 
 /* parse_value_file reads "path" and parses its content as an integer or
  * floating point, depending on "ds_type". On success, the value is stored in
  * "ret_value" and zero is returned. On failure, a non-zero value is returned.
  */
-int parse_value_file(char const *path, value_t *ret_value, int ds_type);
+int parse_value_file(char const *path, value_t *ret_value, metric_type_t type);
 
 #if !HAVE_GETPWNAM_R
 struct passwd;
 int getpwnam_r(const char *name, struct passwd *pwbuf, char *buf, size_t buflen,
                struct passwd **pwbufp);
 #endif
+
+int notification_init_metric(notification_t *n, int severity,
+                             const char *message, metric_t const *m);
 
 int notification_init(notification_t *n, int severity, const char *message,
                       const char *host, const char *plugin,
@@ -374,10 +386,10 @@ counter_t counter_diff(counter_t old_value, counter_t new_value);
  * this case the value_t is invalid and the next call should succeed. Other
  * return values indicate an error. */
 int rate_to_value(value_t *ret_value, gauge_t rate,
-                  rate_to_value_state_t *state, int ds_type, cdtime_t t);
+                  rate_to_value_state_t *state, metric_type_t type, cdtime_t t);
 
-int value_to_rate(gauge_t *ret_rate, value_t value, int ds_type, cdtime_t t,
-                  value_to_rate_state_t *state);
+int value_to_rate(gauge_t *ret_rate, value_t value, metric_type_t type,
+                  cdtime_t t, value_to_rate_state_t *state);
 
 /* Converts a service name (a string) to a port number
  * (in the range [1-65535]). Returns less than zero on error. */

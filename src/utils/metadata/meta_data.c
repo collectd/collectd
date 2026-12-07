@@ -44,6 +44,8 @@ union meta_value_u {
 };
 typedef union meta_value_u meta_value_t;
 
+struct meta_entry_s;
+typedef struct meta_entry_s meta_entry_t;
 struct meta_entry_s {
   char *key;
   meta_value_t value;
@@ -131,8 +133,9 @@ static meta_entry_t *md_entry_clone(const meta_entry_t *orig) /* {{{ */
     return NULL;
 
   copy = md_entry_clone_contents(orig);
+  if (copy != NULL)
+    copy->next = md_entry_clone(orig->next);
 
-  copy->next = md_entry_clone(orig->next);
   return copy;
 } /* }}} meta_entry_t *md_entry_clone */
 
@@ -158,7 +161,7 @@ static int md_entry_insert(meta_data_t *md, meta_entry_t *e) /* {{{ */
   meta_entry_t *prev;
 
   if ((md == NULL) || (e == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
@@ -349,7 +352,7 @@ void meta_data_destroy(meta_data_t *md) /* {{{ */
 int meta_data_exists(meta_data_t *md, const char *key) /* {{{ */
 {
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
@@ -367,7 +370,7 @@ int meta_data_exists(meta_data_t *md, const char *key) /* {{{ */
 int meta_data_type(meta_data_t *md, const char *key) /* {{{ */
 {
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
@@ -387,7 +390,7 @@ int meta_data_toc(meta_data_t *md, char ***toc) /* {{{ */
   int i = 0, count = 0;
 
   if ((md == NULL) || (toc == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
@@ -413,7 +416,7 @@ int meta_data_delete(meta_data_t *md, const char *key) /* {{{ */
   meta_entry_t *prev;
 
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
@@ -429,7 +432,7 @@ int meta_data_delete(meta_data_t *md, const char *key) /* {{{ */
 
   if (this == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   if (prev == NULL)
@@ -453,17 +456,17 @@ int meta_data_add_string(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   e = md_entry_alloc(key);
   if (e == NULL)
-    return -ENOMEM;
+    return ENOMEM;
 
   e->value.mv_string = md_strdup(value);
   if (e->value.mv_string == NULL) {
     ERROR("meta_data_add_string: md_strdup failed.");
     md_entry_free(e);
-    return -ENOMEM;
+    return ENOMEM;
   }
   e->type = MD_TYPE_STRING;
 
@@ -475,11 +478,11 @@ int meta_data_add_signed_int(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   e = md_entry_alloc(key);
   if (e == NULL)
-    return -ENOMEM;
+    return ENOMEM;
 
   e->value.mv_signed_int = value;
   e->type = MD_TYPE_SIGNED_INT;
@@ -492,11 +495,11 @@ int meta_data_add_unsigned_int(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   e = md_entry_alloc(key);
   if (e == NULL)
-    return -ENOMEM;
+    return ENOMEM;
 
   e->value.mv_unsigned_int = value;
   e->type = MD_TYPE_UNSIGNED_INT;
@@ -509,11 +512,11 @@ int meta_data_add_double(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   e = md_entry_alloc(key);
   if (e == NULL)
-    return -ENOMEM;
+    return ENOMEM;
 
   e->value.mv_double = value;
   e->type = MD_TYPE_DOUBLE;
@@ -526,11 +529,11 @@ int meta_data_add_boolean(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   e = md_entry_alloc(key);
   if (e == NULL)
-    return -ENOMEM;
+    return ENOMEM;
 
   e->value.mv_boolean = value;
   e->type = MD_TYPE_BOOLEAN;
@@ -541,45 +544,40 @@ int meta_data_add_boolean(meta_data_t *md, /* {{{ */
 /*
  * Get functions
  */
-int _meta_data_get_string(meta_data_t *md, meta_entry_t *e, char **value) {
-  char *temp;
-
-  if (e->type != MD_TYPE_STRING) {
-    ERROR("meta_data_get_string: Type mismatch for key `%s'", e->key);
-    return -ENOENT;
-  }
-
-  temp = md_strdup(e->value.mv_string);
-  if (temp == NULL) {
-    ERROR("meta_data_get_string: md_strdup failed.");
-    return -ENOMEM;
-  }
-
-  *value = temp;
-
-  return 0;
-}
-
 int meta_data_get_string(meta_data_t *md, /* {{{ */
                          const char *key, char **value) {
   meta_entry_t *e;
-  int res = 0;
+  char *temp;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
-  res = _meta_data_get_string(md, e, value);
+  if (e->type != MD_TYPE_STRING) {
+    ERROR("meta_data_get_string: Type mismatch for key `%s'", e->key);
+    pthread_mutex_unlock(&md->lock);
+    return ENOENT;
+  }
+
+  temp = md_strdup(e->value.mv_string);
+  if (temp == NULL) {
+    pthread_mutex_unlock(&md->lock);
+    ERROR("meta_data_get_string: md_strdup failed.");
+    return ENOMEM;
+  }
 
   pthread_mutex_unlock(&md->lock);
-  return res;
+
+  *value = temp;
+
+  return 0;
 } /* }}} int meta_data_get_string */
 
 int meta_data_get_signed_int(meta_data_t *md, /* {{{ */
@@ -587,20 +585,20 @@ int meta_data_get_signed_int(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   if (e->type != MD_TYPE_SIGNED_INT) {
     ERROR("meta_data_get_signed_int: Type mismatch for key `%s'", e->key);
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   *value = e->value.mv_signed_int;
@@ -614,20 +612,20 @@ int meta_data_get_unsigned_int(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   if (e->type != MD_TYPE_UNSIGNED_INT) {
     ERROR("meta_data_get_unsigned_int: Type mismatch for key `%s'", e->key);
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   *value = e->value.mv_unsigned_int;
@@ -641,20 +639,20 @@ int meta_data_get_double(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   if (e->type != MD_TYPE_DOUBLE) {
     ERROR("meta_data_get_double: Type mismatch for key `%s'", e->key);
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   *value = e->value.mv_double;
@@ -668,20 +666,20 @@ int meta_data_get_boolean(meta_data_t *md, /* {{{ */
   meta_entry_t *e;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   if (e->type != MD_TYPE_BOOLEAN) {
     ERROR("meta_data_get_boolean: Type mismatch for key `%s'", e->key);
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   *value = e->value.mv_boolean;
@@ -699,14 +697,14 @@ int meta_data_as_string(meta_data_t *md, /* {{{ */
   int type;
 
   if ((md == NULL) || (key == NULL) || (value == NULL))
-    return -EINVAL;
+    return EINVAL;
 
   pthread_mutex_lock(&md->lock);
 
   e = md_entry_lookup(md, key);
   if (e == NULL) {
     pthread_mutex_unlock(&md->lock);
-    return -ENOENT;
+    return ENOENT;
   }
 
   type = e->type;
@@ -733,7 +731,7 @@ int meta_data_as_string(meta_data_t *md, /* {{{ */
   default:
     pthread_mutex_unlock(&md->lock);
     ERROR("meta_data_as_string: unknown type %d for key `%s'", type, key);
-    return -ENOENT;
+    return ENOENT;
   }
 
   pthread_mutex_unlock(&md->lock);
@@ -741,33 +739,10 @@ int meta_data_as_string(meta_data_t *md, /* {{{ */
   temp = md_strdup(actual);
   if (temp == NULL) {
     ERROR("meta_data_as_string: md_strdup failed for key `%s'.", key);
-    return -ENOMEM;
+    return ENOMEM;
   }
 
   *value = temp;
 
   return 0;
 } /* }}} int meta_data_as_string */
-
-meta_entry_t *meta_data_iter(meta_data_t *md) { return md->head; }
-
-meta_entry_t *meta_data_iter_next(meta_entry_t *iter) { return iter->next; }
-
-int meta_data_iter_type(meta_entry_t *iter) { return iter->type; }
-
-const char *meta_data_iter_key(meta_entry_t *iter) { return iter->key; }
-
-int meta_data_iter_get_string(meta_data_t *md, meta_entry_t *iter,
-                              char **value) {
-  int res = 0;
-
-  if ((md == NULL) || (iter == NULL) || (value == NULL))
-    return -EINVAL;
-
-  pthread_mutex_lock(&md->lock);
-
-  res = _meta_data_get_string(md, iter, value);
-
-  pthread_mutex_unlock(&md->lock);
-  return res;
-}

@@ -73,7 +73,7 @@ static int ut_check_one_data_source(
 
   /* XXX: This is an experimental code, not optimized, not fast, not reliable,
    * and probably, do not work as you expect. Enjoy! :D */
-  prev_state = uc_get_state(vl);
+  prev_state = uc_get_state_vl(ds, vl);
   if ((th->hysteresis > 0) && (prev_state != STATE_OKAY) &&
       (prev_state != STATE_UNKNOWN)) {
     switch (prev_state) {
@@ -83,16 +83,16 @@ static int ut_check_one_data_source(
           (!isnan(th->failure_max) &&
            ((th->failure_max - th->hysteresis) > values[ds_index])))
         return STATE_OKAY;
-      is_failure++;
-      break;
+      else
+        is_failure++;
     case STATE_WARNING:
       if ((!isnan(th->warning_min) &&
            ((th->warning_min + th->hysteresis) < values[ds_index])) ||
           (!isnan(th->warning_max) &&
            ((th->warning_max - th->hysteresis) > values[ds_index])))
         return STATE_OKAY;
-      is_warning++;
-      break;
+      else
+        is_warning++;
     }
   } else { /* no hysteresis */
     if ((!isnan(th->failure_min) && (th->failure_min > values[ds_index])) ||
@@ -205,7 +205,7 @@ int write_riemann_threshold_check(const data_set_t *ds, const value_list_t *vl,
 
   DEBUG("ut_check_threshold: Found matching threshold(s)");
 
-  values = uc_get_rate(ds, vl);
+  values = uc_get_rate_vl(ds, vl);
   if (values == NULL)
     return 0;
 

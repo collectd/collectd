@@ -470,9 +470,7 @@ static int bind_parse_generic_name_value(const char *xpath_expression, /* {{{ */
     return -1;
   }
 
-#if COLLECT_DEBUG
-  int num_entries = 0;
-#endif
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
@@ -512,10 +510,8 @@ static int bind_parse_generic_name_value(const char *xpath_expression, /* {{{ */
       }
 
       status = (*list_callback)(name, value, current_time, user_data);
-#if COLLECT_DEBUG
       if (status == 0)
         num_entries++;
-#endif
 
       xmlFree(name);
     }
@@ -553,9 +549,7 @@ static int bind_parse_generic_value_list(const char *xpath_expression, /* {{{ */
     return -1;
   }
 
-#if COLLECT_DEBUG
-  int num_entries = 0;
-#endif
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
@@ -578,10 +572,8 @@ static int bind_parse_generic_value_list(const char *xpath_expression, /* {{{ */
         continue;
 
       status = (*list_callback)(node_name, value, current_time, user_data);
-#if COLLECT_DEBUG
       if (status == 0)
         num_entries++;
-#endif
     }
   }
 
@@ -617,9 +609,7 @@ static int bind_parse_generic_name_attr_value_list(
     return -1;
   }
 
-#if COLLECT_DEBUG
-  int num_entries = 0;
-#endif
+  int num_entries __attribute__((unused)) = 0;
   /* Iterate over all matching nodes. */
   for (int i = 0; xpathObj->nodesetval && (i < xpathObj->nodesetval->nodeNr);
        i++) {
@@ -651,10 +641,8 @@ static int bind_parse_generic_name_attr_value_list(
       }
 
       status = (*list_callback)(attr_name, value, current_time, user_data);
-#if COLLECT_DEBUG
       if (status == 0)
         num_entries++;
-#endif
 
       xmlFree(attr_name);
     }

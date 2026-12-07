@@ -147,10 +147,6 @@ if test "x$ac_system" = "xAIX"; then
   AC_DEFINE([_THREAD_SAFE_ERRNO], [1], [Define to use the thread-safe version of errno under AIX.])
 fi
 
-if test "x${prefix}" != xNONE; then
-  AC_DEFINE_UNQUOTED([PREFIX], ["${prefix}"], [Define the install prefix.])
-fi
-
 # Where to install .pc files.
 pkgconfigdir="${libdir}/pkgconfig"
 AC_SUBST([pkgconfigdir])
@@ -169,6 +165,7 @@ AC_CHECK_HEADERS_ONCE([ \
   fs_info.h \
   fshelp.h \
   grp.h \
+  glob.h \
   kstat.h \
   kvm.h \
   libgen.h \
@@ -594,9 +591,8 @@ AC_CHECK_HEADERS([sys/swap.h vm/anon.h],
 )
 
 # For load module
-# For the processes plugin
 # For users module
-AC_CHECK_HEADERS([sys/loadavg.h linux/config.h utmp.h utmpx.h])
+AC_CHECK_HEADERS([sys/loadavg.h utmp.h utmpx.h])
 
 # For quota module
 AC_CHECK_HEADERS([sys/ucred.h], [], [],
@@ -927,6 +923,7 @@ AC_CHECK_FUNCS([host_statistics], [have_host_statistics="yes"], [have_host_stati
 AC_CHECK_FUNCS([processor_info], [have_processor_info="yes"], [have_processor_info="no"])
 AC_CHECK_FUNCS([statfs], [have_statfs="yes"], [have_statfs="no"])
 AC_CHECK_FUNCS([statvfs], [have_statvfs="yes"], [have_statvfs="no"])
+AC_CHECK_FUNCS([strnlen], [have_strnlen="yes"], [have_strnlen="no"])
 AC_CHECK_FUNCS([sysctl], [have_sysctl="yes"], [have_sysctl="no"])
 AC_CHECK_FUNCS([sysctlbyname], [have_sysctlbyname="yes"], [have_sysctlbyname="no"])
 AC_CHECK_FUNCS([syslog], [have_syslog="yes"], [have_syslog="no"])
@@ -976,12 +973,6 @@ if test "x$have_strptime" = "xyes" && test "x$c_cv_have_strptime_default" = "xno
               #ifndef _XOPEN_SOURCE
               # define _XOPEN_SOURCE 500
               #endif
-              # ifndef _BSD_SOURCE
-              #  define _BSD_SOURCE
-              # endif
-              # ifndef _DEFAULT_SOURCE
-              #  define _DEFAULT_SOURCE
-              # endif
               #include <time.h>
             ]],
             [[
@@ -1032,12 +1023,6 @@ AC_CACHE_CHECK([for timegm],
 # ifndef _XOPEN_SOURCE
 #  define _XOPEN_SOURCE 500
 # endif
-# ifndef _BSD_SOURCE
-#  define _BSD_SOURCE
-# endif
-# ifndef _DEFAULT_SOURCE
-#  define _DEFAULT_SOURCE
-# endif
 #endif
 #include <time.h>
 ]]],
@@ -1053,9 +1038,50 @@ AC_CACHE_CHECK([for timegm],
   )
 )
 
+if test "x$c_cv_have_timegm" != "xyes"
+then
+  AC_CACHE_CHECK([for timegm with _BSD_SOURCE],
+    [c_cv_have_timegm_bsd],
+    AC_LINK_IFELSE(
+      [AC_LANG_PROGRAM(
+[[[
+#if STRPTIME_NEEDS_STANDARDS
+# ifndef _ISOC99_SOURCE
+#  define _ISOC99_SOURCE 1
+# endif
+# ifndef _POSIX_C_SOURCE
+#  define _POSIX_C_SOURCE 200112L
+# endif
+# ifndef _XOPEN_SOURCE
+#  define _XOPEN_SOURCE 500
+# endif
+#endif
+#ifndef _BSD_SOURCE
+# define _BSD_SOURCE 1
+#endif
+#include <time.h>
+]]],
+[[[
+ time_t t = timegm(&(struct tm){0});
+ if (t == ((time_t) -1)) {
+   return 1;
+ }
+]]]
+      )],
+      [c_cv_have_timegm_bsd="yes"
+       c_cv_have_timegm="yes"],
+      [c_cv_have_timegm_bsd="no"]
+    )
+  )
+fi
+
 if test "x$c_cv_have_timegm" = "xyes"
 then
   AC_DEFINE(HAVE_TIMEGM, 1, [Define if the timegm(3) function is available.])
+  if test "x$c_cv_have_timegm_bsd" = "xyes"
+  then
+    AC_DEFINE(TIMEGM_NEEDS_BSD, 1, [Set to true if timegm is only exported in BSD mode.])
+  fi
 fi
 
 CFLAGS="$SAVE_CFLAGS"
@@ -2042,27 +2068,13 @@ if test "x$with_kvm_openfiles" = "xyes"; then
   with_libkvm="yes"
 fi
 
-AC_CHECK_HEADERS([libpfctl.h],,,
-[
-  #include <sys/queue.h>
-  #include <sys/types.h>
-  #include <netinet/in.h>
-  #include <net/if.h>
-  #include <net/pfvar.h>
-])
-AC_CHECK_LIB([pfctl], [pfctl_status_counter],
-  [with_libpfctl="yes"],
-  [with_libpfctl="no"]
-)
-AM_CONDITIONAL([BUILD_WITH_LIBPFCTL], [test "x$with_libpfctl" = "xyes"])
-
 # --with-cuda {{{
 AC_ARG_WITH([cuda],
   [AS_HELP_STRING([--with-cuda@<:@=PREFIX@:>@], [Path to cuda.])],
   [
     if test "x$withval" != "xno" && test "x$withval" != "xyes"; then
       with_cuda_cppflags="-I$withval/include"
-      with_cuda_ldflags="-L$withval/lib"
+      with_cuda_ldflags="-I$withval/lib"
       with_cuda="yes"
     else
       with_cuda="$withval"
@@ -2095,33 +2107,41 @@ AC_SUBST([BUILD_WITH_CUDA_LIBS])
 
 # }}}
 
-# --with-epics-base {{{
-AC_ARG_WITH([epics-base],
-  [AS_HELP_STRING([--with-epics-base@<:@=PREFIX@:>@], [Path to epics-base.])],
-  [
-    with_epics_base="$withval"
-    if test "x$withval" = "xno"; then
-      with_epics_base="no (disabled on command line)"
-    fi
-  ],
-  [with_epics_base="yes"]
+# Level-Zero loader provides Sysman API (subset) for the "gpu_sysman" plugin
+# libze {{{
+PKG_CHECK_MODULES([LEVEL_ZERO], [level-zero],
+  [with_level_zero="yes"],
+  [with_level_zero="no (pkg-config could not find 'level-zero')"]
 )
 
-if test "x$with_epics_base" = "xyes"; then
-PKG_CHECK_MODULES([EPICS_BASE], [epics-base],
-  [with_epics_base="yes"],
-  [with_epics_base="no (pkg-config could not find epics-base)"]
-)
+if ! pkg-config --atleast-version=1.9.4 level-zero; then
+  with_level_zero="no (version $(pkg-config --version level-zero) < 1.9.4)"
 fi
 
-if test "x$with_epics_base" = "xyes"; then
-  BUILD_WITH_EPICS_BASE_CFLAGS="$EPICS_BASE_CFLAGS"
-  BUILD_WITH_EPICS_BASE_LIBS="$EPICS_BASE_LIBS -lca"
+if test "x$with_level_zero" = "xyes"; then
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  CPPFLAGS="$CPPFLAGS $LEVEL_ZERO_CFLAGS"
+
+  AC_CHECK_HEADERS([level_zero/ze_api.h level_zero/zes_api.h],
+    [with_level_zero="yes"],
+    [with_level_zero="no (ze_api.h / zes_api.h not found)"]
+  )
+  CPPFLAGS="$SAVE_CPPFLAGS"
 fi
 
-AC_SUBST([BUILD_WITH_EPICS_BASE_CFLAGS])
-AC_SUBST([BUILD_WITH_EPICS_BASE_LIBS])
+if test "x$with_level_zero" = "xyes"; then
+  SAVE_LDFLAGS="$LDFLAGS"
+  LDFLAGS="$LDFLAGS $LEVEL_ZERO_LIBS"
 
+  AC_CHECK_LIB([ze_loader], zesInit,
+    [with_level_zero="yes"],
+    [with_level_zero="no (libze_loader symbol 'zesInit' not found)"]
+  )
+  LDFLAGS="$SAVE_LDFLAGS"
+fi
+
+AC_SUBST([LEVEL_ZERO_CFLAGS])
+AC_SUBST([LEVEL_ZERO_LIBS])
 # }}}
 
 # --with-libaquaero5 {{{
@@ -2243,7 +2263,7 @@ LDFLAGS="$LDFLAGS $LIBREDFISH_LDFLAGS"
 
 if test "x$with_libredfish" = "xyes"; then
   if test "x$LIBREDFISH_CPPFLAGS" != "x"; then
-    AC_MSG_NOTICE([libredfish CPPFLAGS: $LIBREDFISH_CPPFLAGS])
+    AC_MSG_NOTICE([libredfish CPPFLAGS: $LIBHIREDFISH_CPPFLAGS])
   fi
   AC_CHECK_HEADERS([redfish.h],
     [with_libredfish="yes"],
@@ -2272,52 +2292,6 @@ fi
 AC_SUBST([BUILD_WITH_LIBREDFISH_CPPFLAGS])
 AC_SUBST([BUILD_WITH_LIBREDFISH_LDFLAGS])
 
-# }}}
-
-# --with-sqlite3 {{{
-AC_ARG_WITH([sqlite3],
-  [AS_HELP_STRING([--with-sqlite3@<:@=PREFIX@:>@], [Path to sqlite3.])],
-  [
-    if test "x$withval" = "xyes"; then
-      with_sqlite3="yes"
-    else if test "x$withval" = "xno"; then
-      with_sqlite3="no"
-    else
-      with_sqlite3="yes"
-      SQLITE3_CPPFLAGS="$SQLITE3_CPPFLAGS -I$withval/include"
-      SQLITE3_LDFLAGS="$SQLITE3_LDFLAGS -L$withval/lib"
-    fi; fi
-  ],
-  [with_sqlite3="yes"]
-)
-
-SAVE_CPPFLAGS="$CPPFLAGS"
-SAVE_LDFLAGS="$LDFLAGS"
-CPPFLAGS="$CPPFLAGS $SQLITE3_CPPFLAGS"
-LDFLAGS="$LDFLAGS $SQLITE3_LDFLAGS"
-
-if test "x$with_sqlite3" = "xyes"; then
-  if test "x$SQLITE3_CPPFLAGS" != "x"; then
-    AC_MSG_NOTICE([sqlite3 CPPFLAGS: $SQLITE3_CPPFLAGS])
-  fi
-  AC_CHECK_HEADERS([sqlite3.h],
-    [with_sqlite3="yes"],
-    [with_sqlite3="no (sqlite3.h not found)"]
-  )
-fi
-
-CPPFLAGS="$SAVE_CPPFLAGS"
-LDFLAGS="$SAVE_LDFLAGS"
-
-if test "x$with_sqlite3" = "xyes"; then
-  BUILD_WITH_SQLITE3_CPPFLAGS="$SQLITE3_CPPFLAGS"
-  BUILD_WITH_SQLITE3_LDFLAGS="$SQLITE3_LDFLAGS"
-  BUILD_WITH_SQLITE3_LIBS="-lsqlite3"
-fi
-
-AC_SUBST([BUILD_WITH_SQLITE3_CPPFLAGS])
-AC_SUBST([BUILD_WITH_SQLITE3_LDFLAGS])
-AC_SUBST([BUILD_WITH_SQLITE3_LIBS])
 # }}}
 
 # --with-libcurl {{{
@@ -2388,12 +2362,6 @@ if test "x$with_libcurl" = "xyes"; then
       [have_curlopt_timeout="no"],
       [[#include <curl/curl.h>]]
     )
-
-    AC_CHECK_DECL(CURLOPT_UNIX_SOCKET_PATH,
-      [have_curlopt_unix_socket_path="yes"],
-      [have_curlopt_unix_socket_path="no"],
-      [[#include <curl/curl.h>]]
-    )
   fi
 fi
 
@@ -2443,12 +2411,6 @@ if test "x$with_libcurl" = "xyes"; then
   if test "x$have_curlopt_timeout" = "xyes"; then
     AC_DEFINE([HAVE_CURLOPT_TIMEOUT_MS], [1],
       [Define if libcurl supports CURLOPT_TIMEOUT_MS option.]
-    )
-  fi
-
-  if test "x$have_curlopt_unix_socket_path" = "xyes"; then
-    AC_DEFINE([HAVE_CURLOPT_UNIX_SOCKET_PATH], [1],
-      [Define if libcurl supports CURLOPT_UNIX_SOCKET_PATH option.]
     )
   fi
 fi
@@ -2845,21 +2807,35 @@ PKG_CHECK_MODULES([GRPCPP], [grpc++],
 )
 fi
 
+cxx_std_flag=""
 if test "x$withval" != "xno"; then
-  AC_MSG_CHECKING([whether $CXX accepts -std=c++17])
-  if test_cxx_flags -std=c++17; then
-    AC_MSG_RESULT([yes])
-  else
-    AC_MSG_RESULT([no])
-    with_libgrpcpp="no (requires C++17 support)"
-    with_libprotobuf="no (<absl/base/policy_checks.h> requires C++17 support)"
-  fi
+  AC_LANG_PUSH(C++)
+  AC_MSG_CHECKING([whether $CXX supports C++11 by default])
+  AC_COMPILE_IFELSE(
+    [AC_LANG_PROGRAM([[]], [[#if __cplusplus < 201103L
+#error "not C++11"
+#endif]])],
+    [AC_MSG_RESULT([yes])],
+    [
+      AC_MSG_RESULT([no])
+      AC_MSG_CHECKING([whether $CXX accepts -std=c++11])
+      if test_cxx_flags -std=c++11; then
+        AC_MSG_RESULT([yes])
+        cxx_std_flag="-std=c++11"
+      else
+        AC_MSG_RESULT([no])
+        with_libgrpcpp="no (requires C++11 support)"
+        with_libprotobuf="no (<google/protobuf/util/time_util.h> requires C++11 support)"
+      fi
+    ]
+  )
+  AC_LANG_POP(C++)
 fi
 
 if test "x$with_libgrpcpp" = "xyes"; then
   AC_LANG_PUSH(C++)
   SAVE_CPPFLAGS="$CPPFLAGS"
-  CPPFLAGS="-std=c++17 $with_libgrpcpp_cppflags $GRPCPP_CFLAGS $CPPFLAGS"
+  CPPFLAGS="$cxx_std_flag $with_libgrpcpp_cppflags $GRPCPP_CFLAGS $CPPFLAGS"
   AC_CHECK_HEADERS([grpc++/grpc++.h],
     [with_libgrpcpp="yes"],
     [with_libgrpcpp="no (<grpc++/grpc++.h> not found)"]
@@ -2873,7 +2849,7 @@ if test "x$with_libgrpcpp" = "xyes"; then
   SAVE_CPPFLAGS="$CPPFLAGS"
   SAVE_LDFLAGS="$LDFLAGS"
   SAVE_LIBS="$LIBS"
-  CPPFLAGS="-std=c++17 $with_libgrpcpp_cppflags $GRPCPP_CFLAGS $CPPFLAGS"
+  CPPFLAGS="$cxx_std_flag $with_libgrpcpp_cppflags $GRPCPP_CFLAGS $CPPFLAGS"
   LDFLAGS="$with_libgrpcpp_ldflags"
   if test "x$GRPCPP_LIBS" = "x"; then
     LIBS="-lgrpc++"
@@ -2901,7 +2877,38 @@ if test "x$with_libgrpcpp" = "xyes"; then
   AC_LANG_POP(C++)
 fi
 
-BUILD_WITH_LIBGRPCPP_CPPFLAGS="-std=c++17 $with_libgrpcpp_cppflags $GRPCPP_CFLAGS"
+if test "x$with_libgrpcpp" = "xyes"; then
+  AC_MSG_CHECKING([for grpc++_reflection])
+  AC_LANG_PUSH(C++)
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  SAVE_LDFLAGS="$LDFLAGS"
+  SAVE_LIBS="$LIBS"
+  CPPFLAGS="$cxx_std_flag $with_libgrpcpp_cppflags $GRPCPP_CFLAGS $CPPFLAGS"
+  LDFLAGS="$with_libgrpcpp_ldflags"
+  LIBS="-lgrpc++_reflection $GRPCPP_LIBS"
+  AC_LINK_IFELSE(
+    [
+      AC_LANG_PROGRAM(
+        [[#include <grpc++/ext/proto_server_reflection_plugin.h>]],
+        [[grpc::reflection::InitProtoReflectionServerBuilderPlugin();]]
+      )
+    ],
+    [
+      AC_MSG_RESULT([yes])
+      GRPCPP_LIBS="$LIBS"
+      AC_DEFINE([HAVE_GRPCPP_REFLECTION], [1], [Define if the grpc++_reflection library is available.])
+    ],
+    [
+      AC_MSG_RESULT([no])
+    ]
+  )
+  CPPFLAGS="$SAVE_CPPFLAGS"
+  LDFLAGS="$SAVE_LDFLAGS"
+  LIBS="$SAVE_LIBS"
+  AC_LANG_POP(C++)
+fi
+
+BUILD_WITH_LIBGRPCPP_CPPFLAGS="$cxx_std_flag $with_libgrpcpp_cppflags $GRPCPP_CFLAGS"
 BUILD_WITH_LIBGRPCPP_LDFLAGS="$with_libgrpcpp_ldflags"
 BUILD_WITH_LIBGRPCPP_LIBS="$GRPCPP_LIBS"
 AC_SUBST([BUILD_WITH_LIBGRPCPP_CPPFLAGS])
@@ -3243,14 +3250,7 @@ else
                                     [
                                       PKG_CHECK_MODULES([LUA], [lua51],
                                         [with_liblua="yes"],
-                                        [
-                                          PKG_CHECK_MODULES([LUA], [luajit],
-                                            [
-                                              with_liblua="yes"
-                                            ],
-                                            [with_liblua="no (pkg-config cannot find libluajit)"]
-					  )
-					]
+                                        [with_liblua="no (pkg-config cannot find liblua)"]
                                       )
                                     ]
                                   )
@@ -3896,7 +3896,7 @@ AC_ARG_WITH([libnetsnmp],
      with_libnetsnmp="yes"
     else
       with_libnetsnmp_cppflags="-I$withval/include"
-      with_libnetsnmp_ldflags="-L$withval/lib"
+      with_libnetsnmp_ldflags="-I$withval/lib"
       with_libnetsnmp="yes"
     fi; fi
   ],
@@ -4017,7 +4017,7 @@ AC_ARG_WITH([libnetsnmpagent],
       with_libnetsnmpagent="yes"
     else
       with_libnetsnmpagent_cppflags="-I$withval/include"
-      with_libnetsnmpagent_ldflags="-L$withval/lib"
+      with_libnetsnmpagent_ldflags="-I$withval/lib"
       with_libnetsnmpagent="yes"
     fi; fi
   ],
@@ -4845,7 +4845,7 @@ if test "x$withval" != "xno"; then
   AC_CHECK_LIB([protobuf], [main],
     [
       SAVE_CPPFLAGS="$CPPFLAGS"
-      CPPFLAGS="-std=c++17 $with_libprotobuf_cppflags $PROTOBUF_CFLAGS"
+      CPPFLAGS="$cxx_std_flag $with_libprotobuf_cppflags $PROTOBUF_CFLAGS"
       if test "x$PROTOBUF_LIBS" = "x"
       then
         PROTOBUF_LIBS="-lprotobuf"
@@ -4888,6 +4888,35 @@ if test "x$PROTOC" != "x"; then
   )
 fi
 AM_CONDITIONAL([HAVE_PROTOC3], [test "x$have_protoc3" = "xyes"])
+
+protoc3_optional="no"
+if test "x$have_protoc3" = "xyes"; then
+  AC_MSG_CHECKING([whether protoc supports optional fields])
+  testfile=`mktemp`
+  cat <<EOF >"$testfile"
+syntax = "proto3";
+message Test {
+  optional bool support_optional = 1;
+}
+EOF
+  cpp_out=`mktemp -d`
+
+  protoc3_optional="no"
+  PROTOC_FLAGS=""
+  if $PROTOC -I`dirname $testfile` --cpp_out="$cpp_out" "$testfile"; then
+    protoc3_optional="yes"
+  elif $PROTOC -I`dirname $testfile` --cpp_out="$cpp_out" --experimental_allow_proto3_optional "$testfile"; then
+    protoc3_optional="yes (with --experimental_allow_proto3_optional)"
+    PROTOC_FLAGS="--experimental_allow_proto3_optional"
+  fi
+
+  # Clean up
+  rm "$testfile" "$cpp_out/`basename $testfile`.pb.cc" "$cpp_out/`basename $testfile`.pb.h"
+  rmdir "$cpp_out"
+
+  AC_MSG_RESULT([$protoc3_optional])
+  AC_SUBST(PROTOC_FLAGS)
+fi
 
 # --with-libprotobuf-c {{{
 AC_ARG_WITH([libprotobuf-c],
@@ -5098,12 +5127,10 @@ if test "x$with_librabbitmq" = "xyes"; then
   SAVE_CPPFLAGS="$CPPFLAGS"
   CPPFLAGS="$CPPFLAGS $with_librabbitmq_cppflags"
 
-  with_librabbitmq="no (amqp.h and rabbitmq-c/amqp.h not found)"
-  AC_CHECK_HEADERS([rabbitmq-c/amqp.h], [with_librabbitmq="yes"], [])
-  AC_CHECK_HEADERS([amqp.h], [with_librabbitmq="yes"], [])
-
-  AC_CHECK_HEADERS([rabbitmq-c/framing.h rabbitmq-c/ssl_socket.h rabbitmq-c/tcp_socket.h \
-                    amqp_framing.h amqp_ssl_socket.h amqp_tcp_socket.h])
+  AC_CHECK_HEADERS([amqp.h],
+    [with_librabbitmq="yes"],
+    [with_librabbitmq="no (amqp.h not found)"]
+  )
 
   CPPFLAGS="$SAVE_CPPFLAGS"
 fi
@@ -5124,11 +5151,7 @@ if test "x$with_librabbitmq" = "xyes"; then
       #include <stdio.h>
       #include <stdint.h>
       #include <inttypes.h>
-      #if HAVE_RABBITMQ_C_AMQP_H
-      # include <rabbitmq-c/amqp.h>
-      #else
-      # include <amqp.h>
-      #endif
+      #include <amqp.h>
     ]]
   )
   CPPFLAGS="$SAVE_CPPFLAGS"
@@ -5142,6 +5165,41 @@ if test "x$with_librabbitmq" = "xyes"; then
   )
 
   LDFLAGS="$SAVE_LDFLAGS"
+fi
+
+if test "x$with_librabbitmq" = "xyes"; then
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  SAVE_LDFLAGS="$LDFLAGS"
+  SAVE_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $with_librabbitmq_cppflags"
+  LDFLAGS="$LDFLAGS $with_librabbitmq_ldflags"
+  LIBS="-lrabbitmq"
+
+  AC_CHECK_HEADERS([amqp_tcp_socket.h amqp_socket.h])
+  AC_CHECK_FUNC([amqp_tcp_socket_new],
+    [
+      AC_DEFINE([HAVE_AMQP_TCP_SOCKET], [1],
+        [Define if librabbitmq provides the new TCP socket interface.])
+    ]
+  )
+
+  AC_CHECK_DECLS([amqp_socket_close],
+    [],
+    [],
+    [[
+      #include <amqp.h>
+      #ifdef HAVE_AMQP_TCP_SOCKET_H
+      # include <amqp_tcp_socket.h>
+      #endif
+      #ifdef HAVE_AMQP_SOCKET_H
+      # include <amqp_socket.h>
+      #endif
+    ]]
+  )
+
+  CPPFLAGS="$SAVE_CPPFLAGS"
+  LDFLAGS="$SAVE_LDFLAGS"
+  LIBS="$SAVE_LIBS"
 fi
 
 if test "x$with_librabbitmq" = "xyes"; then
@@ -6039,72 +6097,6 @@ AC_SUBST([LIBXENCTL_CPPFLAGS])
 AC_SUBST([LIBXENCTL_LDFLAGS])
 # }}}
 
-# --with-libxmms {{{
-with_xmms_config="xmms-config"
-AC_ARG_WITH([libxmms],
-  [AS_HELP_STRING([--with-libxmms@<:@=PREFIX@:>@], [Path to libxmms.])],
-  [
-    if test "x$withval" = "xno" || test "x$withval" = "xyes"; then
-      with_libxmms="$withval"
-    else
-      if test -f "$withval" && test -x "$withval"; then
-        with_xmms_config="$withval"
-      else if test -x "$withval/bin/xmms-config"; then
-        with_xmms_config="$withval/bin/xmms-config"
-      fi; fi
-      with_libxmms="yes"
-    fi
-  ],
-  [with_libxmms="yes"]
-)
-
-if test "x$with_libxmms" = "xyes"; then
-  with_xmms_cflags=`$with_xmms_config --cflags 2>/dev/null`
-  if test $? -ne 0; then
-    with_libxmms="no"
-  fi
-fi
-
-if test "x$with_libxmms" = "xyes"; then
-  with_xmms_libs=`$with_xmms_config --libs 2>/dev/null`
-  if test $? -ne 0; then
-    with_libxmms="no"
-  fi
-fi
-
-if test "x$with_libxmms" = "xyes"; then
-  SAVE_CPPFLAGS="$CPPFLAGS"
-  CPPFLAGS="$with_xmms_cflags"
-
-  AC_CHECK_HEADER([xmmsctrl.h],
-    [with_libxmms="yes"],
-    [with_libxmms="no"],
-  )
-
-  CPPFLAGS="$SAVE_CPPFLAGS"
-fi
-
-if test "x$with_libxmms" = "xyes"; then
-  SAVE_LIBS="$LIBS"
-  LIBS="$with_xmms_libs"
-
-  AC_CHECK_LIB([xmms], [xmms_remote_get_info],
-    [with_libxmss="yes"],
-    [with_libxmms="no"],
-    [$with_xmms_libs]
-
-  )
-
-  LIBS="$SAVE_LIBS"
-fi
-
-BUILD_WITH_LIBXMMS_CFLAGS="$with_xmms_cflags"
-BUILD_WITH_LIBXMMS_LIBS="$with_xmms_libs"
-
-AC_SUBST([BUILD_WITH_LIBXMMS_CFLAGS])
-AC_SUBST([BUILD_WITH_LIBXMMS_LIBS])
-# }}}
-
 # --with-libyajl {{{
 AC_ARG_WITH([libyajl],
   [AS_HELP_STRING([--with-libyajl@<:@=PREFIX@:>@], [Path to libyajl.])],
@@ -6385,12 +6377,12 @@ fi
 if test "x$with_libvirt" = "xyes"; then
   with_libvirt_cflags="`$PKG_CONFIG --cflags libvirt`"
   if test $? -ne 0; then
-    with_libvirt="no (pkg-config --cflags failed)"
+    with_libvirt="no"
   fi
 
   with_libvirt_ldflags="`$PKG_CONFIG --libs libvirt`"
   if test $? -ne 0; then
-    with_libvirt="no (pkg-config --cflags failed)"
+    with_libvirt="no"
   fi
 fi
 
@@ -6749,7 +6741,13 @@ AC_COLLECTD([werror],    [disable], [feature], [building with -Werror])
 dependency_warning="no"
 dependency_error="no"
 
-plugin_ascent="no"
+plugin_aggregation="yes"
+plugin_amqp="$with_librabbitmq"
+plugin_amqp1="$with_libqpid_proton"
+plugin_apache="$with_libcurl"
+plugin_apcups="yes"
+plugin_apple_sensors="$with_libiokit"
+plugin_aquaero="$with_libaquaero5"
 plugin_barometer="no"
 plugin_battery="no"
 plugin_bind="no"
@@ -6757,81 +6755,168 @@ plugin_buddyinfo="no"
 plugin_capabilities="no"
 plugin_ceph="no"
 plugin_cgroups="no"
+plugin_check_uptime="yes"
+plugin_chrony="yes"
 plugin_connectivity="no"
 plugin_conntrack="no"
 plugin_contextswitch="no"
-plugin_cpu="no"
 plugin_cpufreq="no"
+plugin_cpu="no"
 plugin_cpusleep="no"
+plugin_csv="yes"
+plugin_curl="$with_libcurl"
 plugin_curl_json="no"
 plugin_curl_xml="no"
+plugin_dbi="$with_libdbi"
+plugin_dcpmm="$with_libpmwapi"
 plugin_df="no"
 plugin_disk="no"
-plugin_drbd="no"
+plugin_dns="$with_libpcap"
 plugin_dpdkevents="no"
 plugin_dpdkstat="no"
 plugin_dpdk_telemetry="no"
+plugin_drbd="no"
+plugin_email="yes"
 plugin_entropy="no"
-plugin_epics="no"
 plugin_ethstat="no"
+plugin_exec="yes"
 plugin_fhcount="no"
+plugin_filecount="yes"
 plugin_fscache="no"
+plugin_gmond="$with_libganglia"
 plugin_gps="no"
-plugin_gpu_nvidia="no"
-plugin_grpc="no"
+plugin_gpu_nvidia="$with_cuda"
+plugin_gpu_sysman="$with_level_zero"
+plugin_grpc="yes"
+plugin_hddtemp="yes"
 plugin_hugepages="no"
 plugin_infiniband="no"
-plugin_intel_pmu="no"
-plugin_intel_rdt="no"
+plugin_intel_pmu="$with_libjevents"
+plugin_intel_rdt="$with_libpqos"
 plugin_interface="no"
 plugin_ipc="no"
 plugin_ipmi="no"
 plugin_ipstats="no"
+plugin_iptables="$with_libiptc"
 plugin_ipvs="no"
 plugin_irq="no"
+plugin_java="$with_java"
 plugin_load="no"
+plugin_logfile="yes"
 plugin_log_logstash="no"
+plugin_logparser="yes"
+plugin_lpar="$with_perfstat"
+plugin_lua="$with_liblua"
+plugin_madwifi="$have_linux_wireless_h"
+plugin_match_empty_counter="yes"
+plugin_match_hashed="yes"
+plugin_match_regex="yes"
+plugin_match_timediff="yes"
+plugin_match_value="yes"
+plugin_mbmon="yes"
 plugin_mcelog="no"
+plugin_md="$have_linux_raid_md_u_h"
 plugin_mdevents="no"
+plugin_memcachec="$with_libmemcached"
+plugin_memcached="yes"
 plugin_memory="no"
+plugin_mic="$with_mic"
 plugin_mmc="no"
+plugin_modbus="$with_libmodbus"
+plugin_mqtt="$with_libmosquitto"
 plugin_multimeter="no"
+plugin_mysql="$with_libmysql"
+plugin_netapp="$with_libnetapp"
+plugin_netlink="$with_libmnl"
 plugin_netstat_udp="no"
+plugin_network="yes"
 plugin_nfs="no"
+plugin_nginx="$with_libcurl"
+plugin_notify_desktop="$with_libnotify"
+plugin_notify_email="$with_libesmtp"
+plugin_notify_nagios="yes"
+plugin_ntpd="yes"
 plugin_numa="no"
+plugin_nut="$with_libupsclient"
+plugin_olsrd="yes"
+plugin_onewire="$with_libowcapi"
+plugin_openldap="$with_libldap"
+plugin_open_telemetry="yes"
+plugin_openvpn="yes"
+plugin_oracle="$with_oracle"
 plugin_ovs_events="no"
 plugin_ovs_stats="no"
 plugin_pcie_errors="no"
 plugin_perl="no"
+plugin_pf="$have_net_pfvar_h"
 plugin_pinba="no"
+plugin_ping="$with_liboping"
+plugin_postgresql="$with_libpq"
+plugin_powerdns="yes"
 plugin_processes="no"
 plugin_procevent="no"
 plugin_protocols="no"
 plugin_python="no"
-plugin_ras="no"
+plugin_redfish="$with_libredfish"
+plugin_redis="$with_libhiredis"
+plugin_routeros="$with_librouteros"
+plugin_rrdcached="$librrd_rrdc_update"
+plugin_rrdtool="$with_librrd"
+plugin_sensors="$with_libsensors"
 plugin_serial="no"
+plugin_sigrok="$with_libsigrok"
+plugin_slurm="$with_libslurm"
 plugin_smart="no"
+plugin_snmp="$with_libnetsnmp"
+plugin_snmp_agent="$with_libnetsnmpagent"
+plugin_statsd="yes"
 plugin_swap="no"
 plugin_synproxy="no"
 plugin_sysevent="no"
+plugin_syslog="$have_syslog"
+plugin_table="yes"
+plugin_tail_csv="yes"
+plugin_tail="yes"
 plugin_tape="no"
+plugin_target_notification="yes"
+plugin_target_replace="yes"
+plugin_target_scale="yes"
+plugin_target_set="yes"
+plugin_target_v5upgrade="yes"
 plugin_tcpconns="no"
+plugin_teamspeak2="yes"
 plugin_ted="no"
 plugin_thermal="no"
+plugin_threshold="yes"
+plugin_tokyotyrant="$with_libtokyotyrant"
 plugin_turbostat="no"
 plugin_ubi="no"
+plugin_unixsock="yes"
 plugin_uptime="no"
 plugin_users="no"
+plugin_uuid="yes"
+plugin_varnish="$with_libvarnish"
 plugin_virt="no"
 plugin_vmem="no"
 plugin_vserver="no"
 plugin_wireless="no"
+plugin_write_graphite="yes"
+plugin_write_http="yes"
+plugin_write_influxdb_udp="yes"
+plugin_write_kafka="$with_librdkafka"
+plugin_write_log="no"
+plugin_write_mongodb="$with_libmongoc"
 plugin_write_prometheus="no"
+plugin_write_redis="yes"
+plugin_write_riemann="$with_libriemann_client"
+plugin_write_sensu="yes"
 plugin_write_stackdriver="no"
+plugin_write_syslog="yes"
+plugin_write_tsdb="yes"
 plugin_xencpu="no"
 plugin_zfs_arc="no"
 plugin_zone="no"
-plugin_zookeeper="no"
+plugin_zookeeper="yes"
 
 # Linux
 if test "x$ac_system" = "xLinux"; then
@@ -6987,13 +7072,6 @@ if test "x$with_libstatgrab" = "xyes"; then
   plugin_users="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libxml2" = "xyes"; then
-  plugin_ascent="yes"
-  if test "x$have_strptime" = "xyes"; then
-    plugin_bind="yes"
-  fi
-fi
-
 if test "x$with_libopenipmipthread" = "xyes"; then
   plugin_ipmi="yes"
 fi
@@ -7008,11 +7086,37 @@ fi
 
 if test "x$with_libcurl" = "xyes" && test "x$with_libxml2" = "xyes"; then
   plugin_curl_xml="yes"
+  if test "x$have_strptime" = "xyes"; then
+    plugin_bind="yes"
+  fi
+fi
+
+if test "x$with_libcurl" != "xyes"; then
+  plugin_write_http="no (libcurl not found)"
+  plugin_bind="no (libcurl not found)"
+fi
+if test "x$with_libyajl2" != "xyes"; then
+  plugin_write_http="no (libyajl2 not found)"
+  plugin_write_redis="no (libyajl2 not found)"
+fi
+if test "x$with_libhiredis" != "xyes"; then
+  plugin_write_redis="no (libhiredis not found)"
+fi
+
+if test "x$with_libxml2" != "xyes"; then
+  plugin_bind="no (libxml2 not found)"
+  plugin_curl_xml="no (libxml2 not found)"
+fi
+
+if test "x$have_strptime" != "xyes"; then
+  plugin_bind="no (strptime not found)"
 fi
 
 if test "x$with_libyajl" = "xyes"; then
   plugin_ceph="yes"
+  plugin_log_logstash="yes"
   plugin_sysevent="yes"
+  plugin_write_log="yes"
 fi
 
 if test "x$have_processor_info" = "xyes"; then
@@ -7070,18 +7174,24 @@ if test "x$with_libgps" = "xyes"; then
   plugin_gps="yes"
 fi
 
-plugin_grpc="yes"
 if test "x$GRPC_CPP_PLUGIN" = "x"; then
   plugin_grpc="no (grpc_cpp_plugin not found)"
+  plugin_open_telemetry="no (grpc_cpp_plugin not found)"
 fi
 if test "x$have_protoc3" != "xyes"; then
   plugin_grpc="no (protoc3 not found)"
+  plugin_open_telemetry="no (protoc3 not found)"
 fi
 if test "x$with_libprotobuf" != "xyes"; then
   plugin_grpc="no (libprotobuf not found)"
+  plugin_open_telemetry="no (libprotobuf not found)"
 fi
 if test "x$with_libgrpcpp" != "xyes"; then
   plugin_grpc="no (libgrpc++ not found)"
+  plugin_open_telemetry="no (libgrpc++ not found)"
+fi
+if test "x$protoc3_optional" = "xno"; then
+  plugin_open_telemetry="no (protoc does not support optional fields)"
 fi
 
 if test "x$have_getifaddrs" = "xyes"; then
@@ -7092,19 +7202,18 @@ if test "x$have_getloadavg" = "xyes"; then
   plugin_load="yes"
 fi
 
-if test "x$with_libyajl" = "xyes"; then
-  plugin_log_logstash="yes"
-fi
-
 if test "x$with_libperl" = "xyes" && test "x$c_cv_have_perl_ithreads" = "xyes"; then
   plugin_perl="yes"
 fi
 
 if test "x$have_protoc_c" = "xyes" && test "x$with_libprotobuf_c" = "xyes"; then
   plugin_pinba="yes"
-  if test "x$with_libmicrohttpd" = "xyes"; then
-    plugin_write_prometheus="yes"
-  fi
+fi
+
+if test "x$with_libmicrohttpd" = "xyes"; then
+  plugin_write_prometheus="yes"
+else
+  plugin_write_prometheus="no (libmicrohttpd not found)"
 fi
 
 # Mac OS X memory interface
@@ -7139,10 +7248,6 @@ if test "x$with_libpython" != "xno"; then
   plugin_python="yes"
 fi
 
-if test "x$with_sqlite3" = "xyes"; then
-  plugin_ras="yes"
-fi
-
 if test "x$with_libatasmart" = "xyes" && test "x$with_libudev" = "xyes"; then
   plugin_smart="yes"
 fi
@@ -7173,13 +7278,6 @@ fi
 
 if test "x$with_libxml2" = "xyes" && test "x$with_libvirt" = "xyes"; then
   plugin_virt="yes"
-else
-  plugin_virt="no"
-  if test "x$with_libvirt" != "xyes"; then
-    plugin_virt="$with_libvirt"
-  elif test "x$with_libxml2" != "xyes"; then
-    plugin_virt="$with_libxml2"
-  fi
 fi
 
 if test "x$with_libxenctrl" = "xyes"; then
@@ -7199,7 +7297,7 @@ m4_divert_once([HELP_ENABLE], [
 collectd plugins:])
 
 AC_ARG_ENABLE([all-plugins],
-  [AS_HELP_STRING([--enable-all-plugins], [enable all plugins @<:@default=yes@:>@])],
+  [AS_HELP_STRING([--enable-all-plugins], [enable all plugins @<:@default=auto@:>@])],
   [
      if test "x$enableval" = "xyes"; then
        enable_all_plugins="yes"
@@ -7212,16 +7310,148 @@ AC_ARG_ENABLE([all-plugins],
   [enable_all_plugins="auto"]
 )
 
+AC_ARG_ENABLE([compatibility-mode],
+  [AS_HELP_STRING([--enable-compatibility-mode], [enable v5 compatibility mode @<:@default=no@:>@])],
+  [
+     if test "x$enableval" = "xyes"; then
+       enable_compatibility_mode="yes"
+     else
+       enable_compatibility_mode="no"
+     fi
+  ],
+  [enable_compatibility_mode="no"]
+)
+
+################################################################################
+#                  Disable plugins not supported by collectd 6                 #
+################################################################################
+plugin_aggregation="no (collectd 6 support missing)"
+plugin_amqp="no (collectd 6 support missing)"
+plugin_amqp1="no (collectd 6 support missing)"
+plugin_barometer="no (collectd 6 support missing)"
+plugin_check_uptime="no (collectd 6 support missing)"
+plugin_csv="no (collectd 6 support missing)"
+plugin_curl_xml="no (collectd 6 support missing)"
+plugin_gmond="no (collectd 6 support missing)"
+plugin_grpc="no (collectd 6 support missing)"
+plugin_java="no (collectd 6 support missing)"
+plugin_match_empty_counter="no (collectd 6 support missing)"
+plugin_match_hashed="no (collectd 6 support missing)"
+plugin_match_regex="no (collectd 6 support missing)"
+plugin_match_timediff="no (collectd 6 support missing)"
+plugin_match_value="no (collectd 6 support missing)"
+plugin_modbus="no (collectd 6 support missing)"
+plugin_mqtt="no (collectd 6 support missing)"
+plugin_network="no (collectd 6 support missing)"
+plugin_openldap="no (collectd 6 support missing)"
+plugin_perl="no (collectd 6 support missing)"
+plugin_postgresql="no (collectd 6 support missing)"
+plugin_python="no (collectd 6 support missing)"
+plugin_redis="no (collectd 6 support missing)"
+plugin_rrdcached="no (collectd 6 support missing)"
+plugin_snmp="no (collectd 6 support missing)"
+plugin_snmp_agent="no (collectd 6 support missing)"
+plugin_statsd="no (collectd 6 support missing)"
+plugin_target_notification="no (collectd 6 support missing)"
+plugin_target_replace="no (collectd 6 support missing)"
+plugin_target_scale="no (collectd 6 support missing)"
+plugin_target_set="no (collectd 6 support missing)"
+plugin_target_v5upgrade="no (collectd 6 support missing)"
+plugin_threshold="no (collectd 6 support missing)"
+plugin_write_graphite="no (collectd 6 support missing)"
+plugin_write_kafka="no (collectd 6 support missing)"
+plugin_write_mongodb="no (collectd 6 support missing)"
+plugin_write_riemann="no (collectd 6 support missing)"
+plugin_write_sensu="no (collectd 6 support missing)"
+plugin_write_syslog="no (collectd 6 support missing)"
+plugin_write_tsdb="no (collectd 6 support missing)"
+
+if test "x$enable_compatibility_mode" = "xno"; then
+	plugin_apache="no (requires v5 compatibility mode)"
+	plugin_apcups="no (requires v5 compatibility mode)"
+	plugin_apple_sensors="no (requires v5 compatibility mode)"
+	plugin_battery="no (requires v5 compatibility mode)"
+	plugin_bind="no (requires v5 compatibility mode)"
+	plugin_capabilities="no (requires v5 compatibility mode)"
+	plugin_ceph="no (requires v5 compatibility mode)"
+	plugin_cgroups="no (requires v5 compatibility mode)"
+	plugin_connectivity="no (requires v5 compatibility mode)"
+	plugin_conntrack="no (requires v5 compatibility mode)"
+	plugin_cpufreq="no (requires v5 compatibility mode)"
+	plugin_curl="no (requires v5 compatibility mode)"
+	plugin_curl_json="no (requires v5 compatibility mode)"
+	plugin_dbi="no (requires v5 compatibility mode)"
+	plugin_dns="no (requires v5 compatibility mode)"
+	plugin_dpdkevents="no (requires v5 compatibility mode)"
+	plugin_dpdkstat="no (requires v5 compatibility mode)"
+	plugin_dpdk_telemetry="no (requires v5 compatibility mode)"
+	plugin_drbd="no (requires v5 compatibility mode)"
+	plugin_email="no (requires v5 compatibility mode)"
+	plugin_fhcount="no (requires v5 compatibility mode)"
+	plugin_filecount="no (requires v5 compatibility mode)"
+	plugin_fscache="no (requires v5 compatibility mode)"
+	plugin_gps="no (requires v5 compatibility mode)"
+	plugin_hddtemp="no (requires v5 compatibility mode)"
+	plugin_hugepages="no (requires v5 compatibility mode)"
+	plugin_intel_rdt="no (requires v5 compatibility mode)"
+	plugin_ipmi="no (requires v5 compatibility mode)"
+	plugin_iptables="no (requires v5 compatibility mode)"
+	plugin_ipvs="no (requires v5 compatibility mode)"
+	plugin_madwifi="no (requires v5 compatibility mode)"
+	plugin_mbmon="no (requires v5 compatibility mode)"
+	plugin_mcelog="no (requires v5 compatibility mode)"
+	plugin_md="no (requires v5 compatibility mode)"
+	plugin_memcached="no (requires v5 compatibility mode)"
+	plugin_multimeter="no (requires v5 compatibility mode)"
+	plugin_mysql="no (requires v5 compatibility mode)"
+	plugin_netlink="no (requires v5 compatibility mode)"
+	plugin_nfs="no (requires v5 compatibility mode)"
+	plugin_nginx="no (requires v5 compatibility mode)"
+	plugin_ntpd="no (requires v5 compatibility mode)"
+	plugin_numa="no (requires v5 compatibility mode)"
+	plugin_nut="no (requires v5 compatibility mode)"
+	plugin_olsrd="no (requires v5 compatibility mode)"
+	plugin_onewire="no (requires v5 compatibility mode)"
+	plugin_openvpn="no (requires v5 compatibility mode)"
+	plugin_ovs_events="no (requires v5 compatibility mode)"
+	plugin_ovs_stats="no (requires v5 compatibility mode)"
+	plugin_pinba="no (requires v5 compatibility mode)"
+	plugin_powerdns="no (requires v5 compatibility mode)"
+	plugin_procevent="no (requires v5 compatibility mode)"
+	plugin_sensors="no (requires v5 compatibility mode)"
+	plugin_serial="no (requires v5 compatibility mode)"
+	plugin_smart="no (requires v5 compatibility mode)"
+	plugin_synproxy="no (requires v5 compatibility mode)"
+	plugin_table="no (requires v5 compatibility mode)"
+	plugin_tail_csv="no (requires v5 compatibility mode)"
+	plugin_tape="no (requires v5 compatibility mode)"
+	plugin_tcpconns="no (requires v5 compatibility mode)"
+	plugin_teamspeak2="no (requires v5 compatibility mode)"
+	plugin_ted="no (requires v5 compatibility mode)"
+	plugin_thermal="no (requires v5 compatibility mode)"
+	plugin_tokyotyrant="no (requires v5 compatibility mode)"
+	plugin_turbostat="no (requires v5 compatibility mode)"
+	plugin_ubi="no (requires v5 compatibility mode)"
+	plugin_varnish="no (requires v5 compatibility mode)"
+	plugin_virt="no (requires v5 compatibility mode)"
+	plugin_vmem="no (requires v5 compatibility mode)"
+	plugin_vserver="no (requires v5 compatibility mode)"
+	plugin_wireless="no (requires v5 compatibility mode)"
+	plugin_xencpu="no (requires v5 compatibility mode)"
+	plugin_zfs_arc="no (requires v5 compatibility mode)"
+	plugin_zone="no (requires v5 compatibility mode)"
+	plugin_zookeeper="no (requires v5 compatibility mode)"
+fi
+
 m4_divert_once([HELP_ENABLE], [])
 
-AC_PLUGIN([aggregation],         [yes],                       [Aggregation plugin])
-AC_PLUGIN([amqp],                [$with_librabbitmq],         [AMQP output plugin])
-AC_PLUGIN([amqp1],               [$with_libqpid_proton],      [AMQP 1.0 output plugin])
-AC_PLUGIN([apache],              [$with_libcurl],             [Apache httpd statistics])
-AC_PLUGIN([apcups],              [yes],                       [Statistics of UPSes by APC])
-AC_PLUGIN([apple_sensors],       [$with_libiokit],            [Apple hardware sensors])
-AC_PLUGIN([aquaero],             [$with_libaquaero5],         [Aquaero hardware sensors])
-AC_PLUGIN([ascent],              [$plugin_ascent],            [AscentEmu player statistics])
+AC_PLUGIN([aggregation],         [$plugin_aggregation],       [Aggregation plugin])
+AC_PLUGIN([amqp],                [$plugin_amqp],              [AMQP output plugin])
+AC_PLUGIN([amqp1],               [$plugin_amqp1],             [AMQP 1.0 output plugin])
+AC_PLUGIN([apache],              [$plugin_apache],            [Apache httpd statistics])
+AC_PLUGIN([apcups],              [$plugin_apcups],            [Statistics of UPSes by APC])
+AC_PLUGIN([apple_sensors],       [$plugin_apple_sensors],     [Apple hardware sensors])
+AC_PLUGIN([aquaero],             [$plugin_aquaero],           [Aquaero hardware sensors])
 AC_PLUGIN([barometer],           [$plugin_barometer],         [Barometer sensor on I2C])
 AC_PLUGIN([battery],             [$plugin_battery],           [Battery statistics])
 AC_PLUGIN([bind],                [$plugin_bind],              [ISC Bind nameserver statistics])
@@ -7229,171 +7459,169 @@ AC_PLUGIN([buddyinfo],           [$plugin_buddyinfo],         [buddyinfo statist
 AC_PLUGIN([capabilities],        [$plugin_capabilities],      [Platform static capabilities])
 AC_PLUGIN([ceph],                [$plugin_ceph],              [Ceph daemon statistics])
 AC_PLUGIN([cgroups],             [$plugin_cgroups],           [CGroups CPU usage accounting])
-AC_PLUGIN([chrony],              [yes],                       [Chrony statistics])
-AC_PLUGIN([check_uptime],        [yes],                       [Notify about uptime reset])
+AC_PLUGIN([chrony],              [$plugin_chrony],            [Chrony statistics])
+AC_PLUGIN([check_uptime],        [$plugin_check_uptime],      [Notify about uptime reset])
 AC_PLUGIN([connectivity],        [$plugin_connectivity],      [Network interface up/down events])
 AC_PLUGIN([conntrack],           [$plugin_conntrack],         [nf_conntrack statistics])
 AC_PLUGIN([contextswitch],       [$plugin_contextswitch],     [context switch statistics])
 AC_PLUGIN([cpu],                 [$plugin_cpu],               [CPU usage statistics])
 AC_PLUGIN([cpufreq],             [$plugin_cpufreq],           [CPU frequency statistics])
 AC_PLUGIN([cpusleep],            [$plugin_cpusleep],          [CPU sleep statistics])
-AC_PLUGIN([csv],                 [yes],                       [CSV output plugin])
-AC_PLUGIN([curl],                [$with_libcurl],             [CURL generic web statistics])
+AC_PLUGIN([csv],                 [$plugin_csv],               [CSV output plugin])
+AC_PLUGIN([curl],                [$plugin_curl],              [CURL generic web statistics])
 AC_PLUGIN([curl_json],           [$plugin_curl_json],         [CouchDB statistics])
 AC_PLUGIN([curl_xml],            [$plugin_curl_xml],          [CURL generic xml statistics])
-AC_PLUGIN([dbi],                 [$with_libdbi],              [General database statistics])
-AC_PLUGIN([dcpmm],               [$with_libpmwapi],           [Intel(R) Optane(TM) DC Persistent Memory performance and health statistics])
+AC_PLUGIN([dbi],                 [$plugin_dbi],               [General database statistics])
+AC_PLUGIN([dcpmm],               [$plugin_dcpmm],             [Intel(R) Optane(TM) DC Persistent Memory performance and health statistics])
 AC_PLUGIN([df],                  [$plugin_df],                [Filesystem usage statistics])
 AC_PLUGIN([disk],                [$plugin_disk],              [Disk usage statistics])
-AC_PLUGIN([dns],                 [$with_libpcap],             [DNS traffic analysis])
+AC_PLUGIN([dns],                 [$plugin_dns],               [DNS traffic analysis])
 AC_PLUGIN([dpdkevents],          [$plugin_dpdkevents],        [Events from DPDK])
 AC_PLUGIN([dpdkstat],            [$plugin_dpdkstat],          [Stats from DPDK])
 AC_PLUGIN([dpdk_telemetry],      [$plugin_dpdk_telemetry],    [Metrics from DPDK Telemetry])
 AC_PLUGIN([drbd],                [$plugin_drbd],              [DRBD statistics])
-AC_PLUGIN([email],               [yes],                       [EMail statistics])
+AC_PLUGIN([email],               [$plugin_email],             [EMail statistics])
 AC_PLUGIN([entropy],             [$plugin_entropy],           [Entropy statistics])
-AC_PLUGIN([epics],               [$with_epics_base],          [EPICS CA plugin])
 AC_PLUGIN([ethstat],             [$plugin_ethstat],           [Stats from NIC driver])
-AC_PLUGIN([exec],                [yes],                       [Execution of external programs])
+AC_PLUGIN([exec],                [$plugin_exec],              [Execution of external programs])
 AC_PLUGIN([fhcount],             [$plugin_fhcount],           [File handles statistics])
-AC_PLUGIN([filecount],           [yes],                       [Count files in directories])
+AC_PLUGIN([filecount],           [$plugin_filecount],         [Count files in directories])
 AC_PLUGIN([fscache],             [$plugin_fscache],           [fscache statistics])
-AC_PLUGIN([gmond],               [$with_libganglia],          [Ganglia plugin])
+AC_PLUGIN([gmond],               [$plugin_gmond],             [Ganglia plugin])
 AC_PLUGIN([gps],                 [$plugin_gps],               [GPS plugin])
-AC_PLUGIN([gpu_nvidia],          [$with_cuda],                [NVIDIA GPU plugin])
+AC_PLUGIN([gpu_nvidia],          [$plugin_gpu_nvidia],        [NVIDIA GPU plugin])
+AC_PLUGIN([gpu_sysman],          [$plugin_gpu_sysman],        [Intel GPU plugin])
 AC_PLUGIN([grpc],                [$plugin_grpc],              [gRPC plugin])
-AC_PLUGIN([hddtemp],             [yes],                       [Query hddtempd])
+AC_PLUGIN([hddtemp],             [$plugin_hddtemp],           [Query hddtempd])
 AC_PLUGIN([hugepages],           [$plugin_hugepages],         [Hugepages statistics])
 AC_PLUGIN([infiniband],          [$plugin_infiniband],        [Infiniband statistics])
-AC_PLUGIN([intel_pmu],           [$with_libjevents],          [Intel performance monitor plugin])
-AC_PLUGIN([intel_rdt],           [$with_libpqos],             [Intel RDT monitor plugin])
+AC_PLUGIN([intel_pmu],           [$plugin_intel_pmu],         [Intel performance monitor plugin])
+AC_PLUGIN([intel_rdt],           [$plugin_intel_rdt],         [Intel RDT monitor plugin])
 AC_PLUGIN([interface],           [$plugin_interface],         [Interface traffic statistics])
 AC_PLUGIN([ipc],                 [$plugin_ipc],               [IPC statistics])
 AC_PLUGIN([ipmi],                [$plugin_ipmi],              [IPMI sensor statistics])
-AC_PLUGIN([iptables],            [$with_libiptc],             [IPTables rule counters])
+AC_PLUGIN([iptables],            [$plugin_iptables],          [IPTables rule counters])
 AC_PLUGIN([ipstats],             [$plugin_ipstats],           [IP packet statistics])
 AC_PLUGIN([ipvs],                [$plugin_ipvs],              [IPVS connection statistics])
 AC_PLUGIN([irq],                 [$plugin_irq],               [IRQ statistics])
-AC_PLUGIN([java],                [$with_java],                [Embed the Java Virtual Machine])
+AC_PLUGIN([java],                [$plugin_java],              [Embed the Java Virtual Machine])
 AC_PLUGIN([load],                [$plugin_load],              [System load])
 AC_PLUGIN([log_logstash],        [$plugin_log_logstash],      [Logstash json_event compatible logging])
-AC_PLUGIN([logfile],             [yes],                       [File logging plugin])
-AC_PLUGIN([logparser],           [yes],                       [Log parsing plugin])
-AC_PLUGIN([lpar],                [$with_perfstat],            [AIX logical partitions statistics])
-AC_PLUGIN([lua],                 [$with_liblua],              [Lua plugin])
-AC_PLUGIN([madwifi],             [$have_linux_wireless_h],    [Madwifi wireless statistics])
-AC_PLUGIN([match_empty_counter], [yes],                       [The empty counter match])
-AC_PLUGIN([match_hashed],        [yes],                       [The hashed match])
-AC_PLUGIN([match_regex],         [yes],                       [The regex match])
-AC_PLUGIN([match_timediff],      [yes],                       [The timediff match])
-AC_PLUGIN([match_value],         [yes],                       [The value match])
-AC_PLUGIN([mbmon],               [yes],                       [Query mbmond])
+AC_PLUGIN([logfile],             [$plugin_logfile],           [File logging plugin])
+AC_PLUGIN([logparser],           [$plugin_logparser],         [Log parsing plugin])
+AC_PLUGIN([lpar],                [$plugin_lpar],              [AIX logical partitions statistics])
+AC_PLUGIN([lua],                 [$plugin_lua],               [Lua plugin])
+AC_PLUGIN([madwifi],             [$plugin_madwifi],           [Madwifi wireless statistics])
+AC_PLUGIN([match_empty_counter], [$plugin_match_empty_counter],[The empty counter match])
+AC_PLUGIN([match_hashed],        [$plugin_match_hashed],      [The hashed match])
+AC_PLUGIN([match_regex],         [$plugin_match_regex],       [The regex match])
+AC_PLUGIN([match_timediff],      [$plugin_match_timediff],    [The timediff match])
+AC_PLUGIN([match_value],         [$plugin_match_value],       [The value match])
+AC_PLUGIN([mbmon],               [$plugin_mbmon],             [Query mbmond])
 AC_PLUGIN([mcelog],              [$plugin_mcelog],            [Machine Check Exceptions notifications])
-AC_PLUGIN([md],                  [$have_linux_raid_md_u_h],   [md (Linux software RAID) devices])
+AC_PLUGIN([md],                  [$plugin_md],                [md (Linux software RAID) devices])
 AC_PLUGIN([mdevents],            [$plugin_mdevents],          [Events from md (Linux Software RAID) devices])
-AC_PLUGIN([memcachec],           [$with_libmemcached],        [memcachec statistics])
-AC_PLUGIN([memcached],           [yes],                       [memcached statistics])
+AC_PLUGIN([memcachec],           [$plugin_memcachec],         [memcachec statistics])
+AC_PLUGIN([memcached],           [$plugin_memcached],         [memcached statistics])
 AC_PLUGIN([memory],              [$plugin_memory],            [Memory usage])
-AC_PLUGIN([mic],                 [$with_mic],                 [Intel Many Integrated Core stats])
-AC_PLUGIN([modbus],              [$with_libmodbus],           [Modbus plugin])
-AC_PLUGIN([mqtt],                [$with_libmosquitto],        [MQTT output plugin])
+AC_PLUGIN([mic],                 [$plugin_mic],               [Intel Many Integrated Core stats])
+AC_PLUGIN([modbus],              [$plugin_modbus],            [Modbus plugin])
+AC_PLUGIN([mqtt],                [$plugin_mqtt],              [MQTT output plugin])
 AC_PLUGIN([mmc],                 [$plugin_mmc],               [MMC statistics])
 AC_PLUGIN([multimeter],          [$plugin_multimeter],        [Read multimeter values])
-AC_PLUGIN([mysql],               [$with_libmysql],            [MySQL statistics])
-AC_PLUGIN([netapp],              [$with_libnetapp],           [NetApp plugin])
-AC_PLUGIN([netlink],             [$with_libmnl],              [Enhanced Linux network statistics])
+AC_PLUGIN([mysql],               [$plugin_mysql],             [MySQL statistics])
+AC_PLUGIN([netapp],              [$plugin_netapp],            [NetApp plugin])
+AC_PLUGIN([netlink],             [$plugin_netlink],           [Enhanced Linux network statistics])
 AC_PLUGIN([netstat_udp],         [$plugin_netstat_udp],       [UDP network statistics])
-AC_PLUGIN([network],             [yes],                       [Network communication plugin])
+AC_PLUGIN([network],             [$plugin_network],           [Network communication plugin])
 AC_PLUGIN([nfs],                 [$plugin_nfs],               [NFS statistics])
-AC_PLUGIN([nginx],               [$with_libcurl],             [nginx statistics])
-AC_PLUGIN([notify_desktop],      [$with_libnotify],           [Desktop notifications])
-AC_PLUGIN([notify_email],        [$with_libesmtp],            [Email notifier])
-AC_PLUGIN([notify_nagios],       [yes],                       [Nagios notification plugin])
-AC_PLUGIN([ntpd],                [yes],                       [NTPd statistics])
+AC_PLUGIN([nginx],               [$plugin_nginx],             [nginx statistics])
+AC_PLUGIN([notify_desktop],      [$plugin_notify_desktop],    [Desktop notifications])
+AC_PLUGIN([notify_email],        [$plugin_notify_email],      [Email notifier])
+AC_PLUGIN([notify_nagios],       [$plugin_notify_nagios],     [Nagios notification plugin])
+AC_PLUGIN([ntpd],                [$plugin_ntpd],              [NTPd statistics])
 AC_PLUGIN([numa],                [$plugin_numa],              [NUMA virtual memory statistics])
-AC_PLUGIN([nut],                 [$with_libupsclient],        [Network UPS tools statistics])
-AC_PLUGIN([olsrd],               [yes],                       [olsrd statistics])
-AC_PLUGIN([onewire],             [$with_libowcapi],           [OneWire sensor statistics])
-AC_PLUGIN([openldap],            [$with_libldap],             [OpenLDAP statistics])
-AC_PLUGIN([openvpn],             [yes],                       [OpenVPN client statistics])
-AC_PLUGIN([oracle],              [$with_oracle],              [Oracle plugin])
+AC_PLUGIN([nut],                 [$plugin_nut],               [Network UPS tools statistics])
+AC_PLUGIN([olsrd],               [$plugin_olsrd],             [olsrd statistics])
+AC_PLUGIN([onewire],             [$plugin_onewire],           [OneWire sensor statistics])
+AC_PLUGIN([openldap],            [$plugin_openldap],          [OpenLDAP statistics])
+AC_PLUGIN([openvpn],             [$plugin_openvpn],           [OpenVPN client statistics])
+AC_PLUGIN([open_telemetry],      [$plugin_open_telemetry],    [OpenTelemetry exporter/receiver])
+AC_PLUGIN([oracle],              [$plugin_oracle],            [Oracle plugin])
 AC_PLUGIN([ovs_events],          [$plugin_ovs_events],        [OVS events plugin])
 AC_PLUGIN([ovs_stats],           [$plugin_ovs_stats],         [OVS statistics plugin])
 AC_PLUGIN([pcie_errors],         [$plugin_pcie_errors],       [PCIe errors plugin])
 AC_PLUGIN([perl],                [$plugin_perl],              [Embed a Perl interpreter])
-AC_PLUGIN([pf],                  [$have_net_pfvar_h],         [BSD packet filter (PF) statistics])
+AC_PLUGIN([pf],                  [$plugin_pf],                [BSD packet filter (PF) statistics])
 # FIXME: Check for libevent, too.
 AC_PLUGIN([pinba],               [$plugin_pinba],             [Pinba statistics])
-AC_PLUGIN([ping],                [$with_liboping],            [Network latency statistics])
-AC_PLUGIN([postgresql],          [$with_libpq],               [PostgreSQL database statistics])
-AC_PLUGIN([powerdns],            [yes],                       [PowerDNS statistics])
+AC_PLUGIN([ping],                [$plugin_ping],              [Network latency statistics])
+AC_PLUGIN([postgresql],          [$plugin_postgresql],        [PostgreSQL database statistics])
+AC_PLUGIN([powerdns],            [$plugin_powerdns],          [PowerDNS statistics])
 AC_PLUGIN([processes],           [$plugin_processes],         [Process statistics])
 AC_PLUGIN([procevent],           [$plugin_procevent],         [Process event (start, stop) statistics])
 AC_PLUGIN([protocols],           [$plugin_protocols],         [Protocol (IP, TCP, ...) statistics])
 AC_PLUGIN([python],              [$plugin_python],            [Embed a Python interpreter])
-AC_PLUGIN([ras],                 [$plugin_ras],               [RAS plugin])
-AC_PLUGIN([redfish],             [$with_libredfish],          [Redfish plugin])
-AC_PLUGIN([redis],               [$with_libhiredis],          [Redis plugin])
-AC_PLUGIN([routeros],            [$with_librouteros],         [RouterOS plugin])
-AC_PLUGIN([rrdcached],           [$librrd_rrdc_update],       [RRDTool output plugin])
-AC_PLUGIN([rrdtool],             [$with_librrd],              [RRDTool output plugin])
-AC_PLUGIN([sensors],             [$with_libsensors],          [lm_sensors statistics])
+AC_PLUGIN([redfish],             [$plugin_redfish],           [Redfish plugin])
+AC_PLUGIN([redis],               [$plugin_redis],             [Redis plugin])
+AC_PLUGIN([routeros],            [$plugin_routeros],          [RouterOS plugin])
+AC_PLUGIN([rrdcached],           [$plugin_rrdcached],         [RRDTool output plugin])
+AC_PLUGIN([rrdtool],             [$plugin_rrdtool],           [RRDTool output plugin])
+AC_PLUGIN([sensors],             [$plugin_sensors],           [lm_sensors statistics])
 AC_PLUGIN([serial],              [$plugin_serial],            [serial port traffic])
-AC_PLUGIN([sigrok],              [$with_libsigrok],           [sigrok acquisition sources])
-AC_PLUGIN([slurm],               [$with_libslurm],            [SLURM jobs and nodes status])
+AC_PLUGIN([sigrok],              [$plugin_sigrok],            [sigrok acquisition sources])
+AC_PLUGIN([slurm],               [$plugin_slurm],             [SLURM jobs and nodes status])
 AC_PLUGIN([smart],               [$plugin_smart],             [SMART statistics])
-AC_PLUGIN([snmp],                [$with_libnetsnmp],          [SNMP querying plugin])
-AC_PLUGIN([snmp_agent],          [$with_libnetsnmpagent],     [SNMP agent plugin])
-AC_PLUGIN([statsd],              [yes],                       [StatsD plugin])
+AC_PLUGIN([snmp],                [$plugin_snmp],              [SNMP querying plugin])
+AC_PLUGIN([snmp_agent],          [$plugin_snmp_agent],        [SNMP agent plugin])
+AC_PLUGIN([statsd],              [$plugin_statsd],            [StatsD plugin])
 AC_PLUGIN([swap],                [$plugin_swap],              [Swap usage statistics])
 AC_PLUGIN([synproxy],            [$plugin_synproxy],          [Synproxy stats plugin])
 AC_PLUGIN([sysevent],            [$plugin_sysevent],          [rsyslog events])
-AC_PLUGIN([syslog],              [$have_syslog],              [Syslog logging plugin])
-AC_PLUGIN([table],               [yes],                       [Parsing of tabular data])
-AC_PLUGIN([tail],                [yes],                       [Parsing of logfiles])
-AC_PLUGIN([tail_csv],            [yes],                       [Parsing of CSV files])
+AC_PLUGIN([syslog],              [$plugin_syslog],            [Syslog logging plugin])
+AC_PLUGIN([table],               [$plugin_table],             [Parsing of tabular data])
+AC_PLUGIN([tail],                [$plugin_tail],              [Parsing of logfiles])
+AC_PLUGIN([tail_csv],            [$plugin_tail_csv],          [Parsing of CSV files])
 AC_PLUGIN([tape],                [$plugin_tape],              [Tape drive statistics])
-AC_PLUGIN([target_notification], [yes],                       [The notification target])
-AC_PLUGIN([target_replace],      [yes],                       [The replace target])
-AC_PLUGIN([target_scale],        [yes],                       [The scale target])
-AC_PLUGIN([target_set],          [yes],                       [The set target])
-AC_PLUGIN([target_v5upgrade],    [yes],                       [The v5upgrade target])
+AC_PLUGIN([target_notification], [$plugin_target_notification],[The notification target])
+AC_PLUGIN([target_replace],      [$plugin_target_replace],    [The replace target])
+AC_PLUGIN([target_scale],        [$plugin_target_scale],      [The scale target])
+AC_PLUGIN([target_set],          [$plugin_target_set],        [The set target])
+AC_PLUGIN([target_v5upgrade],    [$plugin_target_v5upgrade],  [The v5upgrade target])
 AC_PLUGIN([tcpconns],            [$plugin_tcpconns],          [TCP connection statistics])
-AC_PLUGIN([teamspeak2],          [yes],                       [TeamSpeak2 server statistics])
+AC_PLUGIN([teamspeak2],          [$plugin_teamspeak2],        [TeamSpeak2 server statistics])
 AC_PLUGIN([ted],                 [$plugin_ted],               [Read The Energy Detective values])
 AC_PLUGIN([thermal],             [$plugin_thermal],           [Linux ACPI thermal zone statistics])
-AC_PLUGIN([threshold],           [yes],                       [Threshold checking plugin])
-AC_PLUGIN([tokyotyrant],         [$with_libtokyotyrant],      [TokyoTyrant database statistics])
+AC_PLUGIN([threshold],           [$plugin_threshold],         [Threshold checking plugin])
+AC_PLUGIN([tokyotyrant],         [$plugin_tokyotyrant],       [TokyoTyrant database statistics])
 AC_PLUGIN([turbostat],           [$plugin_turbostat],         [Advanced statistic on Intel cpu states])
 AC_PLUGIN([ubi],                 [$plugin_ubi],               [UBIFS statistics])
-AC_PLUGIN([unixsock],            [yes],                       [Unixsock communication plugin])
+AC_PLUGIN([unixsock],            [$plugin_unixsock],          [Unixsock communication plugin])
 AC_PLUGIN([uptime],              [$plugin_uptime],            [Uptime statistics])
 AC_PLUGIN([users],               [$plugin_users],             [User statistics])
-AC_PLUGIN([uuid],                [yes],                       [UUID as hostname plugin])
-AC_PLUGIN([varnish],             [$with_libvarnish],          [Varnish cache statistics])
+AC_PLUGIN([uuid],                [$plugin_uuid],              [UUID as hostname plugin])
+AC_PLUGIN([varnish],             [$plugin_varnish],           [Varnish cache statistics])
 AC_PLUGIN([virt],                [$plugin_virt],              [Virtual machine statistics])
 AC_PLUGIN([vmem],                [$plugin_vmem],              [Virtual memory statistics])
 AC_PLUGIN([vserver],             [$plugin_vserver],           [Linux VServer statistics])
 AC_PLUGIN([wireless],            [$plugin_wireless],          [Wireless statistics])
-AC_PLUGIN([write_graphite],      [yes],                       [Graphite / Carbon output plugin])
-AC_PLUGIN([write_homeassistant], [$with_libmosquitto],        [Home Assistant MQTT discovery output plugin])
-AC_PLUGIN([write_http],          [$with_libcurl],             [HTTP output plugin])
-AC_PLUGIN([write_influxdb_udp],  [yes],                       [Influxdb udp output plugin])
-AC_PLUGIN([write_kafka],         [$with_librdkafka],          [Kafka output plugin])
-AC_PLUGIN([write_log],           [yes],                       [Log output plugin])
-AC_PLUGIN([write_mongodb],       [$with_libmongoc],           [MongoDB output plugin])
+AC_PLUGIN([write_graphite],      [$plugin_write_graphite],    [Graphite / Carbon output plugin])
+AC_PLUGIN([write_http],          [$plugin_write_http],        [HTTP output plugin])
+AC_PLUGIN([write_influxdb_udp],  [$plugin_write_influxdb_udp],[Influxdb udp output plugin])
+AC_PLUGIN([write_kafka],         [$plugin_write_kafka],       [Kafka output plugin])
+AC_PLUGIN([write_log],           [$plugin_write_log],         [Log output plugin])
+AC_PLUGIN([write_mongodb],       [$plugin_write_mongodb],     [MongoDB output plugin])
 AC_PLUGIN([write_prometheus],    [$plugin_write_prometheus],  [Prometheus write plugin])
-AC_PLUGIN([write_redis],         [$with_libhiredis],          [Redis output plugin])
-AC_PLUGIN([write_riemann],       [$with_libriemann_client],   [Riemann output plugin])
-AC_PLUGIN([write_sensu],         [yes],                       [Sensu output plugin])
+AC_PLUGIN([write_redis],         [$plugin_write_redis],       [Redis output plugin])
+AC_PLUGIN([write_riemann],       [$plugin_write_riemann],     [Riemann output plugin])
+AC_PLUGIN([write_sensu],         [$plugin_write_sensu],       [Sensu output plugin])
 AC_PLUGIN([write_stackdriver],   [$plugin_write_stackdriver], [Google Stackdriver Monitoring output plugin])
-AC_PLUGIN([write_syslog],        [yes],                       [Syslog output plugin])
-AC_PLUGIN([write_tsdb],          [yes],                       [TSDB output plugin])
+AC_PLUGIN([write_syslog],        [$plugin_write_syslog],      [Syslog output plugin])
+AC_PLUGIN([write_tsdb],          [$plugin_write_tsdb],        [TSDB output plugin])
 AC_PLUGIN([xencpu],              [$plugin_xencpu],            [Xen Host CPU usage])
-AC_PLUGIN([xmms],                [$with_libxmms],             [XMMS statistics])
 AC_PLUGIN([zfs_arc],             [$plugin_zfs_arc],           [ZFS ARC statistics])
 AC_PLUGIN([zone],                [$plugin_zone],              [Solaris container statistics])
-AC_PLUGIN([zookeeper],           [yes],                       [Zookeeper statistics])
+AC_PLUGIN([zookeeper],           [$plugin_zookeeper],         [Zookeeper statistics])
 
 dnl Default configuration file
 # Load either syslog or logfile
@@ -7587,7 +7815,6 @@ AC_MSG_RESULT([    YACC  . . . . . . . . $YACC])
 AC_MSG_RESULT([    YFLAGS  . . . . . . . $YFLAGS])
 AC_MSG_RESULT()
 AC_MSG_RESULT([  Libraries:])
-AC_MSG_RESULT([    epics . . . . . . . . $with_epics_base])
 AC_MSG_RESULT([    intel mic . . . . . . $with_mic])
 AC_MSG_RESULT([    libaquaero5 . . . . . $with_libaquaero5])
 AC_MSG_RESULT([    libatasmart . . . . . $with_libatasmart])
@@ -7652,8 +7879,8 @@ AC_MSG_RESULT([    libvarnish  . . . . . $with_libvarnish])
 AC_MSG_RESULT([    libvirt . . . . . . . $with_libvirt])
 AC_MSG_RESULT([    libxenctrl  . . . . . $with_libxenctrl])
 AC_MSG_RESULT([    libxml2 . . . . . . . $with_libxml2])
-AC_MSG_RESULT([    libxmms . . . . . . . $with_libxmms])
 AC_MSG_RESULT([    libyajl . . . . . . . $with_libyajl])
+AC_MSG_RESULT([    libze_loader. . . . . $with_level_zero])
 AC_MSG_RESULT([    oracle  . . . . . . . $with_oracle])
 AC_MSG_RESULT([    protobuf-c  . . . . . $have_protoc_c])
 AC_MSG_RESULT([    protoc 3  . . . . . . $have_protoc3])
@@ -7673,7 +7900,6 @@ AC_MSG_RESULT([    apache  . . . . . . . $enable_apache])
 AC_MSG_RESULT([    apcups  . . . . . . . $enable_apcups])
 AC_MSG_RESULT([    apple_sensors . . . . $enable_apple_sensors])
 AC_MSG_RESULT([    aquaero . . . . . . . $enable_aquaero])
-AC_MSG_RESULT([    ascent  . . . . . . . $enable_ascent])
 AC_MSG_RESULT([    barometer . . . . . . $enable_barometer])
 AC_MSG_RESULT([    battery . . . . . . . $enable_battery])
 AC_MSG_RESULT([    bind  . . . . . . . . $enable_bind])
@@ -7705,7 +7931,6 @@ AC_MSG_RESULT([    drbd  . . . . . . . . $enable_drbd])
 AC_MSG_RESULT([    email . . . . . . . . $enable_email])
 AC_MSG_RESULT([    entropy . . . . . . . $enable_entropy])
 AC_MSG_RESULT([    ethstat . . . . . . . $enable_ethstat])
-AC_MSG_RESULT([    epics . . . . . . . . $enable_epics])
 AC_MSG_RESULT([    exec  . . . . . . . . $enable_exec])
 AC_MSG_RESULT([    fhcount . . . . . . . $enable_fhcount])
 AC_MSG_RESULT([    filecount . . . . . . $enable_filecount])
@@ -7713,6 +7938,7 @@ AC_MSG_RESULT([    fscache . . . . . . . $enable_fscache])
 AC_MSG_RESULT([    gmond . . . . . . . . $enable_gmond])
 AC_MSG_RESULT([    gps . . . . . . . . . $enable_gps])
 AC_MSG_RESULT([    gpu_nvidia  . . . . . $enable_gpu_nvidia])
+AC_MSG_RESULT([    gpu_sysman  . . . . . $enable_gpu_sysman])
 AC_MSG_RESULT([    grpc  . . . . . . . . $enable_grpc])
 AC_MSG_RESULT([    hddtemp . . . . . . . $enable_hddtemp])
 AC_MSG_RESULT([    hugepages . . . . . . $enable_hugepages])
@@ -7767,6 +7993,7 @@ AC_MSG_RESULT([    nut . . . . . . . . . $enable_nut])
 AC_MSG_RESULT([    olsrd . . . . . . . . $enable_olsrd])
 AC_MSG_RESULT([    onewire . . . . . . . $enable_onewire])
 AC_MSG_RESULT([    openldap  . . . . . . $enable_openldap])
+AC_MSG_RESULT([    open_telemetry  . . . $enable_open_telemetry])
 AC_MSG_RESULT([    openvpn . . . . . . . $enable_openvpn])
 AC_MSG_RESULT([    oracle  . . . . . . . $enable_oracle])
 AC_MSG_RESULT([    ovs_events  . . . . . $enable_ovs_events])
@@ -7782,7 +8009,6 @@ AC_MSG_RESULT([    processes . . . . . . $enable_processes])
 AC_MSG_RESULT([    procevent . . . . . . $enable_procevent])
 AC_MSG_RESULT([    protocols . . . . . . $enable_protocols])
 AC_MSG_RESULT([    python  . . . . . . . $enable_python])
-AC_MSG_RESULT([    ras . . . . . . . . . $enable_ras])
 AC_MSG_RESULT([    redfish . . . . . . . $enable_redfish])
 AC_MSG_RESULT([    redis . . . . . . . . $enable_redis])
 AC_MSG_RESULT([    routeros  . . . . . . $enable_routeros])
@@ -7827,7 +8053,6 @@ AC_MSG_RESULT([    vmem  . . . . . . . . $enable_vmem])
 AC_MSG_RESULT([    vserver . . . . . . . $enable_vserver])
 AC_MSG_RESULT([    wireless  . . . . . . $enable_wireless])
 AC_MSG_RESULT([    write_graphite  . . . $enable_write_graphite])
-AC_MSG_RESULT([    write_homeassistant . $enable_write_homeassistant])
 AC_MSG_RESULT([    write_http  . . . . . $enable_write_http])
 AC_MSG_RESULT([    write_influxdb_udp. . $enable_write_influxdb_udp])
 AC_MSG_RESULT([    write_kafka . . . . . $enable_write_kafka])
@@ -7841,7 +8066,6 @@ AC_MSG_RESULT([    write_stackdriver . . $enable_write_stackdriver])
 AC_MSG_RESULT([    write_syslog . .  . . $enable_write_syslog])
 AC_MSG_RESULT([    write_tsdb  . . . . . $enable_write_tsdb])
 AC_MSG_RESULT([    xencpu  . . . . . . . $enable_xencpu])
-AC_MSG_RESULT([    xmms  . . . . . . . . $enable_xmms])
 AC_MSG_RESULT([    zfs_arc . . . . . . . $enable_zfs_arc])
 AC_MSG_RESULT([    zone  . . . . . . . . $enable_zone])
 AC_MSG_RESULT([    zookeeper . . . . . . $enable_zookeeper])
@@ -7856,4 +8080,3 @@ if test "x$dependency_warning" = "xyes"; then
 fi
 
 # vim: set fdm=marker sw=2 sts=2 ts=2 et :
-

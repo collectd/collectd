@@ -36,6 +36,6 @@ struct cmdline_config {
 
 void stop_collectd(void);
 struct cmdline_config init_config(int argc, char **argv);
-int run_loop(bool test_readall, void (*notify_func)(void));
+int run_loop(bool test_readall);
 
 #endif /* CMD_H */

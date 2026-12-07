@@ -98,45 +98,6 @@ static int ltoc_table_values(lua_State *L, int idx, /* {{{ */
   return status;
 } /* }}} int ltoc_table_values */
 
-static int luaC_pushvalues(lua_State *L, const data_set_t *ds,
-                           const value_list_t *vl) /* {{{ */
-{
-  assert(vl->values_len == ds->ds_num);
-
-  lua_newtable(L);
-  for (size_t i = 0; i < vl->values_len; i++) {
-    lua_pushinteger(L, (lua_Integer)i + 1);
-    luaC_pushvalue(L, vl->values[i], ds->ds[i].type);
-    lua_settable(L, -3);
-  }
-
-  return 0;
-} /* }}} int luaC_pushvalues */
-
-static int luaC_pushdstypes(lua_State *L, const data_set_t *ds) /* {{{ */
-{
-  lua_newtable(L);
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    lua_pushinteger(L, (lua_Integer)i);
-    lua_pushstring(L, DS_TYPE_TO_STRING(ds->ds[i].type));
-    lua_settable(L, -3);
-  }
-
-  return 0;
-} /* }}} int luaC_pushdstypes */
-
-static int luaC_pushdsnames(lua_State *L, const data_set_t *ds) /* {{{ */
-{
-  lua_newtable(L);
-  for (size_t i = 0; i < ds->ds_num; i++) {
-    lua_pushinteger(L, (lua_Integer)i);
-    lua_pushstring(L, ds->ds[i].name);
-    lua_settable(L, -3);
-  }
-
-  return 0;
-} /* }}} int luaC_pushdsnames */
-
 /*
  * Public functions
  */
@@ -179,11 +140,6 @@ value_t luaC_tovalue(lua_State *L, int idx, int ds_type) /* {{{ */
       v.counter = (counter_t)lua_tonumber(L, /* stack pos = */ -1);
     else
       v.counter = (counter_t)lua_tointeger(L, /* stack pos = */ -1);
-  } else if (ds_type == DS_TYPE_ABSOLUTE) {
-    if (sizeof(lua_Integer) < sizeof(absolute_t))
-      v.absolute = (absolute_t)lua_tonumber(L, /* stack pos = */ -1);
-    else
-      v.absolute = (absolute_t)lua_tointeger(L, /* stack pos = */ -1);
   }
 
   return v;
@@ -287,206 +243,167 @@ int luaC_pushvalue(lua_State *L, value_t v, int ds_type) /* {{{ */
       lua_pushnumber(L, (lua_Number)v.counter);
     else
       lua_pushinteger(L, (lua_Integer)v.counter);
-  } else if (ds_type == DS_TYPE_ABSOLUTE) {
-    if (sizeof(lua_Integer) < sizeof(absolute_t))
-      lua_pushnumber(L, (lua_Number)v.absolute);
-    else
-      lua_pushinteger(L, (lua_Integer)v.absolute);
-  } else
+  } else {
     return -1;
+  }
   return 0;
 } /* }}} int luaC_pushvalue */
 
-int luaC_pushvaluelist(lua_State *L, const data_set_t *ds,
-                       const value_list_t *vl) /* {{{ */
-{
-  lua_newtable(L);
-
-  lua_pushstring(L, vl->host);
-  lua_setfield(L, -2, "host");
-
-  lua_pushstring(L, vl->plugin);
-  lua_setfield(L, -2, "plugin");
-  lua_pushstring(L, vl->plugin_instance);
-  lua_setfield(L, -2, "plugin_instance");
-
-  lua_pushstring(L, vl->type);
-  lua_setfield(L, -2, "type");
-  lua_pushstring(L, vl->type_instance);
-  lua_setfield(L, -2, "type_instance");
-
-  luaC_pushvalues(L, ds, vl);
-  lua_setfield(L, -2, "values");
-
-  luaC_pushdstypes(L, ds);
-  lua_setfield(L, -2, "dstypes");
-
-  luaC_pushdsnames(L, ds);
-  lua_setfield(L, -2, "dsnames");
-
-  luaC_pushcdtime(L, vl->time);
-  lua_setfield(L, -2, "time");
-
-  luaC_pushcdtime(L, vl->interval);
-  lua_setfield(L, -2, "interval");
-
-  return 0;
-} /* }}} int luaC_pushvaluelist */
-
-static int luaC_pushoconfigvalue(lua_State *L,
-                                 const oconfig_value_t *cv) /* {{{ */
-{
-  int status = 0;
-
-  switch (cv->type) {
-  case OCONFIG_TYPE_STRING:
-    lua_pushstring(L, cv->value.string);
-    DEBUG("Lua plugin: Push ci->value (OCONFIG_TYPE_STRING) '%s'",
-          cv->value.string);
-    break;
-  case OCONFIG_TYPE_NUMBER:
-    lua_pushnumber(L, cv->value.number);
-    DEBUG("Lua plugin: Push ci->value (OCONFIG_TYPE_NUMBER) => '%f'",
-          cv->value.number);
-    break;
-  case OCONFIG_TYPE_BOOLEAN:
-    lua_pushboolean(L, cv->value.boolean);
-    DEBUG("Lua plugin: Push ci->value (OCONFIG_TYPE_BOOLEAN) '%d'",
-          cv->value.boolean);
-    break;
-  default:
-    WARNING("Lua plugin: Unable to push known lua types.");
-    status = 1;
-    break;
-  }
-
-  return status;
-} /* }}} int luaC_pushoconfigvalue */
-
-int luaC_pushoconfigitem(lua_State *L, const oconfig_item_t *ci) /* {{{ */
+static int luaC_pushlabelset(lua_State *L, label_set_t label) /* {{{ */
 {
   /*
-    oconfig_item_t will be mapped to the following Lua table:
+    label_set_t will be mapped to the following Lua table:
 
-    <Module ...>
-      Key1 Value1
+    label = {
+      name1 => value1,
       ...
-      KeyN ValueN
-    </Module>
-
-    {
-      Key1 => Value1,
-      ...
-      KeyN => ValueN
+      nameN => valueN
     }
    */
-  {
-    int i = 0;
-    do {
-      oconfig_value_t *cv = ci->values + i;
-      if (ci->children_num == 0) {
-        /* ci->key => child->value */
-        luaC_pushoconfigvalue(L, cv);
-        lua_setfield(L, -2, ci->key);
-      } else {
-        /* ci->key = { ... } */
-        lua_newtable(L);
-        for (int i = 0; i < ci->children_num; i++) {
-          luaC_pushoconfigitem(L, &ci->children[i]);
-        }
-        lua_setfield(L, -2, ci->key);
-      }
-      i++;
-    } while (i < ci->values_num);
+  lua_newtable(L);
+  label_pair_t *ptr = label.ptr;
+  for (int i = 0; i < label.num; i++) {
+    /* label set key must be unique */
+    lua_pushstring(L, ptr->value);
+    lua_setfield(L, -2, ptr->name);
+    ptr++;
   }
   return 0;
-} /* }}} int luaC_pushoconfigitem */
+} /* }}} int luaC_pushlabelset */
 
-static int luaC_pushnotificationmeta(lua_State *L,
-                                     const notification_meta_t *meta) /* {{{ */
+static int luaC_pushmetadata(lua_State *L, meta_data_t *meta) /* {{{ */
 {
   /*
-    notification_meta_t will be mapped to the following Lua table:
-    {
+    meta_data_t will be mapped to the following Lua table:
+
+    meta => {
       key1 => value1,
       ...,
       keyN => valueN
-
     }
   */
+  char **toc = NULL;
   lua_newtable(L);
-  for (; meta != NULL; meta = meta->next) {
-    switch (meta->type) {
-    case NM_TYPE_STRING:
-      lua_pushstring(L, meta->nm_value.nm_string);
-      break;
-    case NM_TYPE_SIGNED_INT:
-      lua_pushnumber(L, meta->nm_value.nm_signed_int);
-      break;
-    case NM_TYPE_UNSIGNED_INT:
-      lua_pushnumber(L, meta->nm_value.nm_unsigned_int);
-      break;
-    case NM_TYPE_DOUBLE:
-      lua_pushnumber(L, meta->nm_value.nm_double);
-      break;
-    case NM_TYPE_BOOLEAN:
-      lua_pushboolean(L, meta->nm_value.nm_boolean);
+  if (!meta) {
+    /* meta = {} */
+    return -1;
+  }
+  int meta_count = meta_data_toc(meta, &toc);
+  if (meta_count == 0 || toc == NULL) {
+    /* meta = {} */
+    WARNING("lua: can't count meta_entry_t in meta_data_t: %d", meta_count);
+    return -1;
+  }
+  for (int i = 0; i < meta_count; i++) {
+    int meta_type = meta_data_type(meta, toc[i]);
+    int exist = meta_data_exists(meta, toc[i]);
+    if (!exist) {
+      WARNING("lua: can't get nth key (%s) of meta_data_t", toc[i]);
+      continue;
+    }
+    switch (meta_type) {
+    case MD_TYPE_STRING: {
+      char *string = NULL;
+      meta_data_get_string(meta, toc[i], &string);
+      lua_pushstring(L, string);
+    } break;
+    case MD_TYPE_SIGNED_INT: {
+      int64_t i64value = 0;
+      meta_data_get_signed_int(meta, toc[i], &i64value);
+      lua_pushnumber(L, i64value);
+    } break;
+    case MD_TYPE_UNSIGNED_INT: {
+      uint64_t u64value = 0;
+      meta_data_get_unsigned_int(meta, toc[i], &u64value);
+      lua_pushnumber(L, u64value);
+    } break;
+    case MD_TYPE_DOUBLE: {
+      double dvalue = 0.0;
+      meta_data_get_double(meta, toc[i], &dvalue);
+      lua_pushnumber(L, dvalue);
+    } break;
+    case MD_TYPE_BOOLEAN: {
+      bool bvalue = false;
+      meta_data_get_boolean(meta, toc[i], &bvalue);
+      lua_pushboolean(L, bvalue);
+    } break;
+    default:
+      /* should not happen */
       break;
     }
-    lua_setfield(L, -2, meta->name);
+    if (MD_TYPE_STRING >= meta_type && meta_type <= MD_TYPE_BOOLEAN) {
+      /* metadata keys must be unique */
+      lua_setfield(L, -2, toc[i]);
+    }
   }
   return 0;
-}
+} /* }}} int luaC_pushmetadata */
 
-int luaC_pushnotification(lua_State *L,
-                          const notification_t *notification) /* {{{ */
+static int luaC_pushmetriclist(lua_State *L, metric_list_t metric) /* {{{ */
 {
   /*
-    notification_t will be mapped to the following Lua table:
+    metric_list_t will be mapped to the following Lua table:
+
+    metric = {
+      [1] => {
+        label => luaC_pushlabelset(),
+        value => luaC_pushvalue()
+        time => luaC_pushcdtime(),
+        interval => luaC_pushcdtime(),
+        meta => luaC_pushmetadata(),
+      },
+      ...
+      [N] => {
+       ...
+      }
+   */
+  lua_newtable(L);
+  metric_t *ptr = metric.ptr;
+  for (int i = 0; i < metric.num; i++) {
+    lua_newtable(L);
+    luaC_pushlabelset(L, ptr->label);
+    lua_setfield(L, -2, "label");
+    luaC_pushvalue(L, ptr->value, ptr->family->type);
+    lua_setfield(L, -2, "value");
+    luaC_pushcdtime(L, ptr->time);
+    lua_setfield(L, -2, "time");
+    luaC_pushcdtime(L, ptr->interval);
+    lua_setfield(L, -2, "interval");
+    /* metric[N] = {} */
+    luaC_pushmetadata(L, ptr->meta);
+    lua_setfield(L, -2, "meta");
+    lua_rawseti(L, -2, i + 1);
+    ptr++;
+  }
+  return 0;
+} /* }}} int luaC_pushmetriclist */
+
+int luaC_pushmetricfamily(lua_State *L, metric_family_t const *mf) /* {{{ */
+{
+  /*
+    metric_family_t is mapped to the following Lua table:
 
     {
-      severity => ...,
-      time => ...,
-      message => ...,
-      host => ...,
-      plugin => ...,
-      plugin_instance => ...,
+      name => ...,
+      help => ...,
+      unit => ...,
       type => ...,
-      type_instance => ...,
-      meta => luaC_pushnotificationmeta();
+      resource => luaC_pushlabelset(),
+      metric => luaC_pushmetriclist(),
     }
   */
-
   lua_newtable(L);
-  switch (notification->severity) {
-  case NOTIF_FAILURE:
-    lua_pushstring(L, "failure");
-    lua_setfield(L, -2, "severity");
-    break;
-  case NOTIF_WARNING:
-    lua_pushstring(L, "warning");
-    lua_setfield(L, -2, "severity");
-    break;
-  case NOTIF_OKAY:
-    lua_pushstring(L, "okay");
-    lua_setfield(L, -2, "severity");
-    break;
-  }
-  luaC_pushcdtime(L, notification->time);
-  lua_setfield(L, -2, "time");
-  lua_pushstring(L, notification->message);
-  lua_setfield(L, -2, "message");
-  lua_pushstring(L, notification->host);
-  lua_setfield(L, -2, "host");
-  lua_pushstring(L, notification->plugin);
-  lua_setfield(L, -2, "plugin");
-  lua_pushstring(L, notification->plugin_instance);
-  lua_setfield(L, -2, "plugin_instance");
-  lua_pushstring(L, notification->type);
+  lua_pushstring(L, mf->name);
+  lua_setfield(L, -2, "name");
+  lua_pushstring(L, mf->help);
+  lua_setfield(L, -2, "help");
+  lua_pushstring(L, mf->unit);
+  lua_setfield(L, -2, "unit");
+  lua_pushinteger(L, (lua_Integer)mf->type);
   lua_setfield(L, -2, "type");
-  lua_pushstring(L, notification->type_instance);
-  lua_setfield(L, -2, "type_instance");
-  luaC_pushnotificationmeta(L, notification->meta);
-  lua_setfield(L, -2, "meta");
+  luaC_pushlabelset(L, mf->resource);
+  lua_setfield(L, -2, "resource");
+  luaC_pushmetriclist(L, mf->metric);
+  lua_setfield(L, -2, "metric");
   return 0;
-} /* }}} int luaC_pushnotification */
+} /* }}} int luaC_pushmetricfamily */

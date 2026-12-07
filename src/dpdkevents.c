@@ -111,7 +111,7 @@ typedef enum {
 #define DPDK_EVENTS_CTX_GET(a) ((dpdk_events_ctx_t *)dpdk_helper_priv_get(a))
 
 #define DPDK_EVENTS_TRACE()                                                    \
-  DEBUG("%s:%s:%d pid=%u", DPDK_EVENTS_PLUGIN, __FUNCTION__, __LINE__, getpid())
+  DEBUG("%s:%s:%d pid=%u", DPDK_EVENTS_PLUGIN, __func__, __LINE__, getpid())
 
 static dpdk_helper_ctx_t *g_hc;
 static dpdk_events_cfg_status g_state;
@@ -418,7 +418,6 @@ static int dpdk_events_config(oconfig_item_t *ci) {
 
 static int dpdk_helper_link_status_get(dpdk_helper_ctx_t *phc) {
   dpdk_events_ctx_t *ec = DPDK_EVENTS_CTX_GET(phc);
-  int ret = 0;
 
 /* get Link Status values from DPDK */
 #if RTE_VERSION < RTE_VERSION_NUM(18, 05, 0, 0)
@@ -437,13 +436,19 @@ static int dpdk_helper_link_status_get(dpdk_helper_ctx_t *phc) {
     if (ec->config.link_status.enabled_port_mask & (1 << i)) {
       struct rte_eth_link link;
       ec->link_info[i].read_time = cdtime();
-#if RTE_VERSION >= RTE_VERSION_NUM(19, 11, 0, 0)
-      ret = rte_eth_link_get_nowait(i, &link);
-#else
+#if RTE_VERSION < RTE_VERSION_NUM(19, 11, 0, 0)
       rte_eth_link_get_nowait(i, &link);
+#else
+      int status = rte_eth_link_get_nowait(i, &link);
+      if (status < 0) {
+        DPDK_CHILD_LOG(
+            "dpdkevent-helper: Failed to get link status for port %d: %d\n", i,
+            status);
+        continue;
+      }
 #endif
-      if (ret == 0 && ((link.link_status == ETH_LINK_NA) ||
-                       (link.link_status != ec->link_info[i].link_status))) {
+      if ((link.link_status == ETH_LINK_NA) ||
+          (link.link_status != ec->link_info[i].link_status)) {
         ec->link_info[i].link_status = link.link_status;
         ec->link_info[i].status_updated = 1;
         DPDK_CHILD_LOG(" === PORT %d Link Status: %s\n", i,
@@ -502,7 +507,7 @@ static void dpdk_events_gauge_submit(const char *plugin_instance,
 
 static int dpdk_events_link_status_dispatch(dpdk_helper_ctx_t *phc) {
   dpdk_events_ctx_t *ec = DPDK_EVENTS_CTX_GET(phc);
-  DEBUG(DPDK_EVENTS_PLUGIN ": %s:%d ports=%u", __FUNCTION__, __LINE__,
+  DEBUG(DPDK_EVENTS_PLUGIN ": %s:%d ports=%u", __func__, __LINE__,
         ec->nb_ports);
 
   /* dispatch Link Status values to collectd */
@@ -557,7 +562,7 @@ static void dpdk_events_keep_alive_dispatch(dpdk_helper_ctx_t *phc) {
     } else {
       WARNING(DPDK_EVENTS_PLUGIN
               ": %s:%d Core id %u is out of 0 to %u range, skipping",
-              __FUNCTION__, __LINE__, i, INT64_BIT_SIZE * 2);
+              __func__, __LINE__, i, INT64_BIT_SIZE * 2);
       continue;
     }
 
@@ -644,7 +649,7 @@ static int dpdk_events_read(user_data_t *ud) {
     if (ka_ret) {
       ERROR(DPDK_EVENTS_PLUGIN
             ": %s : error %d in dpdk_event_keep_alive_shm_open()",
-            __FUNCTION__, ka_ret);
+            __func__, ka_ret);
     } else
       dpdk_events_keep_alive_dispatch(g_hc);
   }

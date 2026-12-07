@@ -24,18 +24,6 @@
  *   Florian octo Forster <octo at collectd.org>
  */
 
-/* Workaround for Solaris 10 defining label_t
- * Issue #1301
- */
-
-#include "config.h"
-#if KERNEL_SOLARIS
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200112L
-#endif
-#undef __EXTENSIONS__
-#endif
-
 #include "collectd.h"
 
 #include "testing.h"
@@ -52,15 +40,10 @@
 #endif
 
 typedef struct {
-  char const *key;
-  char const *value;
-} label_t;
-
-typedef struct {
-  label_t *expected_labels;
+  label_pair_t *expected_labels;
   size_t expected_labels_num;
 
-  label_t *current_label;
+  label_pair_t *current_label;
 } test_case_t;
 
 #if HAVE_YAJL_V2
@@ -75,9 +58,9 @@ static int test_map_key(void *ctx, unsigned char const *key,
 
   c->current_label = NULL;
   for (i = 0; i < c->expected_labels_num; i++) {
-    label_t *l = c->expected_labels + i;
-    if ((strlen(l->key) == key_len) &&
-        (strncmp(l->key, (char const *)key, key_len) == 0)) {
+    label_pair_t *l = c->expected_labels + i;
+    if ((strlen(l->name) == key_len) &&
+        (strncmp(l->name, (char const *)key, key_len) == 0)) {
       c->current_label = l;
       break;
     }
@@ -110,7 +93,7 @@ static int test_string(void *ctx, unsigned char const *value,
   test_case_t *c = ctx;
 
   if (c->current_label != NULL) {
-    label_t *l = c->current_label;
+    label_pair_t *l = c->current_label;
     char *got;
     int status;
 
@@ -118,7 +101,7 @@ static int test_string(void *ctx, unsigned char const *value,
     memmove(got, value, value_len);
     got[value_len] = 0;
 
-    status = expect_label(l->key, got, l->value);
+    status = expect_label(l->name, got, l->value);
 
     free(got);
 
@@ -129,7 +112,8 @@ static int test_string(void *ctx, unsigned char const *value,
   return 1; /* continue */
 }
 
-static int expect_json_labels(char *json, label_t *labels, size_t labels_num) {
+static int expect_json_labels(char *json, label_pair_t *labels,
+                              size_t labels_num) {
   yajl_callbacks funcs = {
       .yajl_string = test_string,
       .yajl_map_key = test_map_key,
@@ -151,8 +135,8 @@ static int expect_json_labels(char *json, label_t *labels, size_t labels_num) {
 }
 
 DEF_TEST(notification) {
-  label_t labels[] = {
-      {"summary", "this is a message"},
+  label_pair_t labels[] = {
+      {"summary", "this is a \"message\""},
       {"alertname", "collectd_unit_test"},
       {"instance", "example.com"},
       {"service", "collectd"},
@@ -160,25 +144,334 @@ DEF_TEST(notification) {
   };
 
   /* 1448284606.125 ^= 1555083754651779072 */
-  notification_t n = {NOTIF_WARNING,
-                      1555083754651779072ULL,
-                      "this is a message",
-                      "example.com",
-                      "unit",
-                      "",
-                      "test",
-                      "case",
-                      NULL};
+  notification_t n = {
+      .severity = NOTIF_WARNING,
+      .time = 1555083754651779072ULL,
+      .message = "this is a \"message\"",
+      .host = "example.com",
+      .plugin = "unit",
+      .plugin_instance = "",
+      .type = "test",
+      .type_instance = "case",
+      .meta = NULL,
+  };
 
   char got[1024];
   CHECK_ZERO(format_json_notification(got, sizeof(got), &n));
-  // printf ("got = \"%s\";\n", got);
+  printf("got = \"%s\";\n", got);
 
   return expect_json_labels(got, labels, STATIC_ARRAY_SIZE(labels));
 }
 
+DEF_TEST(metric_family) {
+  struct {
+    char const *identity;
+    metric_type_t type;
+    value_t value;
+    cdtime_t time;
+    cdtime_t interval;
+    char const *want;
+  } cases[] = {
+    {
+        .identity = "metric_name",
+        .value.gauge = 42,
+        .type = METRIC_TYPE_GAUGE,
+        .want = "[{\"name\":\"metric_name\",\"type\":\"GAUGE\",\"metrics\":["
+                "{\"value\":\"42\"}"
+                "]}]",
+    },
+    {
+        .identity =
+            "metric_with_labels{sorted=\"true\",alphabetically=\"yes\"}",
+        .value.gauge = 42,
+        .type = METRIC_TYPE_GAUGE,
+        .want = "[{\"name\":\"metric_with_labels\",\"type\":\"GAUGE\","
+                "\"metrics\":["
+                "{\"labels\":{\"alphabetically\":\"yes\",\"sorted\":\"true\"}"
+                ",\"value\":\"42\"}"
+                "]}]",
+    },
+    {
+        .identity = "metric_with_time",
+        .value.gauge = 42,
+        .type = METRIC_TYPE_GAUGE,
+        .time = MS_TO_CDTIME_T(1592987324125),
+        .want =
+            "[{\"name\":\"metric_with_time\",\"type\":\"GAUGE\",\"metrics\":["
+            "{\"timestamp_ms\":\"1592987324125\",\"value\":\"42\"}"
+            "]}]",
+    },
+#if 0
+      {
+          .identity = "derive_max",
+          .value.derive = INT64_MAX,
+          .type = METRIC_TYPE_COUNTER,
+          .want = "[{\"name\":\"derive_max\",\"type\":\"COUNTER\",\"metrics\":["
+                  "{\"value\":\"9223372036854775807\"}"
+                  "]}]",
+      },
+      {
+          .identity = "derive_min",
+          .value = (value_t){.derive = INT64_MIN},
+          .type = METRIC_TYPE_COUNTER,
+          .want = "[{\"name\":\"derive_min\",\"type\":\"COUNTER\",\"metrics\":["
+                  "{\"value\":\"-9223372036854775808\"}"
+                  "]}]",
+      },
+#endif
+    {
+        .identity = "counter_max",
+        .value = (value_t){.counter = UINT64_MAX},
+        .type = METRIC_TYPE_COUNTER,
+        .want = "[{\"name\":\"counter_max\",\"type\":\"COUNTER\",\"metrics\":["
+                "{\"value\":\"18446744073709551615\"}"
+                "]}]",
+    },
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    metric_t *m = NULL;
+    CHECK_NOT_NULL(m = metric_parse_identity(cases[i].identity));
+
+    m->family->type = cases[i].type;
+    m->value = cases[i].value;
+    m->time = cases[i].time;
+    m->interval = cases[i].interval;
+
+    strbuf_t buf = STRBUF_CREATE;
+    CHECK_ZERO(format_json_metric_family(&buf, m->family, false));
+
+    EXPECT_EQ_STR(cases[i].want, buf.ptr);
+    STRBUF_DESTROY(buf);
+
+    metric_family_free(m->family);
+  }
+
+  return 0;
+}
+
+DEF_TEST(metric_family_append) {
+  strbuf_t buf = STRBUF_CREATE;
+
+  metric_family_t fam = {
+      .name = "first",
+      .type = METRIC_TYPE_COUNTER,
+  };
+  metric_family_metric_append(&fam, (metric_t){
+                                        .value.counter = 0,
+                                    });
+  metric_family_metric_append(&fam, (metric_t){
+                                        .value.counter = 1,
+                                    });
+  CHECK_ZERO(format_json_metric_family(&buf, &fam, false));
+  EXPECT_EQ_STR("[{\"name\":\"first\",\"type\":\"COUNTER\",\"metrics\":[{"
+                "\"value\":\"0\"},{\"value\":\"1\"}]}]",
+                buf.ptr);
+
+  metric_family_metric_reset(&fam);
+
+  fam = (metric_family_t){
+      .name = "second",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_metric_append(&fam, (metric_t){
+                                        .value.gauge = 2,
+                                    });
+
+  CHECK_ZERO(format_json_metric_family(&buf, &fam, false));
+  EXPECT_EQ_STR("[{\"name\":\"first\",\"type\":\"COUNTER\",\"metrics\":[{"
+                "\"value\":\"0\"},{\"value\":\"1\"}]},{\"name\":\"second\","
+                "\"type\":\"GAUGE\",\"metrics\":[{\"value\":\"2\"}]}]",
+                buf.ptr);
+
+  metric_family_metric_reset(&fam);
+  STRBUF_DESTROY(buf);
+
+  return 0;
+}
+
+DEF_TEST(open_telemetry) {
+  metric_family_t *fams[2] = {
+      &(metric_family_t){
+          .name = "unit.tests",
+          .help = "Example gauge metric",
+          .unit = "1",
+          .type = METRIC_TYPE_GAUGE,
+      },
+      &(metric_family_t){
+          .name = "unit.test.count",
+          .help = "Example counter metric",
+          .unit = "{test}",
+          .type = METRIC_TYPE_COUNTER,
+      },
+  };
+
+  metric_family_resource_attribute_update(fams[0], "service.name", "unit test");
+  metric_family_resource_attribute_update(fams[1], "service.name", "unit test");
+
+  CHECK_ZERO(metric_family_append(fams[0], "metric.label", "test label",
+                                  (value_t){.gauge = 42}, NULL));
+  CHECK_ZERO(metric_family_append(fams[1], "metric.label", "bar",
+                                  (value_t){.counter = 31337}, NULL));
+
+  resource_metrics_set_t set = {0};
+  CHECK_ZERO(resource_metrics_add(&set, fams[0]));
+  CHECK_ZERO(resource_metrics_add(&set, fams[1]));
+
+  strbuf_t buf = STRBUF_CREATE;
+  CHECK_ZERO(format_json_open_telemetry(&buf, &set));
+
+  EXPECT_EQ_STR(
+      "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service."
+      "name\",\"value\":{\"stringValue\":\"unit "
+      "test\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"collectd\","
+      "\"version\":\"" PACKAGE_VERSION
+      "\"},\"metrics\":[{\"name\":\"unit.test.count\",\"unit\":\"{test}\","
+      "\"description\":\"Example counter "
+      "metric\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"metric."
+      "label\",\"value\":{\"stringValue\":\"bar\"}}],\"timeUnixNano\":0,"
+      "\"asInt\":31337}],\"aggregationTemporality\":\"2\",\"isMonotonic\":true}"
+      "},{\"name\":\"unit.tests\",\"unit\":\"1\",\"description\":\"Example "
+      "gauge "
+      "metric\",\"gauge\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"metric."
+      "label\",\"value\":{\"stringValue\":\"test "
+      "label\"}}],\"timeUnixNano\":0,\"asDouble\":42.0}]}}]}]}]}",
+      buf.ptr);
+
+  STRBUF_DESTROY(buf);
+  resource_metrics_reset(&set);
+  label_set_reset(&fams[0]->resource);
+  label_set_reset(&fams[1]->resource);
+  metric_family_metric_reset(fams[0]);
+  metric_family_metric_reset(fams[1]);
+
+  return 0;
+}
+
+DEF_TEST(format_json_metric_identity) {
+  struct {
+    char *name;
+    label_pair_t *labels;
+    size_t labels_num;
+    label_pair_t *rattr;
+    size_t rattr_num;
+    char const *want;
+  } cases[] = {
+      {
+          .name = "metric_without_labels",
+          .want = "{\"name\":\"metric_without_labels\"}",
+      },
+      {
+          .name = "metric_with_labels",
+          .labels =
+              (label_pair_t[]){
+                  {"sorted", "yes"},
+                  {"alphabetically", "true"},
+              },
+          .labels_num = 2,
+          .want = "{\"name\":\"metric_with_labels\",\"labels\":{"
+                  "\"alphabetically\":\"true\",\"sorted\":\"yes\"}}",
+      },
+      {
+          .name = "escape_sequences",
+          .labels =
+              (label_pair_t[]){
+                  {"newline", "\n"},
+                  {"quote", "\""},
+                  {"tab", "\t"},
+                  {"cardridge_return", "\r"},
+              },
+          .labels_num = 4,
+          .want =
+              "{\"name\":\"escape_sequences\",\"labels\":{\"cardridge_return\":"
+              "\"\\r\",\"newline\":\"\\n\",\"quote\":\"\\\"\",\"tab\":\"\\t\"}"
+              "}",
+      },
+      {
+          .name = "metric_with_resource",
+          .rattr =
+              (label_pair_t[]){
+                  {"host.name", "example.com"},
+              },
+          .rattr_num = 1,
+          .want = "{\"name\":\"metric_with_resource\",\"resource\":{\"host."
+                  "name\":\"example.com\"}}",
+      },
+      {
+          .name = "metric_with_resource_and_labels",
+          .rattr =
+              (label_pair_t[]){
+                  {"omega", "always"},
+                  {"alpha", "resources"},
+              },
+          .rattr_num = 2,
+          .labels =
+              (label_pair_t[]){
+                  {"gamma", "first"},
+                  {"beta", "come"},
+              },
+          .labels_num = 2,
+          .want = "{\"name\":\"metric_with_resource_and_labels\",\"resource\":{"
+                  "\"alpha\":\"resources\",\"omega\":\"always\"},\"labels\":{"
+                  "\"beta\":\"come\",\"gamma\":\"first\"}}",
+      },
+      {
+          .name = "complex_names.are.quoted",
+          .rattr =
+              (label_pair_t[]){
+                  {"with space", "gets quotes"},
+              },
+          .rattr_num = 1,
+          .labels =
+              (label_pair_t[]){
+                  {"and \"quotes\" are", "escaped"},
+              },
+          .labels_num = 1,
+          .want = "{\"name\":\"complex_names.are.quoted\",\"resource\":{\"with "
+                  "space\":\"gets quotes\"},\"labels\":{\"and \\\"quotes\\\" "
+                  "are\":\"escaped\"}}",
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].name);
+
+    metric_family_t fam = {
+        .name = cases[i].name,
+        .type = METRIC_TYPE_UNTYPED,
+    };
+    metric_t m = {
+        .family = &fam,
+    };
+    for (size_t j = 0; j < cases[i].labels_num; j++) {
+      CHECK_ZERO(metric_label_set(&m, cases[i].labels[j].name,
+                                  cases[i].labels[j].value));
+    }
+    for (size_t j = 0; j < cases[i].rattr_num; j++) {
+      CHECK_ZERO(metric_family_resource_attribute_update(
+          &fam, cases[i].rattr[j].name, cases[i].rattr[j].value));
+    }
+
+    strbuf_t buf = STRBUF_CREATE;
+    CHECK_ZERO(format_json_metric_identity(&buf, &m));
+
+    EXPECT_EQ_STR(cases[i].want, buf.ptr);
+
+    STRBUF_DESTROY(buf);
+    metric_family_metric_reset(&fam);
+    label_set_reset(&fam.resource);
+    metric_reset(&m);
+  }
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(notification);
+  RUN_TEST(metric_family);
+  RUN_TEST(metric_family_append);
+  RUN_TEST(open_telemetry);
+  RUN_TEST(format_json_metric_identity);
 
   END_TEST;
 }

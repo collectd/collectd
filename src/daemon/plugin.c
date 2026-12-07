@@ -1,5 +1,5 @@
 /**
- * collectd - src/plugin.c
+ * collectd - src/daemon/plugin.c
  * Copyright (C) 2005-2014  Florian octo Forster
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -23,6 +23,7 @@
  * Authors:
  *   Florian octo Forster <octo at collectd.org>
  *   Sebastian Harl <sh at tokkee.org>
+ *   Manoj Srivastava <srivasta at google.com>
  **/
 
 /* _GNU_SOURCE is needed in Linux to use pthread_setname_np */
@@ -31,8 +32,11 @@
 #include "collectd.h"
 
 #include "configfile.h"
+#include "daemon/data_set.h"
 #include "filter_chain.h"
 #include "plugin.h"
+#include "resource.h"
+#include "unit.h"
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/heap/heap.h"
@@ -56,11 +60,24 @@
 
 #include <dlfcn.h>
 
+typedef int (*plugin_read_simple_cb)(void);
+/* all possible callback types */
+typedef union {
+  plugin_init_cb init;
+  plugin_read_cb complex;
+  plugin_read_simple_cb simple;
+  plugin_flush_cb flush;
+  plugin_log_cb log;
+  plugin_missing_cb missing;
+  plugin_notification_cb notification;
+  plugin_shutdown_cb shutdown;
+} plugin_cb_t;
+
 /*
  * Private structures
  */
 struct callback_func_s {
-  void *cf_callback;
+  plugin_cb_t cf_callback;
   user_data_t cf_udata;
   plugin_ctx_t cf_ctx;
 };
@@ -93,12 +110,35 @@ struct cache_event_func_s {
 };
 typedef struct cache_event_func_s cache_event_func_t;
 
-struct write_queue_s;
-typedef struct write_queue_s write_queue_t;
-struct write_queue_s {
-  value_list_t *vl;
+typedef struct write_queue_elem_s {
+  metric_family_t *family;
   plugin_ctx_t ctx;
-  write_queue_t *next;
+  const char *plugin;
+  long ref_count;
+  struct write_queue_elem_s *next;
+} write_queue_elem_t;
+
+typedef struct write_queue_thread_s {
+  bool loop;
+  long queue_length;
+  char *name;
+  plugin_write_cb callback;
+  user_data_t ud;
+  pthread_t thread;
+  write_queue_elem_t *head;
+  struct write_queue_thread_s *next;
+} write_queue_thread_t;
+
+struct {
+  pthread_mutex_t lock;
+  pthread_cond_t cond;
+  write_queue_elem_t *tail;
+  write_queue_thread_t *threads;
+} write_queue = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .cond = PTHREAD_COND_INITIALIZER,
+    .tail = NULL,
+    .threads = NULL,
 };
 
 struct flush_callback_s {
@@ -113,7 +153,6 @@ typedef struct flush_callback_s flush_callback_t;
 static c_avl_tree_t *plugins_loaded;
 
 static llist_t *list_init;
-static llist_t *list_write;
 static llist_t *list_flush;
 static llist_t *list_missing;
 static llist_t *list_shutdown;
@@ -125,8 +164,6 @@ static cache_event_func_t list_cache_event[32];
 
 static fc_chain_t *pre_cache_chain;
 static fc_chain_t *post_cache_chain;
-
-static c_avl_tree_t *data_sets;
 
 static char *plugindir;
 
@@ -142,15 +179,6 @@ static pthread_t *read_threads;
 static size_t read_threads_num;
 static cdtime_t max_read_interval = DEFAULT_MAX_READ_INTERVAL;
 
-static write_queue_t *write_queue_head;
-static write_queue_t *write_queue_tail;
-static long write_queue_length;
-static bool write_loop = true;
-static pthread_mutex_t write_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t write_cond = PTHREAD_COND_INITIALIZER;
-static pthread_t *write_threads;
-static size_t write_threads_num;
-
 static pthread_key_t plugin_ctx_key;
 static bool plugin_ctx_key_initialized;
 
@@ -164,7 +192,7 @@ static bool record_statistics;
 /*
  * Static functions
  */
-static int plugin_dispatch_values_internal(value_list_t *vl);
+static int plugin_dispatch_metric_internal(metric_family_t const *fam);
 
 static const char *plugin_get_dir(void) {
   if (plugindir == NULL)
@@ -174,6 +202,17 @@ static const char *plugin_get_dir(void) {
 }
 
 static int plugin_update_internal_statistics(void) { /* {{{ */
+  long write_queue_length = 0;
+
+  pthread_mutex_lock(&write_queue.lock);
+  for (write_queue_thread_t *thread = write_queue.threads; thread != NULL;
+       thread = thread->next) {
+    if (thread->queue_length > write_queue_length) {
+      write_queue_length = thread->queue_length;
+    }
+  }
+  pthread_mutex_unlock(&write_queue.lock);
+
   gauge_t copy_write_queue_length = (gauge_t)write_queue_length;
 
   /* Initialize `vl' */
@@ -192,7 +231,9 @@ static int plugin_update_internal_statistics(void) { /* {{{ */
   plugin_dispatch_values(&vl);
 
   /* Write queue : Values dropped (queue length > low limit) */
+  pthread_mutex_lock(&statistics_lock);
   vl.values = &(value_t){.gauge = (gauge_t)stats_values_dropped};
+  pthread_mutex_unlock(&statistics_lock);
   vl.values_len = 1;
   sstrncpy(vl.type, "derive", sizeof(vl.type));
   sstrncpy(vl.type_instance, "dropped", sizeof(vl.type_instance));
@@ -320,47 +361,11 @@ static int register_callback(llist_t **list, /* {{{ */
   return 0;
 } /* }}} int register_callback */
 
-static void log_list_callbacks(llist_t **list, /* {{{ */
-                               const char *comment) {
-  char *str;
-  int len;
-  int i;
-  llentry_t *le;
-  int n;
-
-  n = llist_size(*list);
-  if (n == 0) {
-    INFO("%s: [none]", comment);
-    return;
-  }
-
-  char **keys = calloc(n, sizeof(*keys));
-  if (keys == NULL) {
-    ERROR("%s: failed to allocate memory for list of callbacks", comment);
-    return;
-  }
-
-  for (le = llist_head(*list), i = 0, len = 0; le != NULL; le = le->next, i++) {
-    keys[i] = le->key;
-    len += strlen(le->key) + 6;
-  }
-  str = malloc(len + 10);
-  if (str == NULL) {
-    ERROR("%s: failed to allocate memory for list of callbacks", comment);
-  } else {
-    *str = '\0';
-    strjoin(str, len, keys, n, "', '");
-    INFO("%s ['%s']", comment, str);
-    sfree(str);
-  }
-  sfree(keys);
-} /* }}} void log_list_callbacks */
-
 static int create_register_callback(llist_t **list, /* {{{ */
-                                    const char *name, void *callback,
+                                    const char *name, plugin_cb_t callback,
                                     user_data_t const *ud) {
 
-  if (name == NULL || callback == NULL)
+  if (name == NULL || callback.init == NULL)
     return EINVAL;
 
   callback_func_t *cf = calloc(1, sizeof(*cf));
@@ -527,16 +532,11 @@ static void *plugin_read_thread(void __attribute__((unused)) * args) {
     old_ctx = plugin_set_ctx(rf->rf_ctx);
 
     if (rf_type == RF_SIMPLE) {
-      int (*callback)(void);
-
-      callback = rf->rf_callback;
+      plugin_read_simple_cb callback = rf->rf_callback.simple;
       status = (*callback)();
     } else {
-      plugin_read_cb callback;
-
       assert(rf_type == RF_COMPLEX);
-
-      callback = rf->rf_callback;
+      plugin_read_cb callback = rf->rf_callback.complex;
       status = (*callback)(&rf->rf_udata);
     }
 
@@ -684,219 +684,219 @@ static void stop_read_threads(void) {
   read_threads_num = 0;
 } /* void stop_read_threads */
 
-static void plugin_value_list_free(value_list_t *vl) /* {{{ */
-{
-  if (vl == NULL)
-    return;
+static void write_queue_ref_single(write_queue_elem_t *elem, long dir) {
+  elem->ref_count += dir;
 
-  meta_data_destroy(vl->meta);
-  sfree(vl->values);
-  sfree(vl);
-} /* }}} void plugin_value_list_free */
+  assert(elem->ref_count >= 0);
 
-static value_list_t *
-plugin_value_list_clone(value_list_t const *vl_orig) /* {{{ */
-{
-  value_list_t *vl;
+  if (elem->ref_count == 0) {
+    if (write_queue.tail == elem) {
+      write_queue.tail = NULL;
+      assert(elem->next == NULL);
+    }
 
-  if (vl_orig == NULL)
-    return NULL;
-
-  vl = malloc(sizeof(*vl));
-  if (vl == NULL)
-    return NULL;
-  memcpy(vl, vl_orig, sizeof(*vl));
-
-  if (vl->host[0] == 0)
-    sstrncpy(vl->host, hostname_g, sizeof(vl->host));
-
-  vl->values = calloc(vl_orig->values_len, sizeof(*vl->values));
-  if (vl->values == NULL) {
-    plugin_value_list_free(vl);
-    return NULL;
+    metric_family_free(elem->family);
+    sfree(elem);
   }
-  memcpy(vl->values, vl_orig->values,
-         vl_orig->values_len * sizeof(*vl->values));
+}
 
-  vl->meta = meta_data_clone(vl->meta);
-  if ((vl_orig->meta != NULL) && (vl->meta == NULL)) {
-    plugin_value_list_free(vl);
-    return NULL;
+static void write_queue_ref_all(write_queue_elem_t *start, long dir) {
+  while (start != NULL) {
+    write_queue_elem_t *elem = start;
+    start = elem->next;
+
+    write_queue_ref_single(elem, dir);
+  }
+}
+
+static int write_queue_enqueue(write_queue_elem_t *ins_head) {
+  static c_complain_t no_write_complaint = C_COMPLAIN_INIT_STATIC;
+
+  if (ins_head == NULL) {
+    return EINVAL;
   }
 
-  if (vl->time == 0)
-    vl->time = cdtime();
+  pthread_mutex_lock(&write_queue.lock);
 
-  /* Fill in the interval from the thread context, if it is zero. */
-  if (vl->interval == 0)
-    vl->interval = plugin_get_interval();
+  if (write_queue.threads == NULL) {
+    c_complain_once(LOG_WARNING, &no_write_complaint,
+                    "write_queue_enqueue: No write callback has been "
+                    "registered. Please load at least one output plugin, "
+                    "if you want the collected data to be stored.");
 
-  return vl;
-} /* }}} value_list_t *plugin_value_list_clone */
+    /* Element in the ins_head queue already have zero reference count
+     * but without any write threads there is noone to free them.
+     * make sure they are freed by de-refing them 0 times. */
+    write_queue_ref_all(ins_head, 0);
+    pthread_mutex_unlock(&write_queue.lock);
 
-static int plugin_write_enqueue(value_list_t const *vl) /* {{{ */
-{
-  write_queue_t *q;
-
-  q = malloc(sizeof(*q));
-  if (q == NULL)
-    return ENOMEM;
-  q->next = NULL;
-
-  q->vl = plugin_value_list_clone(vl);
-  if (q->vl == NULL) {
-    sfree(q);
-    return ENOMEM;
+    return ENOENT;
   }
 
-  /* Store context of caller (read plugin); otherwise, it would not be
-   * available to the write plugins when actually dispatching the
-   * value-list later on. */
-  q->ctx = plugin_get_ctx();
+  write_queue_elem_t *ins_tail = NULL;
+  long num_elems = 0;
 
-  pthread_mutex_lock(&write_lock);
-
-  if (write_queue_tail == NULL) {
-    write_queue_head = q;
-    write_queue_tail = q;
-    write_queue_length = 1;
-  } else {
-    write_queue_tail->next = q;
-    write_queue_tail = q;
-    write_queue_length += 1;
+  /* More than one element may be enqueued at once. Count elements and find
+   * local tail. */
+  for (write_queue_elem_t *elem = ins_head; elem != NULL; elem = elem->next) {
+    ins_tail = elem;
+    num_elems++;
   }
 
-  pthread_cond_signal(&write_cond);
-  pthread_mutex_unlock(&write_lock);
+  /* Add reference to new elements to existing queue (if there is one)
+   * and update the tail. */
+  if (write_queue.tail != NULL) {
+    write_queue.tail->next = ins_head;
+  }
+  write_queue.tail = ins_tail;
+
+  /* Iterate through all registered write plugins/threads to:
+   * a) update their head pointer if their queue is currently empty.
+   * b) find the thread with the longest queue to apply limits later. */
+  write_queue_thread_t *slowest_thread = write_queue.threads;
+
+  for (write_queue_thread_t *thread = write_queue.threads; thread != NULL;
+       thread = thread->next) {
+    if (thread->head == NULL) {
+      thread->head = ins_head;
+    }
+
+    /* Mark the new elements as to be consumed by this thread */
+    write_queue_ref_all(ins_head, 1);
+    thread->queue_length += num_elems;
+
+    if (thread->queue_length > slowest_thread->queue_length) {
+      slowest_thread = thread;
+    }
+  }
+
+  /* Enforce write_limit_high (unless it is infinite (e.g. == 0)) */
+  while (write_limit_high != 0 &&
+         slowest_thread->queue_length > write_limit_high) {
+    /* Select a random element to drop between the last position in the slowest
+     * thread's queue and queue positon "write_limit_low". This makes sure that
+     * write plugins that do not let the queue get longer than "write_limit_low"
+     * will never drop values, regardless of what other plugins do. */
+    long drop_pos =
+        cdrand_u() % (slowest_thread->queue_length - write_limit_low) +
+        write_limit_low;
+
+    /* Walk the queue and count elements until element number drop_pos is
+     * found. to_drop will point to the element in question and to_spare
+     * will point to one element before to_drop (it it exists). */
+    write_queue_elem_t *to_spare = NULL;
+    write_queue_elem_t *to_drop = slowest_thread->head;
+
+    for (long queue_pos = slowest_thread->queue_length - 1;
+         queue_pos > drop_pos; queue_pos--) {
+      to_spare = to_drop;
+      to_drop = to_drop->next;
+    }
+
+    /* Unlink to_drop from linked list if it is not the head (in which case
+     * to_spare is NULL and it will be unlinked below) */
+    if (to_spare != NULL) {
+      to_spare->next = to_drop->next;
+    }
+
+    /* Iterate through all registered write plugins/threads to:
+     * a) update the head if it references to_drop.
+     * b) update the thread's queue length if to_drop was still in it's
+     *    queue. */
+    for (write_queue_thread_t *thread = write_queue.threads; thread != NULL;
+         thread = thread->next) {
+
+      if (thread->head == to_drop) {
+        thread->head = to_drop->next;
+      }
+
+      /* Reduce reference count and queue length for every affected queue.
+       * There may still be references held in write_threads if the element was
+       * just de-queued in any and is currently used in the callback,
+       * so freeing may be delayed until it is dropped there. */
+      if (drop_pos < thread->queue_length) {
+        thread->queue_length--;
+        write_queue_ref_single(to_drop, -1);
+      }
+    }
+
+    if (record_statistics) {
+      pthread_mutex_lock(&statistics_lock);
+      stats_values_dropped++;
+      pthread_mutex_unlock(&statistics_lock);
+    }
+  }
+
+  pthread_cond_broadcast(&write_queue.cond);
+  pthread_mutex_unlock(&write_queue.lock);
 
   return 0;
-} /* }}} int plugin_write_enqueue */
+}
 
-static value_list_t *plugin_write_dequeue(void) /* {{{ */
+static void *plugin_write_thread(void *args) /* {{{ */
 {
-  write_queue_t *q;
-  value_list_t *vl;
+  write_queue_thread_t *this_thread = args;
 
-  pthread_mutex_lock(&write_lock);
+  DEBUG("plugin_write_thread (%s): start", this_thread->name);
 
-  while (write_loop && (write_queue_head == NULL))
-    pthread_cond_wait(&write_cond, &write_lock);
+  pthread_mutex_lock(&write_queue.lock);
 
-  if (write_queue_head == NULL) {
-    pthread_mutex_unlock(&write_lock);
-    return NULL;
-  }
+  while (this_thread->loop) {
+    write_queue_elem_t *elem = this_thread->head;
 
-  q = write_queue_head;
-  write_queue_head = q->next;
-  write_queue_length -= 1;
-  if (write_queue_head == NULL) {
-    write_queue_tail = NULL;
-    assert(0 == write_queue_length);
-  }
-
-  pthread_mutex_unlock(&write_lock);
-
-  (void)plugin_set_ctx(q->ctx);
-
-  vl = q->vl;
-  sfree(q);
-  return vl;
-} /* }}} value_list_t *plugin_write_dequeue */
-
-static void *plugin_write_thread(void __attribute__((unused)) * args) /* {{{ */
-{
-  while (write_loop) {
-    value_list_t *vl = plugin_write_dequeue();
-    if (vl == NULL)
+    if (elem == NULL) {
+      pthread_cond_wait(&write_queue.cond, &write_queue.lock);
       continue;
+    }
 
-    plugin_dispatch_values_internal(vl);
+    /* Unlink early so that write_queue_enqueue can freely manipulate the
+     * head while the lock is not held in the callback. */
+    this_thread->head = elem->next;
+    this_thread->queue_length--;
 
-    plugin_value_list_free(vl);
+    DEBUG("plugin_write_thread(%s): de-queue %p (remaining queue length: %ld)",
+          this_thread->name, elem, this_thread->queue_length);
+
+    /* Should elem be written to all plugins or this plugin in particular? */
+    if (elem->plugin == NULL ||
+        strcasecmp(elem->plugin, this_thread->name) == 0) {
+      pthread_mutex_unlock(&write_queue.lock);
+
+      plugin_ctx_t ctx = elem->ctx;
+      ctx.name = (char *)this_thread->name;
+      plugin_set_ctx(ctx);
+
+      /* TODO(lgo): do something with the return value? */
+      this_thread->callback(elem->family, &this_thread->ud);
+
+      pthread_mutex_lock(&write_queue.lock);
+    }
+
+    /* Free the element if it is not referenced by another queue or thread. */
+    write_queue_ref_single(elem, -1);
   }
 
+  DEBUG("plugin_write_thread(%s): teardown", this_thread->name);
+
+  /* Cleanup before leaving */
+  free_userdata(&this_thread->ud);
+  this_thread->ud.data = NULL;
+  this_thread->ud.free_func = NULL;
+
+  sfree(this_thread->name);
+
+  /* Drop references to all remaining queue elements */
+  if (this_thread->head != NULL) {
+    write_queue_ref_all(this_thread->head, -1);
+    this_thread->head = NULL;
+    this_thread->queue_length = 0;
+  }
+
+  pthread_mutex_unlock(&write_queue.lock);
   pthread_exit(NULL);
-  return (void *)0;
+
+  return NULL;
 } /* }}} void *plugin_write_thread */
-
-static void start_write_threads(size_t num) /* {{{ */
-{
-  if (write_threads != NULL)
-    return;
-
-  write_threads = calloc(num, sizeof(*write_threads));
-  if (write_threads == NULL) {
-    ERROR("plugin: start_write_threads: calloc failed.");
-    return;
-  }
-
-  write_threads_num = 0;
-  for (size_t i = 0; i < num; i++) {
-    int status = pthread_create(write_threads + write_threads_num,
-                                /* attr = */ NULL, plugin_write_thread,
-                                /* arg = */ NULL);
-    if (status != 0) {
-      ERROR("plugin: start_write_threads: pthread_create failed with status %i "
-            "(%s).",
-            status, STRERROR(status));
-      return;
-    }
-
-    char name[THREAD_NAME_MAX];
-    ssnprintf(name, sizeof(name), "writer#%" PRIu64,
-              (uint64_t)write_threads_num);
-    set_thread_name(write_threads[write_threads_num], name);
-
-    write_threads_num++;
-  } /* for (i) */
-} /* }}} void start_write_threads */
-
-static void stop_write_threads(void) /* {{{ */
-{
-  write_queue_t *q;
-  size_t i;
-
-  if (write_threads == NULL)
-    return;
-
-  INFO("collectd: Stopping %" PRIsz " write threads.", write_threads_num);
-
-  pthread_mutex_lock(&write_lock);
-  write_loop = false;
-  DEBUG("plugin: stop_write_threads: Signalling `write_cond'");
-  pthread_cond_broadcast(&write_cond);
-  pthread_mutex_unlock(&write_lock);
-
-  for (i = 0; i < write_threads_num; i++) {
-    if (pthread_join(write_threads[i], NULL) != 0) {
-      ERROR("plugin: stop_write_threads: pthread_join failed.");
-    }
-    write_threads[i] = (pthread_t)0;
-  }
-  sfree(write_threads);
-  write_threads_num = 0;
-
-  pthread_mutex_lock(&write_lock);
-  i = 0;
-  for (q = write_queue_head; q != NULL;) {
-    write_queue_t *q1 = q;
-    plugin_value_list_free(q->vl);
-    q = q->next;
-    sfree(q1);
-    i++;
-  }
-  write_queue_head = NULL;
-  write_queue_tail = NULL;
-  write_queue_length = 0;
-  pthread_mutex_unlock(&write_lock);
-
-  if (i > 0) {
-    WARNING("plugin: %" PRIsz " value list%s left after shutting down "
-            "the write threads.",
-            i, (i == 1) ? " was" : "s were");
-  }
-} /* }}} void stop_write_threads */
 
 /*
  * Public functions
@@ -1066,8 +1066,9 @@ EXPORT int plugin_register_complex_config(const char *type,
   return cf_register_complex(type, callback);
 } /* int plugin_register_complex_config */
 
-EXPORT int plugin_register_init(const char *name, int (*callback)(void)) {
-  return create_register_callback(&list_init, name, (void *)callback, NULL);
+EXPORT int plugin_register_init(const char *name, plugin_init_cb callback) {
+  plugin_cb_t cb = {.init = callback};
+  return create_register_callback(&list_init, name, cb, NULL);
 } /* plugin_register_init */
 
 static int plugin_compare_read_func(const void *arg0, const void *arg1) {
@@ -1148,7 +1149,8 @@ static int plugin_insert_read(read_func_t *rf) {
   return 0;
 } /* int plugin_insert_read */
 
-EXPORT int plugin_register_read(const char *name, int (*callback)(void)) {
+EXPORT int plugin_register_read(const char *name,
+                                plugin_read_simple_cb callback) {
   read_func_t *rf;
   int status;
 
@@ -1158,7 +1160,7 @@ EXPORT int plugin_register_read(const char *name, int (*callback)(void)) {
     return ENOMEM;
   }
 
-  rf->rf_callback = (void *)callback;
+  rf->rf_callback.simple = callback;
   rf->rf_udata.data = NULL;
   rf->rf_udata.free_func = NULL;
   rf->rf_ctx = plugin_get_ctx();
@@ -1191,7 +1193,7 @@ EXPORT int plugin_register_complex_read(const char *group, const char *name,
     return ENOMEM;
   }
 
-  rf->rf_callback = (void *)callback;
+  rf->rf_callback.complex = callback;
   if (group != NULL)
     sstrncpy(rf->rf_group, group, sizeof(rf->rf_group));
   else
@@ -1222,8 +1224,51 @@ EXPORT int plugin_register_complex_read(const char *group, const char *name,
 } /* int plugin_register_complex_read */
 
 EXPORT int plugin_register_write(const char *name, plugin_write_cb callback,
-                                 user_data_t const *ud) {
-  return create_register_callback(&list_write, name, (void *)callback, ud);
+                                 user_data_t const *user_data) {
+  write_queue_thread_t *this_thread = calloc(1, sizeof(*this_thread));
+
+  if (this_thread == NULL) {
+    free_userdata(user_data);
+    ERROR("plugin_register_write: calloc failed.");
+    return ENOMEM;
+  }
+
+  this_thread->loop = true;
+  this_thread->queue_length = 0;
+  this_thread->name = strdup(name);
+  this_thread->callback = callback;
+  this_thread->head = NULL;
+
+  // If no user_data is passed the data and free_func pointers will be NULL
+  // due to the calloc() zero-initialization.
+  if (user_data) {
+    this_thread->ud = *user_data;
+  }
+
+  pthread_mutex_lock(&write_queue.lock);
+
+  int status = pthread_create(&this_thread->thread, NULL, plugin_write_thread,
+                              (void *)this_thread);
+
+  if (status == 0) {
+    char thread_name[THREAD_NAME_MAX];
+    ssnprintf(thread_name, sizeof(thread_name), "writer_%s", name);
+    set_thread_name(this_thread->thread, thread_name);
+
+    this_thread->next = write_queue.threads;
+    write_queue.threads = this_thread;
+  } else {
+    ERROR("plugin: plugin_register_write: pthread_create failed with status %i "
+          "(%s).",
+          status, STRERROR(status));
+
+    free_userdata(user_data);
+    sfree(this_thread);
+  }
+
+  pthread_mutex_unlock(&write_queue.lock);
+
+  return status;
 } /* int plugin_register_write */
 
 static int plugin_flush_timeout_callback(user_data_t *ud) {
@@ -1265,58 +1310,57 @@ static char *plugin_flush_callback_name(const char *name) {
 
 EXPORT int plugin_register_flush(const char *name, plugin_flush_cb callback,
                                  user_data_t const *ud) {
-  int status;
-  plugin_ctx_t ctx = plugin_get_ctx();
-
-  status = create_register_callback(&list_flush, name, (void *)callback, ud);
-  if (status != 0)
-    return status;
-
-  if (ctx.flush_interval != 0) {
-    char *flush_name;
-    flush_callback_t *cb;
-
-    flush_name = plugin_flush_callback_name(name);
-    if (flush_name == NULL)
-      return -1;
-
-    cb = malloc(sizeof(*cb));
-    if (cb == NULL) {
-      ERROR("plugin_register_flush: malloc failed.");
-      sfree(flush_name);
-      return -1;
-    }
-
-    cb->name = strdup(name);
-    if (cb->name == NULL) {
-      ERROR("plugin_register_flush: strdup failed.");
-      sfree(cb);
-      sfree(flush_name);
-      return -1;
-    }
-    cb->timeout = ctx.flush_timeout;
-
-    status = plugin_register_complex_read(
-        /* group     = */ "flush",
-        /* name      = */ flush_name,
-        /* callback  = */ plugin_flush_timeout_callback,
-        /* interval  = */ ctx.flush_interval,
-        /* user data = */
-        &(user_data_t){
-            .data = cb,
-            .free_func = plugin_flush_timeout_callback_free,
-        });
-
-    sfree(flush_name);
+  plugin_cb_t flush_cb = {.flush = callback};
+  int status = create_register_callback(&list_flush, name, flush_cb, ud);
+  if (status != 0) {
     return status;
   }
 
-  return 0;
+  plugin_ctx_t ctx = plugin_get_ctx();
+  if (ctx.flush_interval == 0) {
+    return 0;
+  }
+
+  char *flush_name = plugin_flush_callback_name(name);
+  if (flush_name == NULL) {
+    return ENOMEM;
+  }
+
+  flush_callback_t *cb = calloc(1, sizeof(*cb));
+  if (cb == NULL) {
+    ERROR("plugin_register_flush: malloc failed.");
+    sfree(flush_name);
+    return ENOMEM;
+  }
+
+  cb->name = strdup(name);
+  if (cb->name == NULL) {
+    ERROR("plugin_register_flush: strdup failed.");
+    sfree(cb);
+    sfree(flush_name);
+    return ENOMEM;
+  }
+  cb->timeout = ctx.flush_timeout;
+
+  status = plugin_register_complex_read(
+      /* group     = */ "flush",
+      /* name      = */ flush_name,
+      /* callback  = */ plugin_flush_timeout_callback,
+      /* interval  = */ ctx.flush_interval,
+      /* user data = */
+      &(user_data_t){
+          .data = cb,
+          .free_func = plugin_flush_timeout_callback_free,
+      });
+
+  sfree(flush_name);
+  return status;
 } /* int plugin_register_flush */
 
 EXPORT int plugin_register_missing(const char *name, plugin_missing_cb callback,
                                    user_data_t const *ud) {
-  return create_register_callback(&list_missing, name, (void *)callback, ud);
+  plugin_cb_t cb = {.missing = callback};
+  return create_register_callback(&list_missing, name, cb, ud);
 } /* int plugin_register_missing */
 
 EXPORT int plugin_register_cache_event(const char *name,
@@ -1336,7 +1380,6 @@ EXPORT int plugin_register_cache_event(const char *name,
   if (list_cache_event_num >= 32) {
     P_ERROR("plugin_register_cache_event: Too much cache event callbacks tried "
             "to be registered.");
-    free(name_copy);
     free_userdata(ud);
     return ENOMEM;
   }
@@ -1350,7 +1393,6 @@ EXPORT int plugin_register_cache_event(const char *name,
       P_ERROR("plugin_register_cache_event: a callback named `%s' already "
               "registered!",
               name);
-      free(name_copy);
       free_userdata(ud);
       return -1;
     }
@@ -1376,68 +1418,23 @@ EXPORT int plugin_register_cache_event(const char *name,
   return 0;
 } /* int plugin_register_cache_event */
 
-EXPORT int plugin_register_shutdown(const char *name, int (*callback)(void)) {
-  return create_register_callback(&list_shutdown, name, (void *)callback, NULL);
+EXPORT int plugin_register_shutdown(const char *name,
+                                    plugin_shutdown_cb callback) {
+  plugin_cb_t cb = {.shutdown = callback};
+  return create_register_callback(&list_shutdown, name, cb, NULL);
 } /* int plugin_register_shutdown */
-
-static void plugin_free_data_sets(void) {
-  void *key;
-  void *value;
-
-  if (data_sets == NULL)
-    return;
-
-  while (c_avl_pick(data_sets, &key, &value) == 0) {
-    data_set_t *ds = value;
-    /* key is a pointer to ds->type */
-
-    sfree(ds->ds);
-    sfree(ds);
-  }
-
-  c_avl_destroy(data_sets);
-  data_sets = NULL;
-} /* void plugin_free_data_sets */
-
-EXPORT int plugin_register_data_set(const data_set_t *ds) {
-  data_set_t *ds_copy;
-
-  if ((data_sets != NULL) && (c_avl_get(data_sets, ds->type, NULL) == 0)) {
-    NOTICE("Replacing DS `%s' with another version.", ds->type);
-    plugin_unregister_data_set(ds->type);
-  } else if (data_sets == NULL) {
-    data_sets = c_avl_create((int (*)(const void *, const void *))strcmp);
-    if (data_sets == NULL)
-      return -1;
-  }
-
-  ds_copy = malloc(sizeof(*ds_copy));
-  if (ds_copy == NULL)
-    return -1;
-  memcpy(ds_copy, ds, sizeof(data_set_t));
-
-  ds_copy->ds = malloc(sizeof(*ds_copy->ds) * ds->ds_num);
-  if (ds_copy->ds == NULL) {
-    sfree(ds_copy);
-    return -1;
-  }
-
-  for (size_t i = 0; i < ds->ds_num; i++)
-    memcpy(ds_copy->ds + i, ds->ds + i, sizeof(data_source_t));
-
-  return c_avl_insert(data_sets, (void *)ds_copy->type, (void *)ds_copy);
-} /* int plugin_register_data_set */
 
 EXPORT int plugin_register_log(const char *name, plugin_log_cb callback,
                                user_data_t const *ud) {
-  return create_register_callback(&list_log, name, (void *)callback, ud);
+  plugin_cb_t cb = {.log = callback};
+  return create_register_callback(&list_log, name, cb, ud);
 } /* int plugin_register_log */
 
 EXPORT int plugin_register_notification(const char *name,
                                         plugin_notification_cb callback,
                                         user_data_t const *ud) {
-  return create_register_callback(&list_notification, name, (void *)callback,
-                                  ud);
+  plugin_cb_t cb = {.notification = callback};
+  return create_register_callback(&list_notification, name, cb, ud);
 } /* int plugin_register_log */
 
 EXPORT int plugin_unregister_config(const char *name) {
@@ -1492,7 +1489,53 @@ EXPORT int plugin_unregister_read(const char *name) /* {{{ */
 } /* }}} int plugin_unregister_read */
 
 EXPORT void plugin_log_available_writers(void) {
-  log_list_callbacks(&list_write, "Available write targets:");
+  const char *sep = "' , '";
+  size_t sep_len = strlen(sep);
+
+  pthread_mutex_lock(&write_queue.lock);
+
+  if (write_queue.threads == NULL) {
+    INFO("Available write targets: [none]");
+    return;
+  }
+
+  size_t total_len = 0;
+
+  for (write_queue_thread_t *piv = write_queue.threads; piv != NULL;
+       piv = piv->next) {
+    total_len += strlen(piv->name);
+    if (piv->next != NULL) {
+      total_len += sep_len;
+    }
+  }
+
+  char *str = malloc(total_len + 1);
+  if (str == NULL) {
+    ERROR("Available write targets: failed to allocate memory for list of "
+          "writers");
+    return;
+  }
+
+  char *cursor = str;
+
+  for (write_queue_thread_t *piv = write_queue.threads; piv != NULL;
+       piv = piv->next) {
+    size_t name_len = strlen(piv->name);
+    memcpy(cursor, piv->name, name_len);
+    cursor += name_len;
+
+    if (piv->next != NULL) {
+      memcpy(cursor, sep, sep_len);
+      cursor += sep_len;
+    }
+  }
+
+  *cursor = '\0';
+
+  pthread_mutex_unlock(&write_queue.lock);
+
+  INFO("Available write targets: ['%s']", str);
+  sfree(str);
 }
 
 static int compare_read_func_group(llentry_t *e, void *ud) /* {{{ */
@@ -1554,7 +1597,58 @@ EXPORT int plugin_unregister_read_group(const char *group) /* {{{ */
 } /* }}} int plugin_unregister_read_group */
 
 EXPORT int plugin_unregister_write(const char *name) {
-  return plugin_unregister(list_write, name);
+  pthread_mutex_lock(&write_queue.lock);
+
+  /* Build to completely new thread lists. One with threads to_stop and another
+   * with threads to_keep. If name is NULL to_keep will be empty and to_stop
+   * will contain all threads. If name is NULL to_stop will contain the
+   * relevant thread and to_keep will contain all remaining threads. */
+  write_queue_thread_t *to_stop = NULL;
+  write_queue_thread_t *to_keep = NULL;
+
+  for (write_queue_thread_t *piv = write_queue.threads; piv != NULL;) {
+    write_queue_thread_t *next = piv->next;
+
+    if (name == NULL || strcasecmp(name, piv->name) == 0) {
+      piv->loop = false;
+      piv->next = to_stop;
+      to_stop = piv;
+    } else {
+      piv->next = to_keep;
+      to_keep = piv;
+    }
+
+    piv = next;
+  }
+
+  write_queue.threads = to_keep;
+
+  pthread_cond_broadcast(&write_queue.cond);
+  pthread_mutex_unlock(&write_queue.lock);
+
+  /* Return error if the requested thread was not found */
+  if (to_stop == NULL && name != NULL) {
+    return ENOENT;
+  }
+
+  int status = 0;
+
+  while (to_stop != NULL) {
+    write_queue_thread_t *next = to_stop->next;
+
+    int ret = pthread_join(to_stop->thread, NULL);
+
+    if (ret != 0) {
+      ERROR("plugin_unregister_write: pthread_join failed for %s.",
+            to_stop->name);
+      status = ret;
+    }
+
+    sfree(to_stop);
+    to_stop = next;
+  }
+
+  return status;
 }
 
 EXPORT int plugin_unregister_flush(const char *name) {
@@ -1592,7 +1686,7 @@ EXPORT int plugin_unregister_cache_event(const char *name) {
   return 0;
 }
 
-static void destroy_cache_event_callbacks() {
+static void destroy_cache_event_callbacks(void) {
   for (size_t i = 0; i < list_cache_event_num; i++) {
     cache_event_func_t *cef = &list_cache_event[i];
     if (!cef->callback)
@@ -1607,21 +1701,6 @@ EXPORT int plugin_unregister_shutdown(const char *name) {
   return plugin_unregister(list_shutdown, name);
 }
 
-EXPORT int plugin_unregister_data_set(const char *name) {
-  data_set_t *ds;
-
-  if (data_sets == NULL)
-    return -1;
-
-  if (c_avl_remove(data_sets, name, NULL, (void *)&ds) != 0)
-    return -1;
-
-  sfree(ds->ds);
-  sfree(ds);
-
-  return 0;
-} /* int plugin_unregister_data_set */
-
 EXPORT int plugin_unregister_log(const char *name) {
   return plugin_unregister(list_log, name);
 }
@@ -1635,9 +1714,6 @@ EXPORT int plugin_init_all(void) {
   llentry_t *le;
   int status;
   int ret = 0;
-
-  /* Init the value cache */
-  uc_init();
 
   if (IS_TRUE(global_option_get("CollectInternalStats"))) {
     record_statistics = true;
@@ -1669,13 +1745,6 @@ EXPORT int plugin_init_all(void) {
     write_limit_low = write_limit_high;
   }
 
-  write_threads_num = global_option_get_long("WriteThreads",
-                                             /* default = */ 5);
-  if (write_threads_num < 1) {
-    ERROR("WriteThreads must be positive.");
-    write_threads_num = 5;
-  }
-
   if ((list_init == NULL) && (read_heap == NULL))
     return ret;
 
@@ -1684,13 +1753,9 @@ EXPORT int plugin_init_all(void) {
    * callback. */
   le = llist_head(list_init);
   while (le != NULL) {
-    callback_func_t *cf;
-    plugin_init_cb callback;
-    plugin_ctx_t old_ctx;
-
-    cf = le->value;
-    old_ctx = plugin_set_ctx(cf->cf_ctx);
-    callback = cf->cf_callback;
+    callback_func_t *cf = le->value;
+    plugin_ctx_t old_ctx = plugin_set_ctx(cf->cf_ctx);
+    plugin_init_cb callback = cf->cf_callback.init;
     status = (*callback)();
     plugin_set_ctx(old_ctx);
 
@@ -1709,8 +1774,6 @@ EXPORT int plugin_init_all(void) {
 
     le = le->next;
   }
-
-  start_write_threads((size_t)write_threads_num);
 
   max_read_interval =
       global_option_get_time("MaxReadInterval", DEFAULT_MAX_READ_INTERVAL);
@@ -1756,14 +1819,10 @@ EXPORT int plugin_read_all_once(void) {
     old_ctx = plugin_set_ctx(rf->rf_ctx);
 
     if (rf->rf_type == RF_SIMPLE) {
-      int (*callback)(void);
-
-      callback = rf->rf_callback;
+      plugin_read_simple_cb callback = rf->rf_callback.simple;
       status = (*callback)();
     } else {
-      plugin_read_cb callback;
-
-      callback = rf->rf_callback;
+      plugin_read_cb callback = rf->rf_callback.complex;
       status = (*callback)(&rf->rf_udata);
     }
 
@@ -1775,90 +1834,39 @@ EXPORT int plugin_read_all_once(void) {
     }
 
     sfree(rf->rf_name);
-    destroy_callback((void *)rf);
+    destroy_callback((callback_func_t *)rf);
   }
 
   return return_status;
 } /* int plugin_read_all_once */
 
-EXPORT int plugin_write(const char *plugin, /* {{{ */
-                        const data_set_t *ds, const value_list_t *vl) {
-  llentry_t *le;
-  int status;
-
-  if (vl == NULL)
+EXPORT int plugin_write(const char *plugin, metric_family_t const *fam) {
+  if (fam == NULL) {
     return EINVAL;
-
-  if (list_write == NULL)
-    return ENOENT;
-
-  if (ds == NULL) {
-    ds = plugin_get_ds(vl->type);
-    if (ds == NULL) {
-      ERROR("plugin_write: Unable to lookup type `%s'.", vl->type);
-      return ENOENT;
-    }
   }
 
-  if (plugin == NULL) {
-    int success = 0;
-    int failure = 0;
-
-    le = llist_head(list_write);
-    while (le != NULL) {
-      callback_func_t *cf = le->value;
-      plugin_write_cb callback;
-
-      /* Keep the read plugin's interval and flush information but update the
-       * plugin name. */
-      plugin_ctx_t old_ctx = plugin_get_ctx();
-      plugin_ctx_t ctx = old_ctx;
-      ctx.name = cf->cf_ctx.name;
-      plugin_set_ctx(ctx);
-
-      DEBUG("plugin: plugin_write: Writing values via %s.", le->key);
-      callback = cf->cf_callback;
-      status = (*callback)(ds, vl, &cf->cf_udata);
-      if (status != 0)
-        failure++;
-      else
-        success++;
-
-      plugin_set_ctx(old_ctx);
-      le = le->next;
-    }
-
-    if ((success == 0) && (failure != 0))
-      status = -1;
-    else
-      status = 0;
-  } else /* plugin != NULL */
-  {
-    callback_func_t *cf;
-    plugin_write_cb callback;
-
-    le = llist_head(list_write);
-    while (le != NULL) {
-      if (strcasecmp(plugin, le->key) == 0)
-        break;
-
-      le = le->next;
-    }
-
-    if (le == NULL)
-      return ENOENT;
-
-    cf = le->value;
-
-    /* do not switch plugin context; rather keep the context (interval)
-     * information of the calling read plugin */
-
-    DEBUG("plugin: plugin_write: Writing values via %s.", le->key);
-    callback = cf->cf_callback;
-    status = (*callback)(ds, vl, &cf->cf_udata);
+  /* Create a copy of the metric_family_t so we can metric_family_free() it
+   * ourself once it is processed. */
+  metric_family_t *fam_copy = metric_family_clone(fam);
+  if (fam_copy == NULL) {
+    int status = errno;
+    ERROR("plugin_write: metric_family_clone failed: %s", STRERROR(status));
+    return status;
   }
 
-  return status;
+  write_queue_elem_t *elem = calloc(1, sizeof(*elem));
+  if (elem == NULL) {
+    metric_family_free(fam_copy);
+    return ENOMEM;
+  }
+
+  elem->family = fam_copy;
+  elem->ctx = plugin_get_ctx();
+  elem->plugin = plugin;
+  elem->ref_count = 0;
+  elem->next = NULL;
+
+  return write_queue_enqueue(elem);
 } /* }}} int plugin_write */
 
 EXPORT int plugin_flush(const char *plugin, cdtime_t timeout,
@@ -1870,18 +1878,14 @@ EXPORT int plugin_flush(const char *plugin, cdtime_t timeout,
 
   le = llist_head(list_flush);
   while (le != NULL) {
-    callback_func_t *cf;
-    plugin_flush_cb callback;
-    plugin_ctx_t old_ctx;
-
     if ((plugin != NULL) && (strcmp(plugin, le->key) != 0)) {
       le = le->next;
       continue;
     }
 
-    cf = le->value;
-    old_ctx = plugin_set_ctx(cf->cf_ctx);
-    callback = cf->cf_callback;
+    callback_func_t *cf = le->value;
+    plugin_ctx_t old_ctx = plugin_set_ctx(cf->cf_ctx);
+    plugin_flush_cb callback = cf->cf_callback.flush;
 
     (*callback)(timeout, identifier, &cf->cf_udata);
 
@@ -1908,7 +1912,7 @@ EXPORT int plugin_shutdown_all(void) {
   destroy_read_heap();
 
   /* blocks until all write threads have shut down. */
-  stop_write_threads();
+  plugin_unregister_write(NULL);
 
   /* ask all plugins to write out the state they kept. */
   plugin_flush(/* plugin = */ NULL,
@@ -1920,13 +1924,9 @@ EXPORT int plugin_shutdown_all(void) {
     le = llist_head(list_shutdown);
 
   while (le != NULL) {
-    callback_func_t *cf;
-    plugin_shutdown_cb callback;
-    plugin_ctx_t old_ctx;
-
-    cf = le->value;
-    old_ctx = plugin_set_ctx(cf->cf_ctx);
-    callback = cf->cf_callback;
+    callback_func_t *cf = le->value;
+    plugin_ctx_t old_ctx = plugin_set_ctx(cf->cf_ctx);
+    plugin_shutdown_cb callback = cf->cf_callback.shutdown;
 
     /* Advance the pointer before calling the callback allows
      * shutdown functions to unregister themselves. If done the
@@ -1948,7 +1948,6 @@ EXPORT int plugin_shutdown_all(void) {
   destroy_all_callbacks(&list_flush);
   destroy_all_callbacks(&list_missing);
   destroy_cache_event_callbacks();
-  destroy_all_callbacks(&list_write);
 
   destroy_all_callbacks(&list_notification);
   destroy_all_callbacks(&list_shutdown);
@@ -1959,7 +1958,7 @@ EXPORT int plugin_shutdown_all(void) {
   return ret;
 } /* void plugin_shutdown_all */
 
-EXPORT int plugin_dispatch_missing(const value_list_t *vl) /* {{{ */
+EXPORT int plugin_dispatch_missing(metric_family_t const *fam) /* {{{ */
 {
   if (list_missing == NULL)
     return 0;
@@ -1968,9 +1967,9 @@ EXPORT int plugin_dispatch_missing(const value_list_t *vl) /* {{{ */
   while (le != NULL) {
     callback_func_t *cf = le->value;
     plugin_ctx_t old_ctx = plugin_set_ctx(cf->cf_ctx);
-    plugin_missing_cb callback = cf->cf_callback;
+    plugin_missing_cb callback = cf->cf_callback.missing;
 
-    int status = (*callback)(vl, &cf->cf_udata);
+    int status = (*callback)(fam, &cf->cf_udata);
     plugin_set_ctx(old_ctx);
     if (status != 0) {
       if (status < 0) {
@@ -1990,7 +1989,7 @@ EXPORT int plugin_dispatch_missing(const value_list_t *vl) /* {{{ */
 
 void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
                                  unsigned long callbacks_mask, const char *name,
-                                 const value_list_t *vl) {
+                                 metric_t const *m) {
   switch (event_type) {
   case CE_VALUE_NEW:
     callbacks_mask = 0;
@@ -2001,10 +2000,12 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
       if (!callback)
         continue;
 
-      cache_event_t event = (cache_event_t){.type = event_type,
-                                            .value_list = vl,
-                                            .value_list_name = name,
-                                            .ret = 0};
+      cache_event_t event = (cache_event_t){
+          .type = event_type,
+          .metric = m,
+          .value_list_name = name,
+          .ret = 0,
+      };
 
       plugin_ctx_t old_ctx = plugin_set_ctx(cef->plugin_ctx);
       int status = (*callback)(&event, &cef->user_data);
@@ -2043,10 +2044,12 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
       if (callbacks_mask && (1 << (i)) == 0)
         continue;
 
-      cache_event_t event = (cache_event_t){.type = event_type,
-                                            .value_list = vl,
-                                            .value_list_name = name,
-                                            .ret = 0};
+      cache_event_t event = (cache_event_t){
+          .type = event_type,
+          .metric = m,
+          .value_list_name = name,
+          .ret = 0,
+      };
 
       plugin_ctx_t old_ctx = plugin_set_ctx(cef->plugin_ctx);
       int status = (*callback)(&event, &cef->user_data);
@@ -2064,93 +2067,11 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
   return;
 }
 
-static int plugin_dispatch_values_internal(value_list_t *vl) {
-  int status;
-  static c_complain_t no_write_complaint = C_COMPLAIN_INIT_STATIC;
-
-  bool free_meta_data = false;
-
-  assert(vl != NULL);
-
-  /* These fields are initialized by plugin_value_list_clone() if needed: */
-  assert(vl->host[0] != 0);
-  assert(vl->time != 0); /* The time is determined at _enqueue_ time. */
-  assert(vl->interval != 0);
-
-  if (vl->type[0] == 0 || vl->values == NULL || vl->values_len < 1) {
-    ERROR("plugin_dispatch_values: Invalid value list "
-          "from plugin %s.",
-          vl->plugin);
-    return -1;
-  }
-
-  /* Free meta data only if the calling function didn't specify any. In
-   * this case matches and targets may add some and the calling function
-   * may not expect (and therefore free) that data. */
-  if (vl->meta == NULL)
-    free_meta_data = true;
-
-  if (list_write == NULL)
-    c_complain_once(LOG_WARNING, &no_write_complaint,
-                    "plugin_dispatch_values: No write callback has been "
-                    "registered. Please load at least one output plugin, "
-                    "if you want the collected data to be stored.");
-
-  if (data_sets == NULL) {
-    ERROR("plugin_dispatch_values: No data sets registered. "
-          "Could the types database be read? Check "
-          "your `TypesDB' setting!");
-    return -1;
-  }
-
-  data_set_t *ds = NULL;
-  if (c_avl_get(data_sets, vl->type, (void *)&ds) != 0) {
-    char ident[6 * DATA_MAX_NAME_LEN];
-
-    FORMAT_VL(ident, sizeof(ident), vl);
-    INFO("plugin_dispatch_values: Dataset not found: %s "
-         "(from \"%s\"), check your types.db!",
-         vl->type, ident);
-    return -1;
-  }
-
-  DEBUG("plugin_dispatch_values: time = %.3f; interval = %.3f; "
-        "host = %s; "
-        "plugin = %s; plugin_instance = %s; "
-        "type = %s; type_instance = %s;",
-        CDTIME_T_TO_DOUBLE(vl->time), CDTIME_T_TO_DOUBLE(vl->interval),
-        vl->host, vl->plugin, vl->plugin_instance, vl->type, vl->type_instance);
-
-#if COLLECT_DEBUG
-  assert(0 == strcmp(ds->type, vl->type));
-#else
-  if (0 != strcmp(ds->type, vl->type))
-    WARNING(
-        "plugin_dispatch_values: <%s/%s-%s> (ds->type = %s) != (vl->type = %s)",
-        vl->host, vl->plugin, vl->plugin_instance, ds->type, vl->type);
-#endif
-
-#if COLLECT_DEBUG
-  assert(ds->ds_num == vl->values_len);
-#else
-  if (ds->ds_num != vl->values_len) {
-    ERROR("plugin_dispatch_values: <%s/%s-%s/%s-%s> ds->type = %s: "
-          "(ds->ds_num = %" PRIsz ") != "
-          "(vl->values_len = %" PRIsz ")",
-          vl->host, vl->plugin, vl->plugin_instance, vl->type,
-          vl->type_instance, ds->type, ds->ds_num, vl->values_len);
-    return -1;
-  }
-#endif
-
-  escape_slashes(vl->host, sizeof(vl->host));
-  escape_slashes(vl->plugin, sizeof(vl->plugin));
-  escape_slashes(vl->plugin_instance, sizeof(vl->plugin_instance));
-  escape_slashes(vl->type, sizeof(vl->type));
-  escape_slashes(vl->type_instance, sizeof(vl->type_instance));
-
+static int plugin_dispatch_metric_internal(metric_family_t const *fam) {
+  /**** Handle caching here !! ****/
+  int status = 0;
   if (pre_cache_chain != NULL) {
-    status = fc_process_chain(ds, vl, pre_cache_chain);
+    status = fc_process_chain(fam, pre_cache_chain);
     if (status < 0) {
       WARNING("plugin_dispatch_values: Running the "
               "pre-cache chain failed with "
@@ -2161,10 +2082,10 @@ static int plugin_dispatch_values_internal(value_list_t *vl) {
   }
 
   /* Update the value cache */
-  uc_update(ds, vl);
+  uc_update(fam);
 
   if (post_cache_chain != NULL) {
-    status = fc_process_chain(ds, vl, post_cache_chain);
+    status = fc_process_chain(fam, post_cache_chain);
     if (status < 0) {
       WARNING("plugin_dispatch_values: Running the "
               "post-cache chain failed with "
@@ -2172,183 +2093,70 @@ static int plugin_dispatch_values_internal(value_list_t *vl) {
               status, status);
     }
   } else
-    fc_default_action(ds, vl);
-
-  if ((free_meta_data == true) && (vl->meta != NULL)) {
-    meta_data_destroy(vl->meta);
-    vl->meta = NULL;
-  }
+    fc_default_action(fam);
 
   return 0;
 } /* int plugin_dispatch_values_internal */
 
-static double get_drop_probability(void) /* {{{ */
-{
-  long pos;
-  long size;
-  long wql;
-
-  pthread_mutex_lock(&write_lock);
-  wql = write_queue_length;
-  pthread_mutex_unlock(&write_lock);
-
-  if (wql < write_limit_low)
-    return 0.0;
-  if (wql >= write_limit_high)
-    return 1.0;
-
-  pos = 1 + wql - write_limit_low;
-  size = 1 + write_limit_high - write_limit_low;
-
-  return (double)pos / (double)size;
-} /* }}} double get_drop_probability */
-
-static bool check_drop_value(void) /* {{{ */
-{
-  static cdtime_t last_message_time;
-  static pthread_mutex_t last_message_lock = PTHREAD_MUTEX_INITIALIZER;
-
-  double p;
-  double q;
-  int status;
-
-  if (write_limit_high == 0)
-    return false;
-
-  p = get_drop_probability();
-  if (p == 0.0)
-    return false;
-
-  status = pthread_mutex_trylock(&last_message_lock);
-  if (status == 0) {
-    cdtime_t now;
-
-    now = cdtime();
-    if ((now - last_message_time) > TIME_T_TO_CDTIME_T(1)) {
-      last_message_time = now;
-      ERROR("plugin_dispatch_values: Low water mark "
-            "reached. Dropping %.0f%% of metrics.",
-            100.0 * p);
-    }
-    pthread_mutex_unlock(&last_message_lock);
+static void set_default_resource_attributes(metric_family_t *fam) {
+  if (fam->resource.num > 0) {
+    return;
   }
 
-  if (p == 1.0)
-    return true;
+  label_set_clone(&fam->resource, default_resource_attributes());
+}
 
-  q = cdrand_d();
-  if (p > q)
-    return true;
-  else
-    return false;
-} /* }}} bool check_drop_value */
-
-EXPORT int plugin_dispatch_values(value_list_t const *vl) {
-  int status;
-
-  if (check_drop_value()) {
-    if (record_statistics) {
-      pthread_mutex_lock(&statistics_lock);
-      stats_values_dropped++;
-      pthread_mutex_unlock(&statistics_lock);
-    }
+EXPORT int plugin_dispatch_metric_family(metric_family_t const *fam) {
+  if (fam == NULL) {
+    ERROR("plugin_dispatch_metric_family: fam == NULL");
+    return EINVAL;
+  }
+  if (fam->metric.num == 0) {
+    DEBUG("plugin_dispatch_metric_family: Metric family \"%s\" contains zero "
+          "metrics.",
+          fam->name);
     return 0;
   }
 
-  status = plugin_write_enqueue(vl);
-  if (status != 0) {
-    ERROR("plugin_dispatch_values: plugin_write_enqueue failed with status %i "
-          "(%s).",
-          status, STRERROR(status));
+  /* Create a copy of the metric_family_t so we can modify the time and
+   * interval without causing confusion when the callee later passes the same
+   * fam again. */
+  metric_family_t *fam_copy = metric_family_clone(fam);
+  if (fam_copy == NULL) {
+    int status = errno;
+    ERROR("plugin_dispatch_metric_family: metric_family_clone failed: %s",
+          STRERROR(status));
     return status;
   }
 
-  return 0;
+  set_default_resource_attributes(fam_copy);
+  fam_copy->unit = default_unit(fam_copy);
+
+  cdtime_t time = cdtime();
+  cdtime_t interval = plugin_get_interval();
+
+  for (size_t i = 0; i < fam_copy->metric.num; i++) {
+    metric_t *m = fam_copy->metric.ptr + i;
+    if (m->time == 0) {
+      m->time = time;
+    }
+    if (m->interval == 0) {
+      m->interval = interval;
+    }
+  }
+
+  int status = plugin_dispatch_metric_internal(fam_copy);
+  if (status != 0) {
+    ERROR(
+        "plugin_dispatch_metric_family: plugin_dispatch_metric_internal failed "
+        "with status %i (%s).",
+        status, STRERROR(status));
+  }
+
+  metric_family_free(fam_copy);
+
+  return status;
 }
-
-__attribute__((sentinel)) int
-plugin_dispatch_multivalue(value_list_t const *template, /* {{{ */
-                           bool store_percentage, int store_type, ...) {
-  value_list_t *vl;
-  int failed = 0;
-  gauge_t sum = 0.0;
-  va_list ap;
-
-  if (check_drop_value()) {
-    if (record_statistics) {
-      pthread_mutex_lock(&statistics_lock);
-      stats_values_dropped++;
-      pthread_mutex_unlock(&statistics_lock);
-    }
-    return 0;
-  }
-
-  assert(template->values_len == 1);
-
-  /* Calculate sum for Gauge to calculate percent if needed */
-  if (DS_TYPE_GAUGE == store_type) {
-    va_start(ap, store_type);
-    while (42) {
-      char const *name;
-      gauge_t value;
-
-      name = va_arg(ap, char const *);
-      if (name == NULL)
-        break;
-
-      value = va_arg(ap, gauge_t);
-      if (!isnan(value))
-        sum += value;
-    }
-    va_end(ap);
-  }
-
-  vl = plugin_value_list_clone(template);
-  /* plugin_value_list_clone makes sure vl->time is set to non-zero. */
-  if (store_percentage)
-    sstrncpy(vl->type, "percent", sizeof(vl->type));
-
-  va_start(ap, store_type);
-  while (42) {
-    char const *name;
-    int status;
-
-    /* Set the type instance. */
-    name = va_arg(ap, char const *);
-    if (name == NULL)
-      break;
-    sstrncpy(vl->type_instance, name, sizeof(vl->type_instance));
-
-    /* Set the value. */
-    switch (store_type) {
-    case DS_TYPE_GAUGE:
-      vl->values[0].gauge = va_arg(ap, gauge_t);
-      if (store_percentage)
-        vl->values[0].gauge *= sum ? (100.0 / sum) : NAN;
-      break;
-    case DS_TYPE_ABSOLUTE:
-      vl->values[0].absolute = va_arg(ap, absolute_t);
-      break;
-    case DS_TYPE_COUNTER:
-      vl->values[0].counter = va_arg(ap, counter_t);
-      break;
-    case DS_TYPE_DERIVE:
-      vl->values[0].derive = va_arg(ap, derive_t);
-      break;
-    default:
-      ERROR("plugin_dispatch_multivalue: given store_type is incorrect.");
-      failed++;
-    }
-
-    status = plugin_write_enqueue(vl);
-    if (status != 0)
-      failed++;
-  }
-  va_end(ap);
-
-  plugin_value_list_free(vl);
-  return failed;
-} /* }}} int plugin_dispatch_multivalue */
 
 EXPORT int plugin_dispatch_notification(const notification_t *notif) {
   llentry_t *le;
@@ -2365,16 +2173,13 @@ EXPORT int plugin_dispatch_notification(const notification_t *notif) {
 
   le = llist_head(list_notification);
   while (le != NULL) {
-    callback_func_t *cf;
-    plugin_notification_cb callback;
-    int status;
-
     /* do not switch plugin context; rather keep the context
      * (interval) information of the calling plugin */
 
-    cf = le->value;
-    callback = cf->cf_callback;
-    status = (*callback)(notif, &cf->cf_udata);
+    callback_func_t *cf = le->value;
+    plugin_notification_cb callback = cf->cf_callback.notification;
+
+    int status = (*callback)(notif, &cf->cf_udata);
     if (status != 0) {
       WARNING("plugin_dispatch_notification: Notification "
               "callback %s returned %i.",
@@ -2409,11 +2214,8 @@ EXPORT void plugin_log(int level, const char *format, ...) {
 
   le = llist_head(list_log);
   while (le != NULL) {
-    callback_func_t *cf;
-    plugin_log_cb callback;
-
-    cf = le->value;
-    callback = cf->cf_callback;
+    callback_func_t *cf = le->value;
+    plugin_log_cb callback = cf->cf_callback.log;
 
     /* do not switch plugin context; rather keep the context
      * (interval) information of the calling plugin */
@@ -2473,22 +2275,6 @@ EXPORT int parse_notif_severity(const char *severity) {
 
   return notif_severity;
 } /* int parse_notif_severity */
-
-EXPORT const data_set_t *plugin_get_ds(const char *name) {
-  data_set_t *ds;
-
-  if (data_sets == NULL) {
-    P_ERROR("plugin_get_ds: No data sets are defined yet.");
-    return NULL;
-  }
-
-  if (c_avl_get(data_sets, name, (void *)&ds) != 0) {
-    DEBUG("No such dataset registered: %s", name);
-    return NULL;
-  }
-
-  return ds;
-} /* data_set_t *plugin_get_ds */
 
 static int plugin_notification_meta_add(notification_t *n, const char *name,
                                         enum notification_meta_type_e type,

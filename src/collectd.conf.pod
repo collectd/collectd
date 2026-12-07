@@ -166,7 +166,7 @@ The following metrics are reported:
 =item C<collectd-write_queue/queue_length>
 
 The number of metrics currently in the write queue. You can limit the queue
-length with the B<WriteQueueLimitLow> and B<WriteQueueLimitHigh> options.
+length with the and B<WriteQueueLimitHigh> option.
 
 =item C<collectd-write_queue/derive-dropped>
 
@@ -282,12 +282,6 @@ you may want to increase this if you have more than five plugins that take a
 long time to read. Mostly those are plugins that do network-IO. Setting this to
 a value higher than the number of registered read callbacks is not recommended.
 
-=item B<WriteThreads> I<Num>
-
-Number of threads to start for dispatching value lists to write plugins. The
-default value is B<5>, but you may want to increase this if you have more than
-five plugins that may take relatively long to write to.
-
 =item B<WriteQueueLimitHigh> I<HighNum>
 
 =item B<WriteQueueLimitLow> I<LowNum>
@@ -303,20 +297,21 @@ likely not an issue for clients, i.e. instances that only handle the local
 metrics. For servers it is recommended to set this to a non-zero value, though.
 
 You can set the limits using B<WriteQueueLimitHigh> and B<WriteQueueLimitLow>.
-Each of them takes a numerical argument which is the number of metrics in the
-queue. If there are I<HighNum> metrics in the queue, any new metrics I<will> be
-dropped. If there are less than I<LowNum> metrics in the queue, all new metrics
-I<will> be enqueued. If the number of metrics currently in the queue is between
-I<LowNum> and I<HighNum>, the metric is dropped with a probability that is
-proportional to the number of metrics in the queue (i.e. it increases linearly
-until it reaches 100%.)
+Each of them takes a numerical argument which correspond to the number of
+metrics in the queue.
+If there are B<HighNum> metrics in the queue a random element from the queue
+will be dropped. An exception from the random selection of elements to drop are
+the B<LowNum> most recent elements, which will never be dropped.
+Spreading the loss over the B<LowNum> - B<HighNum> range of least recent
+elements avoids large time gaps in the data on write hiccups.
+This way one miss-behaving write plugin is less likely to result in dropped
+values for well-behaved write plugins.
 
 If B<WriteQueueLimitHigh> is set to non-zero and B<WriteQueueLimitLow> is
 unset, the latter will default to half of B<WriteQueueLimitHigh>.
 
-If you do not want to randomly drop values when the queue size is between
-I<LowNum> and I<HighNum>, set B<WriteQueueLimitHigh> and B<WriteQueueLimitLow>
-to the same value.
+If you want to deterministically drop the oldest elements instead of random
+ones, set B<WriteQueueLimitHigh> and B<WriteQueueLimitLow> to the same value.
 
 Enabling the B<CollectInternalStats> option is of great help to figure out the
 values to set B<WriteQueueLimitHigh> and B<WriteQueueLimitLow> to.
@@ -330,8 +325,62 @@ hostname will be determined using the L<gethostname(2)> system call.
 
 If B<Hostname> is determined automatically this setting controls whether or not
 the daemon should try to figure out the "fully qualified domain name", FQDN.
-This is achieved by using C<getaddrinfo()> to look up full web address of the
-first network interface that has one. This option is enabled by default.
+This is done using a lookup of the name returned by C<gethostname>. This option
+is enabled by default.
+
+=item B<Resource> I<Type>
+
+The B<Resource> block defines the I<Resource Attributes> to use for local
+metrics such as CPU usage, i.e. metrics that were not received from a remote
+system or service. The resource attributes describe the resource being
+monitored. A common case for collectd is that the monitored resource is a
+(physical or virtual) I<Host>.
+
+The recommended way to configure resource attributes is by following the
+OpenTelemetry Semantic Conventions,
+L<https://opentelemetry.io/docs/specs/semconv/resource/>.
+
+The I<Type> argument determines which default attributes are automatically
+populated. B<Attribute> options inside the block can be used to add additional
+attributes or overwrite existing ones.
+
+Valid values for I<Type> are:
+
+=over 4
+
+=item B<Host> (default)
+
+For use with computing instances (e.g. physical and virtual machines). Will
+automatically populate the C<service.name>, C<host.name>, and C<host.id>
+attributes.
+
+For more information, refer to
+L<https://opentelemetry.io/docs/specs/semconv/resource/host/>.
+
+=item B<Generic>
+
+Minimal defaults for maximum flexibility. Only the C<service.name> attribute is
+populated.
+
+To also remove the C<service.name> resource attribute, set it to an empty
+string:
+
+  <Resource Generic>
+    Attribute "service.name" ""
+  </Resource>
+
+=back
+
+Inside the B<Resource> block, the following configuration options are valid:
+
+=over 4
+
+=item B<Attribute> I<Name> I<Value>
+
+Adds a resource attribute or updates an existing one. If I<Value> is the empty
+string, the attribute is deleted.
+
+=back
 
 =item B<PreCacheChain> I<ChainName>
 
@@ -706,10 +755,10 @@ only decode the B<Command> format.
 
 =item B<StoreRates> B<true>|B<false> (Publish only)
 
-Determines whether or not C<COUNTER>, C<DERIVE> and C<ABSOLUTE> data sources
-are converted to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the
-default), no conversion is performed. Otherwise the conversion is performed
-using the internal value cache.
+Determines whether or not C<COUNTER> and C<DERIVE> data sources are converted
+to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the default), no
+conversion is performed. Otherwise the conversion is performed using the
+internal value cache.
 
 Please note that currently this option is only used if the B<Format> option has
 been set to B<JSON>.
@@ -865,7 +914,6 @@ before attempting to reconnect. Defaults to 1, which implies attempt
 to reconnect at 1 second intervals.
 
 =item B<SendQueueLimit> I<SendQueueLimit>
-
 If there is no AMQP1 connection, the plugin will continue to queue
 messages to send, which could result in unbounded memory consumption. This
 parameter is used to limit the number of messages in the outbound queue to
@@ -913,10 +961,10 @@ for alert formatting.
 
 =item B<StoreRates> B<true>|B<false>
 
-Determines whether or not C<COUNTER>, C<DERIVE> and C<ABSOLUTE> data sources
-are converted to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the
-default), no conversion is performed. Otherwise the conversion is performed
-using the internal value cache.
+Determines whether or not C<COUNTER> and C<DERIVE> data sources are converted
+to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the default), no
+conversion is performed. Otherwise the conversion is performed using the
+internal value cache.
 
 Please note that currently this option is only used if the B<Format> option has
 been set to B<JSON>.
@@ -1102,55 +1150,6 @@ library provided by I<aquatools-ng>.
 Device path of the AquaeroE<nbsp>5's USB HID (human interface device), usually
 in the form C</dev/usb/hiddevX>. If this option is no set the plugin will try
 to auto-detect the Aquaero 5 USB device based on vendor-ID and product-ID.
-
-=back
-
-=head2 Plugin C<ascent>
-
-This plugin collects information about an Ascent server, a free server for the
-"World of Warcraft" game. This plugin gathers the information by fetching the
-XML status page using C<libcurl> and parses it using C<libxml2>.
-
-The configuration options are the same as for the C<apache> plugin above:
-
-=over 4
-
-=item B<URL> I<http://localhost/ascent/status/>
-
-Sets the URL of the XML status output.
-
-=item B<User> I<Username>
-
-Optional user name needed for authentication.
-
-=item B<Password> I<Password>
-
-Optional password needed for authentication.
-
-=item B<VerifyPeer> B<true|false>
-
-Enable or disable peer SSL certificate verification. See
-L<http://curl.haxx.se/docs/sslcerts.html> for details. Enabled by default.
-
-=item B<VerifyHost> B<true|false>
-
-Enable or disable peer host name verification. If enabled, the plugin checks
-if the C<Common Name> or a C<Subject Alternate Name> field of the SSL
-certificate matches the host name provided by the B<URL> option. If this
-identity check fails, the connection is aborted. Obviously, only works when
-connecting to a SSL enabled server. Enabled by default.
-
-=item B<CACert> I<File>
-
-File that holds one or more SSL certificates. If you want to use HTTPS you will
-possibly need this option. What CA certificates come bundled with C<libcurl>
-and are checked by default depends on the distribution you use.
-
-=item B<Timeout> I<Milliseconds>
-
-The B<Timeout> option sets the overall timeout for HTTP requests to B<URL>, in
-milliseconds. By default, the configured B<Interval> is used to set the
-timeout.
 
 =back
 
@@ -1744,15 +1743,6 @@ LoadPlugin connectivity
 
 interface(s) to monitor connect to.
 
-=item B<DispatchValues> B<false>|B<true>
-
-By default the plugin only sends a notification when the state of an interface
-changes. If set to B<true>, it additionally dispatches the current state of
-each monitored interface as a value in every interval, B<1> if the link is up
-and B<0> if it is down. The value uses the same identifier as the
-notifications, e.g. C<connectivity-eth0/gauge-interface_status>, so that write
-plugins receive the link state as a metric. Defaults to B<false>.
-
 =back
 
 =head2 Plugin C<conntrack>
@@ -1770,8 +1760,10 @@ F</proc/sys/net/ipv4/netfilter> instead of F</proc/sys/net/netfilter/>.
 
 =head2 Plugin C<cpu>
 
-The I<CPU plugin> collects CPU usage metrics. By default, CPU usage is reported
-as Jiffies, using the C<cpu> type. Two aggregations are available:
+The I<CPU plugin> collects CPU usage and utilization metrics.
+By default, both CPU usage and utilization are reported.
+
+For CPU utilization, two aggregations are available:
 
 =over 4
 
@@ -1786,34 +1778,38 @@ Sum, per-CPU, over all non-idle states of a CPU, creating an "active" state.
 =back
 
 The two aggregations can be combined, leading to I<collectd> only emitting a
-single "active" metric for the entire system. As soon as one of these
-aggregations (or both) is enabled, the I<cpu plugin> will report a percentage,
-rather than Jiffies. In addition, you can request individual, per-state,
-per-CPU metrics to be reported as percentage.
+single "active" metric for the entire system.
 
 The following configuration options are available:
 
 =over 4
 
+=item B<ReportUsage> B<true>|B<false>
+
+Sets whether CPU usage (in jiffies/seconds) is reported. Defaults to B<true>.
+
+=item B<ReportUtilization> B<true>|B<false>
+
+Sets whether CPU utilization ratio is reported. Defaults to B<true>.
+
+When enabled, the B<ReportByState> and B<ReportByCpu> options can be used to
+report aggregated data.
+
 =item B<ReportByState> B<true>|B<false>
 
 When set to B<true>, the default, reports per-state metrics, e.g. "system",
-"user" and "idle".
-When set to B<false>, aggregates (sums) all I<non-idle> states into one
-"active" metric.
+"user" and "idle". When set to B<false>, aggregates (sums) all I<non-idle>
+states into one "active" metric.
+
+This option only has an effect if B<ReportUtilization> is true.
 
 =item B<ReportByCpu> B<true>|B<false>
 
-When set to B<true>, the default, reports per-CPU (per-core) metrics.
-When set to B<false>, instead of reporting metrics for individual CPUs, only a
-global sum of CPU states is emitted.
+When set to B<true>, the default, reports per-CPU (per-core) metrics. When set
+to B<false>, instead of reporting metrics for individual CPUs, only a global
+sum of CPU states is emitted.
 
-=item B<ValuesPercentage> B<false>|B<true>
-
-This option is only considered when both, B<ReportByCpu> and B<ReportByState>
-are set to B<true>. In this case, by default, metrics will be reported as
-Jiffies. By setting this option to B<true>, you can request percentage values
-in the un-aggregated (per-CPU, per-state) mode as well.
+This option only has an effect if B<ReportUtilization> is true.
 
 =item B<ReportNumCpu> B<false>|B<true>
 
@@ -1883,11 +1879,6 @@ much sense when collectd is running in foreground- or non-daemon-mode.
 If set to B<true>, convert counter values to rates. If set to B<false> (the
 default) counter values are stored as is, i.E<nbsp>e. as an increasing integer
 number.
-
-=item B<FileDate> B<true|false>
-
-If set to B<true> (the default value), the generated files will include the date.
-If set to B<false> the date will not be included in the generated files.
 
 =back
 
@@ -2951,12 +2942,6 @@ at all, B<all> partitions are selected.
 
 Only log stat() errors once.
 
-=item B<ReportByDevice> B<true>|B<false>
-
-Report using the device name rather than the mountpoint. i.e. with this I<false>,
-(the default), it will report a disk as "root", but with it I<true>, it will be
-"sda1" (or whichever).
-
 =item B<ReportInodes> B<true>|B<false>
 
 Enables or disables reporting of free, reserved and used inodes. Defaults to
@@ -2966,14 +2951,14 @@ Enable this option if inodes are a scarce resource for you, usually because
 many small files are stored on the disk. This is a usual scenario for mail
 transfer agents and web caches.
 
-=item B<ValuesAbsolute> B<true>|B<false>
+=item B<ReportUsage> B<true>|B<false>
 
-Enables or disables reporting of free and used disk space in 1K-blocks.
+Enables or disables reporting of free and used disk space in bytes.
 Defaults to B<true>.
 
-=item B<ValuesPercentage> B<false>|B<true>
+=item B<ReportUtilization> B<false>|B<true>
 
-Enables or disables reporting of free and used disk space in percentage.
+Enables or disables reporting of free and used disk space as ratio.
 Defaults to B<false>.
 
 This is useful for deploying I<collectd> on the cloud, where machines with
@@ -3035,16 +3020,6 @@ whole disk and its particular partitions (like B<ID_SERIAL>) will result in
 data about the whole disk and each partition being mixed together incorrectly.
 In this case, you can use B<ID_COLLECTD> attribute that is provided by
 I<contrib/99-storage-collectd.rules> udev rule file instead.
-
-=item B<ReportDiscard> B<true>|B<false>
-
-Whether to submit discard metrics (/proc/diskstats 15-18), on Linux only.
-Requires Linux Kernel version > 4.18+.
-
-=item B<ReportFlush> B<true>|B<false>
-
-Whether to submit flush metrics (/proc/diskstats 19-20), on Linux only.
-Requires Linux Kernel version > 5.5+.
 
 =back
 
@@ -3337,60 +3312,19 @@ at most B<16384> to prevent typos and dumb mistakes.
 
 =back
 
-=head2 Plugin C<epics>
-
-The I<epics plugin> collects data from EPICS (Experimental Physics and
-Industrial Control System) message bus.
-
-Note that in addition to the plugin configuration, the host OS has to be
-configured to be part of the message bus: caRepeater daemon is up and running
-and appropriate EPICS environment variables are set, if required. Consult EPICS
-documentation for details.
-
-B<Synopsis:>
-
- <Plugin epics>
-   <Variable "Cavity1:Temp">
-     Type "gauge"
-   </Variable>
-   Label "Cavity1:Name"
- </Plugin>
-
-B<Options:>
-
-=over 4
-
-=item E<lt>B<Variable> I<PVName>E<gt>
-
-The plugin configuration consists of multiple E<lt>B<Variable>E<gt> blocks,
-each per monitored EPICS Process Variable (PV). The variables are constantly
-monitored and their values are latched once per I<global Interval>.
-
-=item B<Type> I<Type>
-
-This is mandatory option to specify internal collectd type for this particular
-PV. PV data type announced by EPICS and the I<Type> specified here must be in a
-reasonable agreement.
-
-=item B<Label> I<PVName>
-
-Additionally, string-typed PV can be monitored as a B<Label>. For instance,
-this can potentially be useful for tracking an experiment ID. Note that in
-addition to configuring B<Label> the appropriate label-avare collectd writing
-plugin has to be enabled. For instance, I<write_prometheus plugin>,
-I<write_influxdb_udp plugin>, or I<write_http plugin> with InfluxDB B<Format>.
-
-=back
-
 =head2 Plugin C<ethstat>
 
 The I<ethstat plugin> collects information about network interface cards (NICs)
-by talking directly with the underlying kernel driver using L<ioctl(2)>.
+by talking directly with the underlying kernel driver using L<ioctl(2)> and
+optional read metrics from sysfs.
 
 B<Synopsis:>
 
  <Plugin "ethstat">
    Interface "eth0"
+   EthtoolExcludeMetrics "tx_packets"
+   UseSysClassNet true
+   SysClassNetExcludeMetrics "rx_packets"
    Map "rx_csum_offload_errors" "if_rx_errors" "checksum_offload"
    Map "multicast" "if_multicast"
  </Plugin>
@@ -3401,7 +3335,40 @@ B<Options:>
 
 =item B<Interface> I<Name>
 
-Collect statistical information about interface I<Name>.
+Collect statistical information about interfaces I<Name>. All configuration
+options below, up to the next interface tag, will apply to all interfaces
+mentioned in this tag outside of mapping
+
+=item B<EthtoolExcludeMetrics> I<Name>
+
+List of metrics passed by ethtool that will not be collected by the plugin
+for the interface.
+
+=item B<UseSysClassNet> B<true>|B<false>
+
+When set to B<true>, metrics will also be collect from sysfs. For metrics from
+two sources (ethtool and sysfs) with the same name, the metric from sysfs
+will be collected. Defaults to B<false>.
+
+metrics collection table:
+
+                     |                                     metric available in                                       |
+metric listed on     | ethtool and sysfs      | only in ethtool        | only in sysfs        | metric not available |
+---------------------+------------------------+------------------------+----------------------|----------------------+
+not listed on any    |                        |                        |                      |                      |
+exclude list         | collected from sysfs   | collected from ethtool | collected from sysfs | metric not collected |
+---------------------+------------------------+------------------------+----------------------+----------------------+
+ethtool exclude list | collected from sysfs   | metric not collected   | collected from sysfs | metric not collected |
+---------------------+------------------------+------------------------+----------------------+----------------------+
+systfs exclude list  | collected from ethtool | collected from ethtool | metric not collected | metric not collected |
+---------------------+------------------------+------------------------+----------------------+----------------------+
+both exclude lsits   | not collected          | metric not collected   | metric not collected | metric not collected |
+---------------------+------------------------+------------------------+----------------------+----------------------+
+
+=item B<SysClassNetExcludeMetrics> I<Name>
+
+List of metrics passed by sysfs that will not be collected by the plugin
+for the interface.
 
 =item B<Map> I<Name> I<Type> [I<TypeInstance>]
 
@@ -3772,6 +3739,140 @@ default is 'GPU ID'-'GPU name'
 
 =back
 
+=head2 Plugin C<gpu_sysman>
+
+This plugin is available on Linux only. It uses level-Zero Sysman API
+to read GPU information.
+
+Options below give overview of what information it could provide, but
+the information actually available through it depends on what is
+supported by the underlying GPU HW, its kernel driver, and Level-Zero
+Sysman backend (compute) driver implementation.
+
+=over 4
+
+=item B<Samples>
+
+How many values to collect (at specified plugin Interval) for sampled
+metrics, before submitting their (potentially aggregate) metric
+values.
+
+This means that the actual GPU metrics submit interval is B<Interval>
+* B<Samples>.
+
+Currently GPU frequency and GPU memory values are sampled (like this),
+because their values can have very large fluctuations multiple times
+per second. When Samples is larger than 1, min + max are calculated
+for the sampled values and submitted instead of the read values
+themselves.
+
+Most of the other metric values are either counters, or change much
+slower, and are read only at submit intervals.  If collecting of the
+sampled values is disabled, it is better to set Samples to 1
+(default).
+
+=item B<LogGpuInfo>
+
+If enabled, plugin logs at start some information about plugin
+settings, all the GPUs detected through Sysman API, and enables
+"pci_dev" PCI device ID label for the metrics.
+
+=item B<LogMetrics>
+
+If enabled, all metric values are also printed to collectd log
+(standard output by default).  This can be useful for local real-time
+monitoring / debugging of specific GPU metric values, as one does not
+need to enable any write plugins.
+
+Output is most readable when only one metric type + "MetricsOutput"
+variant are enabled, and collectd (container) sees only single GPU.
+Alternatively one could grep the output for the relevant GPU, metric
+type and its output variant, but that adds delay to the output.
+
+=item B<MetricsOutput>
+
+Set of "base", "rate", and "ratio" strings, separated by comma, colon,
+slash or space.
+
+Base metric can be either a counter (e.g. error count) that only
+increases, or one that can also decrease (e.g. temperature).  The
+other options are values derived from base metric value.
+
+Several of the metric types support multiple output variants for their
+values. This option specifies which ones of them are to be reported.
+
+Default is to report all variants ("base:rate:ratio"). To reduce
+amount of data, it is better to configure just the relevant ones for
+given use (e.g. "base:ratio" or "rate:ratio"). Note that some of
+the metric types support only two of these variants, whereas metrics
+supporting only single variant ignore this option.
+
+Base metric variant (e.g. HW energy usage as Joules counter) is
+preferred by Prometheus as doing rate calculations in Prometheus is
+more flexible. However, because collectd stores counters internally as
+integers instead of floating point, counter metrics are given in
+microjoules / microseconds instead of their (joule / second) SI base
+units (required by OpenMetrics spec), for better accuracy.
+
+Rate metric variant is directly human readable, and available for
+metrics where it makes sense (e.g. bytes per second, Watts and RPMs).
+
+Ratio variant is a utilization metric. It can be reported only for
+metric types which are either based on time (e.g. GPU engine use
+time), or for which Sysman provides a limit / maximum value. Some
+metrics may give over 100% ratios if their limit applies over longer
+time than the query interval (could happen e.g. with power limits).
+
+=item B<DisableMemory>
+
+Disable memory usage metrics collection.
+
+=item B<DisableMemoryBandwidth>
+
+Disable memory bandwidth metrics collection.
+
+=item B<DisableFabric>
+
+Disable fabric port metrics collection.
+
+=item B<DisableFrequency>
+
+Disable actual / requested frequency metrics collection.
+
+=item B<DisableThrottleTime>
+
+Disable frequency throttling time metric collection.
+
+=item B<DisablePower>
+
+Disable power usage metrics collection.
+
+=item B<DisableTemperature>
+
+Disable temperature metrics collection.
+
+=item B<DisableEngine>
+
+Disable engine utilization metrics collection.
+
+=item B<DisableEngineSingle>
+
+Disable utilization metrics collection for single engines i.e. provide
+utilization information only for engine groups.
+
+=item B<DisableErrors>
+
+Disable RAS (Reliability, Availability, and Serviceability) error
+metrics collection.
+
+=item B<DisableSeparateErrors>
+
+Disable each error sub-category being reported separately, and just
+report total error counters for higher level "correctable" and
+"uncorrectable" errors.
+
+=back
+
 =head2 Plugin C<grpc>
 
 The I<grpc> plugin provides an RPC interface to submit values to or query
@@ -3952,31 +4053,75 @@ B<except> the ones matched.
 The I<intel_pmu> plugin collects performance counters data on Intel CPUs using
 Linux perf interface. All events are reported on a per core basis.
 
-B<Note:> When using intel_pmu plugin number of reading threads in collectd
-should be adjusted accordingly. The value should be more than a half of
-configured cores, so for 60 monitored cores the recommendation is to set
-B<ReadThreads> > 30. The optimal number of B<WriteThreads> depends on volume
-of metrics from read plugins, interval and number of enabled write plugins.
-The above adjustments can help with performance scaling when monitoring a high
-number of events on many cores.
-
-
 B<Synopsis:>
 
   <Plugin intel_pmu>
-    EventList "/var/cache/pmu/GenuineIntel-6-55-4-core.json"
+    ReportHardwareCacheEvents true
+    ReportKernelPMUEvents true
+    ReportSoftwareEvents true
+    EventList "/var/cache/pmu/GenuineIntel-6-2D-core.json"
     HardwareEvents "L2_RQSTS.CODE_RD_HIT,L2_RQSTS.CODE_RD_MISS" "L2_RQSTS.ALL_CODE_RD"
     Cores "0-3" "4,6" "[12-15]"
-    HardwareEvents "L2_RQSTS.PF_MISS"
-    Cores "[1,2]"
-    HardwareEvents "INST_RETIRED.ANY" "CPU_CLK_UNHALTED.THREAD"
-    Cores ""
-    AggregateUncorePMUs true
+    DispatchMultiPmu false
   </Plugin>
 
 B<Options:>
 
 =over 4
+
+=item B<ReportHardwareCacheEvents> B<false>|B<true>
+
+Enable or disable measuring of hardware CPU cache events:
+  - L1-dcache-loads
+  - L1-dcache-load-misses
+  - L1-dcache-stores
+  - L1-dcache-store-misses
+  - L1-dcache-prefetches
+  - L1-dcache-prefetch-misses
+  - L1-icache-loads
+  - L1-icache-load-misses
+  - L1-icache-prefetches
+  - L1-icache-prefetch-misses
+  - LLC-loads
+  - LLC-load-misses
+  - LLC-stores
+  - LLC-store-misses
+  - LLC-prefetches
+  - LLC-prefetch-misses
+  - dTLB-loads
+  - dTLB-load-misses
+  - dTLB-stores
+  - dTLB-store-misses
+  - dTLB-prefetches
+  - dTLB-prefetch-misses
+  - iTLB-loads
+  - iTLB-load-misses
+  - branch-loads
+  - branch-load-misses
+
+=item B<ReportKernelPMUEvents> B<false>|B<true>
+
+Enable or disable measuring of the following events:
+  - cpu-cycles
+  - instructions
+  - cache-references
+  - cache-misses
+  - branches
+  - branch-misses
+  - bus-cycles
+
+=item B<ReportSoftwareEvents> B<false>|B<true>
+
+Enable or disable measuring of software events provided by kernel:
+  - cpu-clock
+  - task-clock
+  - context-switches
+  - cpu-migrations
+  - page-faults
+  - minor-faults
+  - major-faults
+  - alignment-faults
+  - emulation-faults
 
 =item B<EventList> I<filename>
 
@@ -3987,10 +4132,7 @@ event_download.py script to download event list for current CPU.
 =item B<HardwareEvents> I<events>
 
 This field is a list of event names or groups of comma separated event names.
-This option requires B<EventList> option to be configured. If "All" is
-provided, all events from B<EventList> are going to be loaded. This option
-can be used multiple times in pair with B<Cores> option, as shown in example
-above.
+This option requires B<EventList> option to be configured.
 
 =item B<Cores> I<cores groups>
 
@@ -4008,18 +4150,12 @@ Allowed formats are:
 
 If an empty string is provided as value for this field default cores
 configuration is applied - that is separate group is created for each core.
-This option can be used once for every B<HardwareEvents> set.
 
-=item B<AggregateUncorePMUs> B<false>|B<true>
+=item B<DispatchMultiPmu> B<false>|B<true>
 
-This option toggles the event value reporting from all the uncore PMUs to either
-dispatch as aggregated value in a single metric or dispatch as individual
-values. If B<AggregateUncorePMUs> is set to 'true', uncore events from the
-various PMU subsystems across uncore are reported as a single metric, usually
-reported as single 'Core0' events. The total value is obtained by summing all
-counters across all the units (e.g. CHAs). If B<AggregateUncorePMUs> is set to
-'false', values from the individual PMU subsystems across uncore are dispatched
-separately with PMU name/number added to Collectd's I<plugin_instance>.
+Enable or disable dispatching of cloned multi PMU for uncore events. If
+disabled only total sum is dispatched as single event. If enabled separate
+metric is dispatched for every counter.
 
 =back
 
@@ -4044,9 +4180,6 @@ Please refer to I<contrib/systemd.collectd.service> file for more details.
 B<Synopsis:>
 
   <Plugin "intel_rdt">
-    MonIPCEnabled true
-    MonLLCRefEnabled false
-    MonLLCMissEnabled false
     Cores "0-2" "3,4,6" "8-10,15"
     Processes "sshd,qemu-system-x86" "bash"
   </Plugin>
@@ -4061,23 +4194,6 @@ The interval within which to retrieve statistics on monitored events in seconds.
 For milliseconds divide the time by 1000 for example if the desired interval
 is 50ms, set interval to 0.05. Due to limited capacity of counters it is not
 recommended to set interval higher than 1 sec.
-
-=item B<MonIPCEnabled> B<true>|B<false>
-
-Determines whether or not to enable IPC monitoring. If set to B<true> (the
-default), IPC monitoring statistics will be collected by intel_rdt plugin.
-
-=item B<MonLLCRefEnabled> B<true>|B<false>
-
-Determines whether or not to enable LLC references monitoring. If set to
-B<false> (the default), LLC references monitoring statistics will not be
-collected by intel_rdt plugin.
-
-=item B<MonLLCMissEnabled> B<true>|B<false>
-
-Determines whether or not to enable LLC misses  monitoring. If set to B<false>
-(the default), LLC misses monitoring statistics will not be collected by
-intel_rdt plugin.
 
 =item B<Cores> I<cores groups>
 
@@ -4805,21 +4921,20 @@ B<Options:>
 
 Names of events to be monitored, separated by spaces. Possible events include:
 
- 
-  Event Name        | Class of event
-  ------------------+---------------
-  DeviceDisappeared | FAILURE
-  RebuildStarted    | OKAY
-  RebuildNN         | OKAY
-  RebuildFinished   | WARNING
-  Fail              | FAILURE
-  FailSpare         | WARNING
-  SpareActive       | OKAY
-  NewArray          | OKAY
-  DegradedArray     | FAILURE
-  MoveSpare         | WARNING
-  SparesMissing     | WARNING
-  TestMessage       | OKAY
+Event Name        | Class of event
+------------------+---------------
+DeviceDisappeared | FAILURE
+RebuildStarted    | OKAY
+RebuildNN         | OKAY
+RebuildFinished   | WARNING
+Fail              | FAILURE
+FailSpare         | WARNING
+SpareActive       | OKAY
+NewArray          | OKAY
+DegradedArray     | FAILURE
+MoveSpare         | WARNING
+SparesMissing     | WARNING
+TestMessage       | OKAY
 
 User should set the events that should be monitored as a strings separated by spaces,
 for example Events "DeviceDisappeared Fail DegradedArray".
@@ -5176,18 +5291,23 @@ The I<memory plugin> provides the following configuration options:
 
 =over 4
 
-=item B<ValuesAbsolute> B<true>|B<false>
+=item B<ReportUsage> B<true>|B<false>
 
 Enables or disables reporting of physical memory usage in absolute numbers,
 i.e. bytes. Defaults to B<true>.
 
-=item B<ValuesPercentage> B<false>|B<true>
+=item B<ReportUtilization> B<true>|B<false>
 
-Enables or disables reporting of physical memory usage in percentages, e.g.
-percent of physical memory used. Defaults to B<false>.
+Enables or disables reporting of physical memory usage as a ratio of total
+memory, e.g. the fraction of physical memory used. Defaults to B<true>.
 
 This is useful for deploying I<collectd> in a heterogeneous environment in
 which the sizes of physical memory vary.
+
+=item B<ReportLimit> B<false>|B<true>
+
+Controls reporting of the total amount of physical memory available to the
+system. Defaults to B<false>.
 
 =back
 
@@ -5267,7 +5387,7 @@ Configures the base register to read from the device. If the option
 B<RegisterType> has been set to B<Uint32> or B<Float>, this and the next
 register will be read (the register number is increased by one).
 
-=item B<RegisterType> B<Int16>|B<Int32>|B<Int64>|B<Uint16>|B<Uint32>|B<UInt64>|B<Float>|B<Int32LE>|B<Uint32LE>|B<FloatLE>|B<Double>
+=item B<RegisterType> B<Int16>|B<Int32>|B<Int64>|B<Uint16>|B<Uint32>|B<UInt64>|B<Float>|B<Int32LE>|B<Uint32LE>|B<FloatLE>
 
 Specifies what kind of data is returned by the device. This defaults to
 B<Uint16>.  If the type is B<Int32>, B<Int32LE>, B<Uint32>, B<Uint32LE>,
@@ -5279,10 +5399,10 @@ significant 16E<nbsp>bits are in the register at B<RegisterBase+1>.
 For B<Int32LE>, B<Uint32LE>, or B<Float32LE>, the high and low order
 registers are swapped with the most significant 16E<nbsp>bits in
 the B<RegisterBase+1> and the least significant 16E<nbsp>bits in
-B<RegisterBase>. If the type is B<Int64>, B<UInt64> or B<Double>, four
-16E<nbsp>bit registers at B<RegisterBase>, B<RegisterBase+1>, B<RegisterBase+2>
-and B<RegisterBase+3> will be read and the data combined into one 64E<nbsp>bit
-value.
+B<RegisterBase>. If the type is B<Int64> or B<UInt64>, four 16E<nbsp>bit
+registers at B<RegisterBase>, B<RegisterBase+1>, B<RegisterBase+2> and
+B<RegisterBase+3> will be read and the data combined into one
+64E<nbsp>value.
 
 =item B<RegisterCmd> B<ReadHolding>|B<ReadInput>
 
@@ -5458,10 +5578,6 @@ QoS setting the client is going to accept and defaults to B<2>. If the QoS flag
 on a message is larger than the maximum accepted QoS of a subscriber, the
 message's QoS will be downgraded.
 
-=item B<Format> I<Format> (Publish only)
-
-The output format to use. Can be one of C<PLAIN> or C<JSON>. Defaults to C<PLAIN>.
-
 =item B<Prefix> I<Prefix> (Publish only)
 
 This plugin will use one topic per I<value list> which will looks like a path.
@@ -5470,15 +5586,6 @@ I<Prefix> is used as the first path element and defaults to B<collectd>.
 An example topic name would be:
 
  collectd/cpu-0/cpu-user
-
-=item B<NotificationPrefix> I<Prefix> (Publish only)
-
-Like B<Prefix>, this plugin will use one topic per I<notification> instance.
-I<Prefix> is used as the first path element and defaults to B<collectd/event>.
-
-An example topic name would be:
-
- collectd/event/host/interface-eth0/if_octets
 
 =item B<Retain> B<false>|B<true> (Publish only)
 
@@ -5489,12 +5596,6 @@ sent to each topic and deliver it to new subscribers. Defaults to B<false>.
 
 Controls whether C<DERIVE> and C<COUNTER> metrics are converted to a I<rate>
 before sending. Defaults to B<true>.
-
-=item B<SendNotifications> B<true>|B<false> (Publish only)
-
-Controls whether notifications are sent. Defaults to B<false>.
-
-Notifications are published with a B<NotificationPrefix> for each type instance.
 
 =item B<CleanSession> B<true>|B<false> (Subscribe only)
 
@@ -6606,12 +6707,6 @@ The B<Timeout> option sets the overall timeout for HTTP requests to B<URL>, in
 milliseconds. By default, the configured B<Interval> is used to set the
 timeout.
 
-=item B<Socket> I<Path>
-
-The B<Socket> option sets the UNIX domain socket to use, if the NGINX listens
-on a UNIX domain socket instead. Note that you still need to provide the
-B<URL> option.
-
 =back
 
 =head2 Plugin C<notify_desktop>
@@ -7071,6 +7166,101 @@ because aggregating this data in a save manner is tricky. Defaults to B<true>.
 When enabled, the number of currently connected clients or users is collected.
 This is especially interesting when B<CollectIndividualUsers> is disabled, but
 can be configured independently from that option. Defaults to B<false>.
+
+=back
+
+=head2 Plugin C<open_telemetry>
+
+The I<open_telemetry plugin> implements an OpenTelemetry exporter and receiver
+using OTLP. Specifically, it implements a gRPC C<MetricsService> client and
+server.
+
+B<Synopsis:>
+
+  <Plugin open_telemetry>
+    <Receiver "0.0.0.0" "4317">
+      EnableSSL false
+      SSLCACertificateFile "/path/to/root.pem"
+      SSLCertificateFile "/path/to/client.pem"
+      SSLCertificateKeyFile "/path/to/client.key"
+      VerifyPeer true
+    </Receiver>
+    <Exporter "localhost" "4317">
+      EnableSSL false
+      SSLCACertificateFile "/path/to/root.pem"
+      SSLCertificateFile "/path/to/client.pem"
+      SSLCertificateKeyFile "/path/to/client.key"
+    </Exporter>
+  </Plugin>
+
+=over 4
+
+=item B<Receiver> I<Host> [I<Port>]
+
+The B<Receiver> statement sets the network address and port to which to bind.
+Multiple B<Receiver> blocks can be specified to listen on multiple
+interfaces/ports. When no B<Receiver> blocks are specified, the plugin will not
+receive any metrics.
+
+The argument I<Host> may be a hostname, an IPv4 address, or an IPv6 address.
+
+The I<Port> argument may be omitted. In that case the default C<"4317"> is
+used.
+
+Optionally, B<Receiver> blocks support the following options:
+
+=over 4
+
+=item B<EnableSSL> I<false>|I<true>
+
+Whether to enable SSL for incoming connections. Default: I<false>.
+
+=item B<SSLCACertificateFile> I<Filename>
+
+=item B<SSLCertificateFile> I<Filename>
+
+=item B<SSLCertificateKeyFile> I<Filename>
+
+Filenames specifying SSL certificate and key material to be used with SSL
+connections.
+
+=item B<VerifyPeer> B<true>|B<false>
+
+When enabled, a valid client certificate is required to connect to the server.
+When disabled, a client certificate is not requested and any unsolicited client
+certificate is accepted.
+Enabled by default.
+
+=back
+
+=item B<Exporter> I<Host> [I<Port>]
+
+The B<Exporter> option configures an OTLP export to the given collector
+address. Multiple collectors can be specified using multiple B<Exporter> lines.
+
+The argument I<Host> may be a hostname, an IPv4 address, or an IPv6 address.
+
+The I<Port> argument may be omitted. In that case the default C<"4317"> is
+used.
+
+Optionally, B<Exporter> blocks support the following options:
+
+=over 4
+
+=item B<EnableSSL> I<false>|I<true>
+
+Whether to require SSL when connecting. Default: I<false>.
+
+=item B<SSLCACertificateFile> I<Filename>
+
+=item B<SSLCertificateFile> I<Filename>
+
+=item B<SSLCertificateKeyFile> I<Filename>
+
+Filenames specifying SSL certificate and key material to be used with SSL
+connections.
+
+=back
 
 =back
 
@@ -8138,7 +8328,6 @@ B<Synopsis:>
    CollectFileDescriptor  true
    CollectContextSwitch   true
    CollectDelayAccounting false
-   CollectSystemContextSwitch false
    Process "name"
    ProcessMatch "name" "regex"
    <Process "collectd">
@@ -8196,18 +8385,6 @@ Disabled by default.
 Collect the number of memory mapped files of the process.
 The limit for this number is configured via F</proc/sys/vm/max_map_count> in
 the Linux kernel.
-
-=item B<CollectSystemContextSwitch> I<Boolean>
-
-Collect the number of context switches at the system level.
-Collect ctxt fields from /proc/stat in linux systems.
-Can be configured only outside the B<Process> and B<ProcessMatch>
-blocks.
-
-=item B<SkipNonRunningProcess> I<Boolean>
-
-Skip submitting metrics for Zombie and non running processes.
-Disabled by default.
 
 =back
 
@@ -8291,60 +8468,6 @@ matching values will be ignored.
 
 This plugin embeds a Python-interpreter into collectd and provides an interface
 to collectd's plugin system. See L<collectd-python(5)> for its documentation.
-
-=head2 Plugin C<ras>
-
-The C<ras> plugin gathers and counts errors provided by [RASDaemon]
-(https://github.com/mchehab/rasdaemon). This plugin requires access to SQLite3
-database from `RASDaemon`.
-
-Metrics:
-  type: ras_errors
-  plugin_instance: CPU_(number CPU) for metrics per CPU Core metric. For metrics per Server metrics this value is empty.
-  type_instance:
-    per CPU Core:
-      - memory_read_corrected_errors
-      - memory_read_uncorrectable_errors
-      - memory_write_corrected_errors
-      - memory_write_uncorrectable_errors
-      - cache_l0_l1_errors
-      - tlb_instruction_errors
-      - processor_base_errors
-      - processor_bus_errors
-      - internal_timer_errors
-      - smm_handler_code_access_violation_errors
-      - internal_parity_errors
-      - frc_errors
-      - external_mce_errors
-      - microcode_rom_parity_errors
-      - unclassified_mce_errors
-    per Server:
-      - cache_l2_errors
-      - upi_errors
-
-Please note that `processor_base_errors` is aggregate counter measuring the following MCE events:
-- internal_timer_errors
-- smm_handler_code_access_violation_errors
-- internal_parity_errors
-- frc_errors
-- external_mce_errors
-- microcode_rom_parity_errors
-- unclassified_mce_errors
-
-
-In addition `RASDaemon` runs, by default, with `--enable-sqlite3` flag. In case of
-problems with SQLite3 database please verify this is still a default option.
-
-=over 4
-
-=item B<DB_Path> I<Path>
-
-Path to the RASDemon database (sqlite3). Please make sure that user has read
-permissions to this database. Example and default setting:
-
-  DB_Path "/var/lib/rasdaemon/ras-mc_event.db"
-
-=back
 
 =head2 Plugin C<redfish>
 
@@ -9276,13 +9399,6 @@ When enabled, creates a C<count> metric which reports the change since the last
 read. This option primarily exists for compatibility with the I<statsd>
 implementation by Etsy.
 
-=item B<CounterSum> B<false>|B<true>
-
-When enabled, creates a C<gauge> metric which reports counters as a "gauge"
-of the differential, resetting the counter between flush intervals.  This
-option primarily exists for compatibility with the I<statsd> implementation
-in GitHub Enterprise Server.
-
 =item B<TimerPercentile> I<Percent>
 
 Calculate and dispatch the configured percentile, i.e. compute the latency, so
@@ -9328,18 +9444,20 @@ This option is only available if the I<Swap plugin> can read C</proc/swaps>
 
 =item B<ReportBytes> B<false>|B<true>
 
-When enabled, the I<swap I/O> is reported in bytes. When disabled, the default,
-I<swap I/O> is reported in pages. This option is available under Linux only.
+When enabled, the I<swap I/O> is reported in bytes. When disabled, I<swap I/O>
+is reported in pages. Defaults to B<false>. This option is available under
+Linux and NetBSD only.
 
-=item B<ValuesAbsolute> B<true>|B<false>
+
+=item B<ReportUsage> B<true>|B<false>
 
 Enables or disables reporting of absolute swap metrics, i.e. number of I<bytes>
 available and used. Defaults to B<true>.
 
-=item B<ValuesPercentage> B<false>|B<true>
+=item B<ReportUtilization> B<false>|B<true>
 
-Enables or disables reporting of relative swap metrics, i.e. I<percent>
-available and free. Defaults to B<false>.
+Enables or disables reporting of relative swap metrics, i.e. the ratio of used
+and free swap space. Defaults to B<false>.
 
 This is useful for deploying I<collectd> in a heterogeneous environment, where
 swap sizes differ and you want to specify generic thresholds or similar.
@@ -9658,7 +9776,7 @@ example a thermometer that only reports the temperature when it changes.
 =item B<AbsoluteSet>
 
 The matched number is a counter. Simply I<sets> the internal counter to this
-value. Variants exist for C<COUNTER>, C<DERIVE>, and C<ABSOLUTE> data sources.
+value. Variants exist for C<COUNTER> and C<DERIVE> data sources.
 
 =item B<GaugeAdd>
 
@@ -10996,7 +11114,7 @@ This plugin supports two output formats: I<Graphite> and I<JSON>.
 Synopsis:
 
  <Plugin write_log>
-   Format Graphite
+   Format "Graphite"
  </Plugin>
 
 =over 4
@@ -11186,279 +11304,6 @@ doesn't disappear periodically.
 
 =back
 
-=head2 Plugin C<write_homeassistant>
-
-The I<write_homeassistant plugin> publishes values to an MQTT broker in the way
-a I<Home Assistant> "MQTT discovery" device does, so that they show up in
-I<Home Assistant> as sensors without any configuration there. It requires the
-I<Mosquitto> client library.
-
-Each host that values are received for becomes a I<device>, and each data
-source of each value list a I<sensor> of that device. The first time a data
-source is seen, and again whenever the connection to the broker has been
-re-established, a retained discovery message describing the sensor is published
-to:
-
- <DiscoveryPrefix>/sensor/<host>/<plugin>_<type>/config
-
-with the plugin instance, type instance and, for types with more than one data
-source, the name of the data source added where they exist. Characters other
-than letters, digits, C<_> and C<-> are replaced by an underscore there. The
-discovery message contains the name, a unique ID, the state topic, the unit of
-measurement and the device class if known (see B<Type> below), and an
-expiration time of twice the interval, after which I<Home Assistant> considers
-the sensor unavailable if no new value has arrived.
-
-Values of the C<bool> type, and of the types configured so (see B<Type> below),
-are announced as I<binary sensors> instead, below C<binary_sensor> rather than
-C<sensor>, and their state is published as C<1> if the value is not zero and
-C<0> if it is. So is the link state that the I<connectivity plugin> dispatches
-with its B<DispatchValues> option, for which a B<Type> block is built in which
-sets the device class C<connectivity> and names it after the interface:
-
- <DiscoveryPrefix>/binary_sensor/<host>/connectivity_<interface>/config
-
-The values themselves are published as plain numbers to a state topic each:
-
- <Prefix>/<host>/<plugin>-<plugin instance>/<type>-<type instance>
- <Prefix>/<host>/<plugin>-<plugin instance>/<type>-<type instance>/<data source>
-
-The latter form is used for types with more than one data source, for example:
-
- collectd/example.com/interface-eth0/if_octets/rx
-
-Values that are not a number are not published. The plugin also maintains the
-retained availability topic C<I<Prefix>/I<hostname>/status>, with I<hostname>
-being the name of the host I<collectd> runs on, which holds C<online> while
-I<collectd> is connected and C<offline> otherwise, the latter by means of an
-MQTT I<Last Will> if the connection is lost. All sensors are unavailable while
-I<collectd> is offline.
-
-B<Synopsis:>
-
- <Plugin write_homeassistant>
-   <Node "example">
-     Host "mqtt.example.com"
-     User "collectd"
-     Password "secret"
-     <Type "gauge">
-       Unit "ppm"
-       DeviceClass "carbon_dioxide"
-     </Type>
-   </Node>
- </Plugin>
-
-The configuration consists of one or more B<Node> blocks, each of which
-describes a connection to a broker. The plugin registers a write callback
-named C<write_homeassistant/I<name>> for each, where I<name> is the string
-argument given to the B<Node> block. Inside the B<Node> blocks, the following
-options are recognized:
-
-=over 4
-
-=item B<Host> I<Hostname>
-
-Hostname of the MQTT broker to connect to. Defaults to B<localhost>.
-
-=item B<Port> I<Service>
-
-Port number or service name of the MQTT broker to connect to. Defaults to
-B<1883>.
-
-=item B<User> I<UserName>
-
-Username used when authenticating to the MQTT broker.
-
-=item B<Password> I<Password>
-
-Password used when authenticating to the MQTT broker.
-
-=item B<ClientId> I<ClientId>
-
-MQTT client ID to use. Defaults to C<collectd-ha-I<hostname>>. A broker allows
-only one connection per client ID, so it has to differ from the one used by
-the I<mqtt plugin>, if that is in use as well.
-
-=item B<QoS> [B<0>-B<2>]
-
-Sets the I<Quality of Service> of all published messages: at most once (B<0>),
-at least once (B<1>) or exactly once (B<2>). Defaults to B<0>.
-
-=item B<Prefix> I<Prefix>
-
-First path element of the state topics and of the availability topic. Defaults
-to B<collectd>.
-
-=item B<DiscoveryPrefix> I<Prefix>
-
-First path element of the discovery topics. This has to match the discovery
-prefix configured in the MQTT integration of I<Home Assistant>. Defaults to
-B<homeassistant>.
-
-=item B<StoreRates> B<true>|B<false>
-
-Controls whether C<DERIVE> and C<COUNTER> metrics are converted to a I<rate>
-before sending. Defaults to B<true>. Rates and C<GAUGE> values are announced
-with the state class C<measurement>. Calculated rates are rounded to two
-decimal places unless configured otherwise (see B<AccuracyDecimals> below). If
-set to B<false>, the counter values are published as they are and announced with the state class
-C<total_increasing>, or C<total> in the case of C<DERIVE>, which may decrease.
-
-=item B<Retain> B<false>|B<true>
-
-Controls whether the MQTT broker will retain (keep a copy of) the last value
-sent to each state topic and deliver it to new subscribers. Defaults to
-B<false>. The discovery messages and the availability topic are always
-retained.
-
-=item B<CACert> I<file>
-
-Path to the PEM-encoded CA certificate file. Setting this option enables TLS
-communication with the MQTT broker, and as such, B<Port> should be the
-TLS-enabled port of the MQTT broker.
-
-=item B<CertificateFile> I<file>
-
-Path to the PEM-encoded certificate file to use as client certificate when
-connecting to the MQTT broker.
-Only valid if B<CACert> and B<CertificateKeyFile> are also set.
-
-=item B<CertificateKeyFile> I<file>
-
-Path to the unencrypted PEM-encoded key file corresponding to
-B<CertificateFile>.
-Only valid if B<CACert> and B<CertificateFile> are also set.
-
-=item B<TLSProtocol> I<protocol>
-
-If configured, this specifies the string protocol version (e.g. C<tlsv1>,
-C<tlsv1.2>) to use for the TLS connection to the broker. If not set a default
-version is used which depends on the version of OpenSSL the Mosquitto library
-was linked against.
-Only valid if B<CACert> is set.
-
-=item B<CipherSuite> I<ciphersuite>
-
-A string describing the ciphers available for use. See L<ciphers(1)> and the
-C<openssl ciphers> utility for more information. If unset, the default ciphers
-will be used.
-Only valid if B<CACert> is set.
-
-=item E<lt>B<Type> I<Name>E<gt>
-
-Sets how values of the type I<Name> (see L<types.db(5)>) are announced, e.g.
-the unit of measurement and the device class. The plugin knows these for a
-number of common types, such as C<temperature>, C<percent>, C<memory> and
-C<if_octets>, and for some types as they are used by one plugin, e.g. the
-charge of a battery reported by the I<battery> and I<nut> plugins; sensors of
-other types are announced without a unit unless configured here. For C<DERIVE>
-and C<COUNTER> types the built-in units describe the rate and are therefore
-only used if B<StoreRates> is enabled, while units configured here are used as
-they are.
-
-A block applies to all values of the type, unless it has B<Plugin>,
-B<TypeInstance> or B<DataSource>, each of which makes it apply only to the
-values which match. There may be several blocks for the same type which differ
-in these. The most specific block applies to a value: one with
-B<Plugin> rather than one without, then one with B<TypeInstance>, then one with
-B<DataSource>. That holds for what is built in as well, so a block for all
-values of a type does not change the values of one plugin for which a more
-specific block is built in. Options which are not given in a block are taken
-from the closest less specific block which applies to all the same values, be
-that configured or built in. So a block which only names the values of one
-plugin, or one data source, still has the unit of the type.
-
-=over 4
-
-=item B<Plugin> I<Plugin>
-
-Only apply this block to values of the plugin I<Plugin>.
-
-=item B<TypeInstance> I<TypeInstance>
-
-Only apply this block to values with the type instance I<TypeInstance>.
-
-=item B<DataSource> I<Name>
-
-Only apply this block to the data source I<Name> of the type, e.g.
-C<shortterm> of the C<load> type. Each data source of a value is a sensor of
-its own.
-
-=item B<Unit> I<Unit>
-
-The unit of measurement, e.g. C<W>. An empty string announces the sensor
-without a unit.
-
-=item B<DeviceClass> I<Class>
-
-The I<Home Assistant> device class of the sensor, e.g. C<power>. I<Home
-Assistant> only accepts a device class together with a unit that is valid for
-it. An empty string announces the sensor without a device class.
-
-=item B<Binary> B<false>|B<true>
-
-If set to B<true>, C<GAUGE> values of this type are announced as a I<binary
-sensor>, which is on if the value is not zero, rather than as a number. A
-binary sensor has no unit, and B<DeviceClass> is one of those I<Home Assistant>
-knows for binary sensors, e.g. C<problem>. Defaults to B<false>, except for the
-C<bool> type.
-
-=item B<AccuracyDecimals> I<Decimals>
-
-Rounds C<GAUGE> values and rates to I<Decimals> decimal places, between B<0>
-and B<15>, and announces that as the suggested display precision. This is what
-C<accuracy_decimals> is for an I<ESPHome> sensor. Values which only differ
-beyond that are published as the same state, rather than as a change which
-consumers would record and act on. Trailing zeros are not published. By
-default, C<GAUGE> values are published as they are and rates are rounded to
-B<2> decimal places. Raw counter values are not affected.
-
-=item B<IDFormat> I<Format>
-
-=item B<EntityNameFormat> I<Format>
-
-Set the object ID and the name of the entity. By default both are made of the
-whole identifier of the value, e.g. C<sensors_coretemp-isa-0000_temperature_temp1>
-and C<sensors-coretemp-isa-0000 temperature-temp1>. In I<Format>, the
-placeholders C<%{host}>, C<%{plugin}>, C<%{plugin_instance}>, C<%{type}>,
-C<%{type_instance}> and C<%{ds_name}> are replaced with the fields of the
-value and the name of the data source. The object ID has to be unique among
-the values of a host, so for a type with more than one data source it needs
-C<%{ds_name}>. Characters which are not allowed in an object ID are replaced
-with underscores. For example, this names the three sensors of the I<load
-plugin>, and rounds them all:
-
- <Type "load">
-   AccuracyDecimals 2
- </Type>
- <Type "load">
-   DataSource "shortterm"
-   EntityNameFormat "Load (1 min)"
- </Type>
- <Type "load">
-   DataSource "midterm"
-   EntityNameFormat "Load (5 min)"
- </Type>
- <Type "load">
-   DataSource "longterm"
-   EntityNameFormat "Load (15 min)"
- </Type>
-
-And this is the block which is built in for the link state:
-
- <Type "gauge">
-   Plugin "connectivity"
-   TypeInstance "interface_status"
-   DeviceClass "connectivity"
-   Binary true
-   IDFormat "connectivity_%{plugin_instance}"
-   EntityNameFormat "%{plugin_instance}"
- </Type>
-
-=back
-
-=back
-
 =head2 Plugin C<write_http>
 
 This output plugin submits values to an HTTP server using POST requests and
@@ -11536,7 +11381,8 @@ Password required to load the private key in B<ClientKey>.
 
 =item B<Header> I<Header>
 
-A HTTP header to add to the request.  Multiple headers are added if this option is specified more than once.  Example:
+A HTTP header to add to the request. Multiple headers are added if this option
+is specified more than once. Example:
 
   Header "X-Custom-Header: custom_value"
 
@@ -11546,14 +11392,36 @@ Define which SSL protocol version must be used. By default C<libcurl> will
 attempt to figure out the remote SSL protocol version. See
 L<curl_easy_setopt(3)> for more details.
 
-=item B<Format> B<Command>|B<JSON>|B<KAIROSDB>
+=item B<Format> B<Command>|B<JSON>|B<KairosDB>|B<InfluxDB>|B<OTLP_JSON>
 
-Format of the output to generate. If set to B<Command>, will create output that
-is understood by the I<Exec> and I<UnixSock> plugins. When set to B<JSON>, will
-create output in the I<JavaScript Object Notation> (JSON). When set to KAIROSDB
-, will create output in the KairosDB format.
+Set the format in which to export data. Possible values are:
 
-Defaults to B<Command>.
+=over 4
+
+=item B<Command> (default)
+
+Output that is understood by the I<Exec> and I<UnixSock> plugins.
+
+=item B<JSON>
+
+collectd specific I<JavaScript Object Notation> (JSON) format.
+
+=item B<KairosDB>
+
+KairosDB is a time series database based on Cassandra. This produces its JSON
+format.
+
+=item B<InfluxDB>
+
+InfluxDB is an open-source time series database. This produces its line
+protocol.
+
+=item B<OTLP_JSON>
+
+Producs OpenTelemetry's JSON format.
+L<https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding>
+
+=back
 
 =item B<Attribute> I<String> I<String>
 
@@ -11635,37 +11503,24 @@ traffic between collectd and the HTTP server.
 
 =head2 Plugin C<write_influxdb_udp>
 
-The write_influxdb_udp plugin sends data to instances of InfluxDB using the
+The write_influxdb_udp plugin sends data to a instance of InfluxDB using the
 "Line Protocol". Each plugin is sent as a measurement with a time precision of
 miliseconds while plugin instance, type and type instance are sent as tags.
 
  <Plugin "write_influxdb_udp">
-   Server "influxdb.fqdn"
-   Server "influxdb2.fqdn"
-   TimePrecision "ms"
+   Server "influxdb.internal.tld"
    StoreRates "yes"
-   WriteMetadata "no"
  </Plugin>
 
 =over 4
 
 =item B<E<lt>Server> I<Host> [I<Port>]B<E<gt>>
 
-The B<Server> statement sets a server to send datagrams to. This statement can
-appear multiple times, once for each unique destination to send to.
+The B<Server> statement sets the server to send datagrams to.
 
 The argument I<Host> may be a hostname, an IPv4 address or an IPv6 address. The
 optional second argument specifies a port number or a service name. If not
-given, the default, B<8089>, is used. The arguments I<Host> and I<Port> should
-be enclosed in "quotes".
-
-=item B<TimePrecision> I<ms>|I<us>|I<ns>
-
-The B<TimePrecision> option sets the precision of the timestamps sent to 
-InfluxDB. It must match the precision set in InfluxDB line protocol 
-configuration.
-
-The defaut value is I<ms>. Note that InfluxDB default may differ.
+given, the default, B<8089>, is used.
 
 =item B<TimeToLive> I<1-255>
 
@@ -11685,11 +11540,6 @@ UDP.
 
 If set to B<true>, convert absolute, counter and derive values to rates. If set
 to B<false> (the default) absolute, counter and derive values are sent as is.
-
-=item B<WriteMetadata> B<true|false>
-
-Defaults to B<false>. If set to B<true>, send aditional tags to influxdb with
-collectd value metadata.
 
 =back
 
@@ -11746,10 +11596,10 @@ C<E<lt>metricE<gt> E<lt>valueE<gt> E<lt>timestampE<gt>\n>.
 
 =item B<StoreRates> B<true>|B<false>
 
-Determines whether or not C<COUNTER>, C<DERIVE> and C<ABSOLUTE> data sources
-are converted to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the
-default), no conversion is performed. Otherwise the conversion is performed
-using the internal value cache.
+Determines whether or not C<COUNTER> and C<DERIVE> data sources are converted
+to a I<rate> (i.e. a C<GAUGE> value). If set to B<false> (the default), no
+conversion is performed. Otherwise the conversion is performed using the
+internal value cache.
 
 Please note that currently this option is only used if the B<Format> option has
 been set to B<JSON>.
@@ -11834,31 +11684,55 @@ want to set B<metadata.broker.list> to your Kafka broker list.
 =head2 Plugin C<write_redis>
 
 The I<write_redis plugin> submits values to I<Redis>, a data structure server.
+It uses the I<Time series> type provided by the I<RedisTimeSeries> module.
 
 Synopsis:
 
   <Plugin "write_redis">
     <Node "example">
         Host "localhost"
-        Port "6379"
-        Timeout 1000
-        Prefix "collectd/"
-        Database 1
-        MaxSetSize -1
-        MaxSetDuration -1
+        Port 6379
+        Database 0
+        Timeout 1.0
+        Retention 0
         StoreRates true
+        Prefix ""
     </Node>
   </Plugin>
 
-Values are submitted to I<Sorted Sets>, using the metric name as the key, and
-the timestamp as the score. Retrieving a date range can then be done using the
-C<ZRANGEBYSCORE> I<Redis> command. Additionally, all the identifiers of these
-I<Sorted Sets> are kept in a I<Set> called C<collectd/values> (or
-C<${prefix}/values> if the B<Prefix> option was specified) and can be retrieved
-using the C<SMEMBERS> I<Redis> command. You can specify the database to use
-with the B<Database> parameter (default is C<0>). See
-L<http://redis.io/commands#sorted_set> and L<http://redis.io/commands#set> for
-details.
+Metric values are written to I<Time series> keys, using the JSON encoded metric
+identity prefixed by C<metric/> as the key. When a metric is encountered for
+the first time, collectd tries to create a new time series using C<TS.CREATE>.
+This fails if the time series already exists, therefore C<TS.CREATE> errors are
+logged but ignored.
+
+The plugin writes one I<Set> per I<resource> (e.g. host). The set's key is the
+JSON encoded resource attributes, prefixed by C<resource/>. The values are the
+metric IDs as outlined above. The write is only performed when the metric is
+"new", i.e. it is observed for the first time.
+
+Finally, the keys of all resource I<Sets> are written to a global I<Set>,
+called C<resources>. A list of resources can be retrieved using the C<SMEMBERS>
+I<Redis> command. The write is only performed if all metrics in the metric
+family are "new", see above.
+
+Putting it all together: for a metric family with a single metric, the
+following Redis operations are performed when the metric is encountered for the
+first time:
+
+  TS.CREATE metric/<metric_id> RETENTION <Retention> LABELS <name0> <value0> ...
+  TS.ADD metric/<metric_id> <timestamp> <value>
+  SADD resource/<resource_id> metric/<metric_id>
+  SADD resources resource/<resource_id>
+
+On subsequent writes, only the C<TS.ADD> command is performed.
+
+More information about the Redis data types used here is available at
+L<https://redis.io/docs/data-types/timeseries/> and
+L<http://redis.io/commands#set>.
+
+You can specify the database to use with the B<Database> parameter (default is
+C<0>).
 
 The information shown in the synopsis above is the I<default configuration>
 which is used by the plugin if no configuration is present.
@@ -11873,51 +11747,46 @@ options are available:
 
 The B<Node> block identifies a new I<Redis> node, that is a new I<Redis>
 instance running on a specified host and port. The node name is a
-canonical identifier which is used as I<plugin instance>. It is limited to
-51E<nbsp>characters in length.
+canonical identifier which is used as I<plugin instance>.
 
 =item B<Host> I<Hostname>
 
-The B<Host> option is the hostname or IP-address where the I<Redis> instance is
-running on.
+The name or IP-address of the host running the I<Redis> instance.
 
 =item B<Port> I<Port>
 
 The B<Port> option is the TCP port on which the Redis instance accepts
-connections. Either a service name of a port number may be given. Please note
-that numerical port numbers must be given as a string, too.
-
-=item B<Timeout> I<Milliseconds>
-
-The B<Timeout> option sets the socket connection timeout, in milliseconds.
-
-=item B<Prefix> I<Prefix>
-
-Prefix used when constructing the name of the I<Sorted Sets> and the I<Set>
-containing all metrics. Defaults to C<collectd/>, so metrics will have names
-like C<collectd/cpu-0/cpu-user>. When setting this to something different, it
-is recommended but not required to include a trailing slash in I<Prefix>.
+connections. Either a service name of a port number may be given.
 
 =item B<Database> I<Index>
 
-This index selects the redis database to use for writing operations. Defaults
+This index selects the Redis database to use for writing operations. Defaults
 to C<0>.
 
-=item B<MaxSetSize> I<Items>
+=item B<Timeout> I<Seconds>
 
-The B<MaxSetSize> option limits the number of items that the I<Sorted Sets> can
-hold. Negative values for I<Items> sets no limit, which is the default behavior.
+The B<Timeout> option sets the socket connection timeout in seconds. Use zero
+to disable to connect without a timeout. Use fractional numbers to specify
+timeouts shorter than one second, e.g. C<0.5> for 500 ms. Defaults to one
+second.
 
-=item B<MaxSetDuration> I<Seconds>
+=item B<Retention> I<Seconds>
 
-The B<MaxSetDuration> option limits the duration of items that the
-I<Sorted Sets> can hold. Negative values for I<Items> sets no duration, which
-is the default behavior.
+The B<Retention> option sets the retention period of new Time series keys. After
+reaching this age, data points will get purged. Set to zero to disable (i.e. no
+age limit), which is the default behavior.
 
 =item B<StoreRates> B<true>|B<false>
 
 If set to B<true> (the default), convert counter values to rates. If set to
-B<false> counter values are stored as is, i.e. as an increasing integer number.
+B<false>, counter values are stored as is, i.e. as an increasing integer
+number.
+
+=item B<Prefix> I<Prefix>
+
+Prefix is used when generating key names. If a prefix is configured, metric
+names are prefixed with the configured string verbatim, without an additional
+separation character. Defaults to no prefix.
 
 =back
 

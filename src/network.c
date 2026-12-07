@@ -294,7 +294,7 @@ static pthread_t dispatch_thread_id;
 static char *send_buffer;
 static char *send_buffer_ptr;
 static int send_buffer_fill;
-static cdtime_t send_buffer_first_write;
+static cdtime_t send_buffer_last_update;
 static value_list_t send_buffer_vl = VALUE_LIST_INIT;
 static pthread_mutex_t send_buffer_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -443,17 +443,8 @@ static int network_dispatch_values(value_list_t *vl, /* {{{ */
 
   if (address != NULL) {
     char host[48];
-    size_t len = sizeof(struct sockaddr_storage);
-
-#ifdef __NetBSD__
-    if (address->ss_family == AF_INET) {
-      len = sizeof(struct sockaddr_in);
-    } else if (address->ss_family == AF_INET6) {
-      len = sizeof(struct sockaddr_in6);
-    }
-#endif
-
-    status = getnameinfo((struct sockaddr *)address, len, host, sizeof(host),
+    status = getnameinfo((struct sockaddr *)address,
+                         sizeof(struct sockaddr_storage), host, sizeof(host),
                          NULL, 0, NI_NUMERICHOST | NI_NUMERICSERV);
     if (status != 0) {
       ERROR("network plugin: getnameinfo failed: %s", gai_strerror(status));
@@ -659,10 +650,6 @@ static int write_part_values(char **ret_buffer, size_t *ret_buffer_len,
       pkg_values[i].derive = htonll(vl->values[i].derive);
       break;
 
-    case DS_TYPE_ABSOLUTE:
-      pkg_values[i].absolute = htonll(vl->values[i].absolute);
-      break;
-
     default:
       free(pkg_values_types);
       free(pkg_values);
@@ -851,10 +838,6 @@ static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
 
     case DS_TYPE_DERIVE:
       pkg_values[i].derive = (derive_t)ntohll(pkg_values[i].derive);
-      break;
-
-    case DS_TYPE_ABSOLUTE:
-      pkg_values[i].absolute = (absolute_t)ntohll(pkg_values[i].absolute);
       break;
 
     default:
@@ -2419,7 +2402,7 @@ static void network_init_buffer(void) {
   memset(send_buffer, 0, network_config_packet_size);
   send_buffer_ptr = send_buffer;
   send_buffer_fill = 0;
-  send_buffer_first_write = 0;
+  send_buffer_last_update = 0;
 
   memset(&send_buffer_vl, 0, sizeof(send_buffer_vl));
 } /* int network_init_buffer */
@@ -2734,8 +2717,7 @@ static int network_write(const data_set_t *ds, const value_list_t *vl,
     /* status == bytes added to the buffer */
     send_buffer_fill += status;
     send_buffer_ptr += status;
-    if (send_buffer_first_write == 0)
-      send_buffer_first_write = cdtime();
+    send_buffer_last_update = cdtime();
 
     stats_values_sent++;
   } else {
@@ -3332,7 +3314,7 @@ static int network_flush(cdtime_t timeout,
   if (send_buffer_fill > 0) {
     if (timeout > 0) {
       cdtime_t now = cdtime();
-      if ((send_buffer_first_write + timeout) > now) {
+      if ((send_buffer_last_update + timeout) > now) {
         pthread_mutex_unlock(&send_buffer_lock);
         return 0;
       }

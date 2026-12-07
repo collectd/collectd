@@ -31,8 +31,6 @@ CLEANFILES = \
 	generic-jmx.jar \
 	org/collectd/api/*.class \
 	org/collectd/java/*.class \
-	prometheus.pb-c.c \
-	prometheus.pb-c.h \
 	src/pinba.pb-c.c \
 	src/pinba.pb-c.h \
 	types.grpc.pb.cc \
@@ -49,10 +47,13 @@ EXTRA_DIST = \
 	bindings/perl/lib/Collectd/Unixsock.pm \
 	bindings/perl/uninstall_mod.pl \
 	contrib \
+	opentelemetry-proto/LICENSE \
+	opentelemetry-proto/opentelemetry/proto/collector/metrics/v1/metrics_service.proto \
+	opentelemetry-proto/opentelemetry/proto/common/v1/common.proto \
+	opentelemetry-proto/opentelemetry/proto/metrics/v1/metrics.proto \
+	opentelemetry-proto/opentelemetry/proto/resource/v1/resource.proto \
 	proto/collectd.proto \
-	proto/prometheus.proto \
 	proto/types.proto \
-	README.md \
 	src/collectd-email.pod \
 	src/collectd-exec.pod \
 	src/collectd-java.pod \
@@ -134,17 +135,20 @@ noinst_LTLIBRARIES = \
 	libavltree.la \
 	libcmds.la \
 	libcommon.la \
-	libformat_influxdb.la \
 	libformat_graphite.la \
-	libformat_json.la \
+	libformat_influxdb.la \
 	libheap.la \
 	libignorelist.la \
 	liblatency.la \
 	libllist.la \
 	liblookup.la \
 	libmetadata.la \
+	libmetric.la \
 	libmount.la \
-	liboconfig.la
+	liboconfig.la \
+	libresource_metrics.la \
+	libstrbuf.la \
+	libutf8.la
 
 
 check_LTLIBRARIES = \
@@ -155,13 +159,16 @@ check_PROGRAMS = \
 	test_common \
 	test_format_graphite \
 	test_meta_data \
+	test_metric \
+	test_daemon_cache \
 	test_utils_avltree \
 	test_utils_cmds \
-	test_utils_cmds_putval \
 	test_utils_heap \
 	test_utils_latency \
 	test_utils_message_parser \
 	test_utils_mount \
+	test_utils_resource_metrics \
+	test_utils_strbuf \
 	test_utils_subst \
 	test_utils_time \
 	test_utils_vl_lookup \
@@ -239,14 +246,20 @@ collectd_SOURCES = \
 	src/daemon/collectd.h \
 	src/daemon/configfile.c \
 	src/daemon/configfile.h \
+	src/daemon/data_set.c \
+	src/daemon/data_set.h \
 	src/daemon/filter_chain.c \
 	src/daemon/filter_chain.h \
 	src/daemon/globals.c \
 	src/daemon/globals.h \
-	src/utils/metadata/meta_data.c \
-	src/utils/metadata/meta_data.h \
 	src/daemon/plugin.c \
 	src/daemon/plugin.h \
+	src/daemon/resource.c \
+	src/daemon/resource.h \
+	src/daemon/types_list.c \
+	src/daemon/types_list.h \
+	src/daemon/unit.c \
+	src/daemon/unit.h \
 	src/daemon/utils_cache.c \
 	src/daemon/utils_cache.h \
 	src/daemon/utils_complain.c \
@@ -255,13 +268,12 @@ collectd_SOURCES = \
 	src/daemon/utils_random.h \
 	src/daemon/utils_subst.c \
 	src/daemon/utils_subst.h \
+	src/daemon/utils_threshold.c \
+	src/daemon/utils_threshold.h \
 	src/daemon/utils_time.c \
 	src/daemon/utils_time.h \
-	src/daemon/types_list.c \
-	src/daemon/types_list.h \
-	src/daemon/utils_threshold.c \
-	src/daemon/utils_threshold.h
-
+	src/utils/value_list/value_list.c \
+	src/utils/value_list/value_list.h
 
 collectd_CFLAGS = $(AM_CFLAGS)
 collectd_CPPFLAGS = $(AM_CPPFLAGS)
@@ -271,6 +283,8 @@ collectd_LDADD = \
 	libcommon.la \
 	libheap.la \
 	libllist.la \
+	libmetadata.la \
+	libmetric.la \
 	liboconfig.la \
 	-lm \
 	$(COMMON_LIBS) \
@@ -346,6 +360,9 @@ collectd_tg_LDADD += -lm
 endif
 
 
+test_daemon_cache_SOURCES = src/daemon/utils_cache_test.c
+test_daemon_cache_LDADD = libplugin_mock.la
+
 test_common_SOURCES = \
 	src/utils/common/common_test.c \
 	src/testing.h
@@ -354,7 +371,12 @@ test_common_LDADD = libplugin_mock.la
 test_meta_data_SOURCES = \
 	src/utils/metadata/meta_data_test.c \
 	src/testing.h
-test_meta_data_LDADD = libmetadata.la libplugin_mock.la
+test_meta_data_LDADD = libplugin_mock.la
+
+test_metric_SOURCES = \
+	src/daemon/metric_test.c \
+	src/testing.h
+test_metric_LDADD = libplugin_mock.la
 
 test_utils_avltree_SOURCES = \
 	src/utils/avltree/avltree_test.c \
@@ -369,15 +391,13 @@ test_utils_heap_LDADD = libheap.la $(COMMON_LIBS)
 test_utils_message_parser_SOURCES = \
 	src/utils/message_parser/message_parser_test.c \
 	src/testing.h \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c \
 	src/utils_tail_match.c src/utils_tail_match.h \
 	src/utils/tail/tail.c src/utils/tail/tail.h \
 	src/utils/match/match.c src/utils/match/match.h \
 	src/utils/latency/latency.c src/utils/latency/latency.h \
 	src/utils/latency/latency_config.c src/utils/latency/latency_config.h
 test_utils_message_parser_CPPFLAGS = $(AM_CPPFLAGS)
-test_utils_message_parser_LDADD = liboconfig.la libplugin_mock.la -lm
+test_utils_message_parser_LDADD = libplugin_mock.la -lm
 
 test_utils_time_SOURCES = \
 	src/daemon/utils_time_test.c \
@@ -402,7 +422,7 @@ libavltree_la_SOURCES = \
 libcommon_la_SOURCES = \
 	src/utils/common/common.c \
 	src/utils/common/common.h
-libcommon_la_LIBADD = $(COMMON_LIBS)
+libcommon_la_LIBADD = libmetric.la libstrbuf.la -lm $(COMMON_LIBS)
 
 libheap_la_SOURCES = \
 	src/utils/heap/heap.c \
@@ -420,41 +440,81 @@ libmetadata_la_SOURCES = \
 	src/utils/metadata/meta_data.c \
 	src/utils/metadata/meta_data.h
 
+libmetric_la_SOURCES = \
+		       src/daemon/metric.c \
+		       src/daemon/metric.h
+libmetric_la_LIBADD = libmetadata.la libutf8.la $(COMMON_LIBS)
+
 libplugin_mock_la_SOURCES = \
 	src/daemon/plugin_mock.c \
-	src/daemon/utils_cache_mock.c \
+	src/daemon/configfile.c \
+	src/daemon/configfile.h \
+	src/daemon/globals.c \
+	src/daemon/globals.h \
+	src/daemon/resource.c \
+	src/daemon/resource.h \
+	src/daemon/types_list.c \
+	src/daemon/types_list.h \
+	src/daemon/utils_cache.c \
+	src/daemon/utils_cache.h \
 	src/daemon/utils_complain.c \
 	src/daemon/utils_complain.h \
 	src/daemon/utils_time.c \
-	src/daemon/utils_time.h
-
+	src/daemon/utils_time.h \
+	src/utils/value_list/value_list.c \
+	src/utils/value_list/value_list.h
 libplugin_mock_la_CPPFLAGS = $(AM_CPPFLAGS) -DMOCK_TIME
-libplugin_mock_la_LIBADD = libcommon.la libignorelist.la $(COMMON_LIBS)
-
-libformat_influxdb_la_SOURCES = \
-	src/utils/format_influxdb/format_influxdb.c \
-	src/utils/format_influxdb/format_influxdb.h
+libplugin_mock_la_LIBADD = libavltree.la libmetric.la liboconfig.la libcommon.la libignorelist.la $(COMMON_LIBS)
 
 libformat_graphite_la_SOURCES = \
 	src/utils/format_graphite/format_graphite.c \
 	src/utils/format_graphite/format_graphite.h
+libformat_graphite_la_LIBADD = $(COMMON_LIBS)
 
 test_format_graphite_SOURCES = \
 	src/utils/format_graphite/format_graphite_test.c \
 	src/testing.h
 test_format_graphite_LDADD = \
 	libformat_graphite.la \
-	libmetadata.la \
 	libplugin_mock.la \
+	libstrbuf.la \
 	-lm
 
+libformat_influxdb_la_SOURCES = \
+	src/utils/format_influxdb/format_influxdb.c \
+	src/utils/format_influxdb/format_influxdb.h
+
+if BUILD_PLUGIN_OPEN_TELEMETRY
+noinst_LTLIBRARIES += libformat_open_telemetry.la
+libformat_open_telemetry_la_SOURCES = \
+	src/utils/format_open_telemetry/format_open_telemetry.cc \
+	src/utils/format_open_telemetry/format_open_telemetry.h \
+	src/utils/resource_metrics/resource_metrics.c \
+	src/utils/resource_metrics/resource_metrics.h \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.pb.cc \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.pb.h \
+	opentelemetry/proto/common/v1/common.pb.cc \
+	opentelemetry/proto/common/v1/common.pb.h \
+	opentelemetry/proto/metrics/v1/metrics.pb.cc \
+	opentelemetry/proto/metrics/v1/metrics.pb.h \
+	opentelemetry/proto/resource/v1/resource.pb.cc \
+	opentelemetry/proto/resource/v1/resource.pb.h
+libformat_open_telemetry_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPROTOBUF_CPPFLAGS)
+libformat_open_telemetry_la_LDFLAGS = $(AM_LDFLAGS) $(BUILD_WITH_LIBPROTOBUF_LDFLAGS)
+libformat_open_telemetry_la_LIBADD = $(BUILD_WITH_LIBPROTOBUF_LIBS)
+endif
+
+if BUILD_WITH_LIBYAJL
+noinst_LTLIBRARIES += libformat_json.la
 libformat_json_la_SOURCES = \
 	src/utils/format_json/format_json.c \
-	src/utils/format_json/format_json.h
+	src/utils/format_json/format_json.h \
+	src/utils/format_json/open_telemetry.c \
+	src/utils/resource_metrics/resource_metrics.c \
+	src/utils/resource_metrics/resource_metrics.h
 libformat_json_la_CPPFLAGS  = $(AM_CPPFLAGS)
 libformat_json_la_LDFLAGS   = $(AM_LDFLAGS)
-libformat_json_la_LIBADD    =
-if BUILD_WITH_LIBYAJL
+libformat_json_la_LIBADD    = libmetric.la
 libformat_json_la_CPPFLAGS += $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 libformat_json_la_LDFLAGS  += $(BUILD_WITH_LIBYAJL_LDFLAGS)
 libformat_json_la_LIBADD   += $(BUILD_WITH_LIBYAJL_LIBS)
@@ -466,7 +526,6 @@ test_format_json_SOURCES = \
 	src/testing.h
 test_format_json_LDADD = \
 	libformat_json.la \
-	libmetadata.la \
 	libplugin_mock.la \
 	-lm
 endif
@@ -507,28 +566,20 @@ libcmds_la_SOURCES = \
 	src/utils/cmds/getval.h \
 	src/utils/cmds/listval.c \
 	src/utils/cmds/listval.h \
+	src/utils/cmds/putmetric.c \
+	src/utils/cmds/putmetric.h \
 	src/utils/cmds/putnotif.c \
 	src/utils/cmds/putnotif.h \
 	src/utils/cmds/putval.c \
 	src/utils/cmds/putval.h \
 	src/utils/cmds/parse_option.c \
 	src/utils/cmds/parse_option.h
-libcmds_la_LIBADD = \
-	libcommon.la \
-	libmetadata.la \
-	-lm
+libcmds_la_LIBADD = -lm
 
 test_utils_cmds_SOURCES = \
 	src/utils/cmds/cmds_test.c \
 	src/testing.h
 test_utils_cmds_LDADD = \
-	libcmds.la \
-	libplugin_mock.la
-
-test_utils_cmds_putval_SOURCES = \
-	src/utils/cmds/putval_test.c \
-	src/testing.h
-test_utils_cmds_putval_LDADD = \
 	libcmds.la \
 	libplugin_mock.la
 
@@ -561,6 +612,23 @@ if BUILD_WITH_LIBKSTAT
 test_utils_mount_LDADD += -lkstat
 endif
 
+libresource_metrics_la_SOURCES = src/utils/resource_metrics/resource_metrics.c \
+				 src/utils/resource_metrics/resource_metrics.h
+libresource_metrics_la_LIBADD = libcommon.la
+
+test_utils_resource_metrics_SOURCES = \
+	src/utils/resource_metrics/resource_metrics_test.c \
+	src/testing.h
+test_utils_resource_metrics_LDADD = libresource_metrics.la libplugin_mock.la
+
+libstrbuf_la_SOURCES = \
+		       src/utils/strbuf/strbuf.c \
+		       src/utils/strbuf/strbuf.h
+
+test_utils_strbuf_SOURCES = \
+			    src/utils/strbuf/strbuf_test.c \
+			    src/testing.h
+test_utils_strbuf_LDADD = libstrbuf.la
 
 libcollectdclient_la_SOURCES = \
 	src/libcollectdclient/client.c \
@@ -606,6 +674,12 @@ liboconfig_la_SOURCES = \
 liboconfig_la_CPPFLAGS = -I$(srcdir)/src/liboconfig $(AM_CPPFLAGS)
 liboconfig_la_LDFLAGS = -avoid-version $(LEXLIB)
 
+libutf8_la_SOURCES = src/utils/utf8/utf8.c src/utils/utf8/utf8.h
+check_PROGRAMS += test_utils_utf8
+TESTS += test_utils_utf8
+test_utils_utf8_SOURCES = src/utils/utf8/utf8_test.c
+test_utils_utf8_LDADD = libutf8.la
+
 if BUILD_WITH_LIBCURL
 if BUILD_WITH_LIBSSL
 if BUILD_WITH_LIBYAJL2
@@ -629,7 +703,6 @@ test_utils_oauth_SOURCES = \
 	src/utils/oauth/oauth_test.c
 test_utils_oauth_LDADD = \
 	liboauth.la \
-	libcommon.la \
 	libplugin_mock.la
 
 noinst_LTLIBRARIES += libgce.la
@@ -738,19 +811,6 @@ aquaero_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBAQUAERO5_LDFLAGS)
 aquaero_la_LIBADD = -laquaero5
 endif
 
-if BUILD_PLUGIN_ASCENT
-pkglib_LTLIBRARIES += ascent.la
-ascent_la_SOURCES = src/ascent.c
-ascent_la_CFLAGS = \
-	$(AM_CFLAGS) \
-	$(BUILD_WITH_LIBCURL_CFLAGS) \
-	$(BUILD_WITH_LIBXML2_CFLAGS)
-ascent_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-ascent_la_LIBADD = \
-	$(BUILD_WITH_LIBCURL_LIBS) \
-	$(BUILD_WITH_LIBXML2_LIBS)
-endif
-
 if BUILD_PLUGIN_BAROMETER
 pkglib_LTLIBRARIES += barometer.la
 barometer_la_SOURCES = src/barometer.c
@@ -798,14 +858,12 @@ capabilities_la_LIBADD = $(BUILD_WITH_LIBMICROHTTPD_LIBS) \
 	$(BUILD_WITH_LIBJANSSON_LIBS)
 
 test_plugin_capabilities_SOURCES = \
-        src/capabilities_test.c \
-        src/daemon/configfile.c \
-        src/daemon/types_list.c
+        src/capabilities_test.c
 test_plugin_capabilities_CPPFLAGS = $(AM_CPPFLAGS) \
         $(BUILD_WITH_LIBJANSSON_CPPFLAGS)
 test_plugin_capabilities_LDFLAGS = $(PLUGIN_LDFLAGS) \
         $(BUILD_WITH_LIBJANSSON_LDFLAGS)
-test_plugin_capabilities_LDADD = liboconfig.la libplugin_mock.la \
+test_plugin_capabilities_LDADD = libplugin_mock.la \
         $(BUILD_WITH_LIBJANSSON_LIBS)
 check_PROGRAMS += test_plugin_capabilities
 TESTS += test_plugin_capabilities
@@ -883,6 +941,15 @@ endif
 if BUILD_WITH_PERFSTAT
 cpu_la_LIBADD += -lperfstat
 endif
+
+check_PROGRAMS += test_plugin_cpu
+test_plugin_cpu_SOURCES = src/cpu_test.c
+test_plugin_cpu_CFLAGS = $(AM_CFLAGS)
+test_plugin_cpu_LDADD = libplugin_mock.la
+if BUILD_WITH_LIBSTATGRAB
+test_plugin_cpu_CFLAGS += $(BUILD_WITH_LIBSTATGRAB_CFLAGS)
+test_plugin_cpu_LDADD += $(BUILD_WITH_LIBSTATGRAB_LDFLAGS)
+endif
 endif
 
 if BUILD_PLUGIN_CPUFREQ
@@ -928,12 +995,10 @@ curl_json_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 curl_json_la_LIBADD = $(BUILD_WITH_LIBCURL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
 
 test_plugin_curl_json_SOURCES = src/curl_json_test.c \
-				src/utils/curl_stats/curl_stats.c \
-				src/daemon/configfile.c \
-				src/daemon/types_list.c
+				src/utils/curl_stats/curl_stats.c
 test_plugin_curl_json_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 test_plugin_curl_json_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_curl_json_LDADD = libavltree.la liboconfig.la libplugin_mock.la $(BUILD_WITH_LIBCURL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_curl_json_LDADD = libavltree.la libplugin_mock.la $(BUILD_WITH_LIBCURL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
 check_PROGRAMS += test_plugin_curl_json
 endif
 
@@ -1062,14 +1127,6 @@ entropy_la_SOURCES = src/entropy.c
 entropy_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 endif
 
-if BUILD_PLUGIN_EPICS
-pkglib_LTLIBRARIES += epics.la
-epics_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_EPICS_BASE_CFLAGS)
-epics_la_SOURCES = src/epics.c
-epics_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-epics_la_LIBADD = -lpthread $(BUILD_WITH_EPICS_BASE_LIBS)
-endif
-
 if BUILD_PLUGIN_EXEC
 pkglib_LTLIBRARIES += exec.la
 exec_la_SOURCES = src/exec.c
@@ -1081,6 +1138,12 @@ if BUILD_PLUGIN_ETHSTAT
 pkglib_LTLIBRARIES += ethstat.la
 ethstat_la_SOURCES = src/ethstat.c
 ethstat_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+ethstat_la_LIBADD = libignorelist.la
+
+test_plugin_ethstat_SOURCES = src/ethstat_test.c
+test_plugin_ethstat_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la
+check_PROGRAMS += test_plugin_ethstat
 endif
 
 if BUILD_PLUGIN_FHCOUNT
@@ -1123,6 +1186,21 @@ gpu_nvidia_la_SOURCES = src/gpu_nvidia.c
 gpu_nvidia_la_CPPFLAGS = $(AM_CPPFLAGS) $(PLUGIN_CPPFLAGS) $(BUILD_WITH_CUDA_CPPFLAGS)
 gpu_nvidia_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_CUDA_LDFLAGS)
 gpu_nvidia_la_LIBADD = $(BUILD_WITH_CUDA_LIBS)
+endif
+
+if BUILD_PLUGIN_GPU_SYSMAN
+pkglib_LTLIBRARIES += gpu_sysman.la
+gpu_sysman_la_SOURCES = src/gpu_sysman.c
+gpu_sysman_la_CPPFLAGS = $(AM_CPPFLAGS) $(PLUGIN_CPPFLAGS) $(LEVEL_ZERO_CFLAGS)
+gpu_sysman_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+gpu_sysman_la_LIBADD = $(LEVEL_ZERO_LIBS)
+
+test_plugin_gpu_sysman_SOURCES = src/gpu_sysman_test.c
+test_plugin_gpu_sysman_CPPFLAGS = $(AM_CPPFLAGS) $(PLUGIN_CPPFLAGS) $(LEVEL_ZERO_CFLAGS)
+test_plugin_gpu_sysman_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_gpu_sysman_LDADD = libcommon.la
+check_PROGRAMS += test_plugin_gpu_sysman
+TESTS += test_plugin_gpu_sysman
 endif
 
 if BUILD_PLUGIN_GRPC
@@ -1169,17 +1247,6 @@ intel_pmu_la_SOURCES = \
 intel_pmu_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBJEVENTS_CPPFLAGS)
 intel_pmu_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBJEVENTS_LDFLAGS)
 intel_pmu_la_LIBADD = $(BUILD_WITH_LIBJEVENTS_LIBS)
-
-test_plugin_intel_pmu_SOURCES = \
-	src/intel_pmu_test.c \
-	src/utils/config_cores/config_cores.c \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c
-test_plugin_intel_pmu_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBJEVENTS_CPPFLAGS)
-test_plugin_intel_pmu_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBJEVENTS_LDFLAGS)
-test_plugin_intel_pmu_LDADD = libplugin_mock.la liboconfig.la $(BUILD_WITH_LIBJEVENTS_LIBS)
-check_PROGRAMS += test_plugin_intel_pmu
-TESTS += test_plugin_intel_pmu
 endif
 
 if BUILD_PLUGIN_INTEL_RDT
@@ -1197,12 +1264,10 @@ intel_rdt_la_LIBADD = $(BUILD_WITH_LIBPQOS_LIBS)
 test_plugin_intel_rdt_SOURCES = \
 	src/intel_rdt_test.c \
 	src/utils/config_cores/config_cores.c \
-	src/utils/proc_pids/proc_pids.c \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c
+	src/utils/proc_pids/proc_pids.c
 test_plugin_intel_rdt_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPQOS_CPPFLAGS)
 test_plugin_intel_rdt_LDFLAGS = $(AM_LDFLAGS) $(BUILD_WITH_LIBPQOS_LDFLAGS)
-test_plugin_intel_rdt_LDADD = liboconfig.la libplugin_mock.la $(BUILD_WITH_LIBPQOS_LIBS)
+test_plugin_intel_rdt_LDADD = libplugin_mock.la $(BUILD_WITH_LIBPQOS_LIBS)
 check_PROGRAMS += test_plugin_intel_rdt
 TESTS += test_plugin_intel_rdt
 
@@ -1321,15 +1386,13 @@ logparser_la_CPPFLAGS = $(AM_CPPFLAGS)
 logparser_la_LDFLAGS = $(PLUGIN_LDFLAGS) -lm
 
 test_plugin_logparser_SOURCES = src/logparser_test.c \
+       src/utils/match/match.c src/utils/match/match.h \
        src/utils/message_parser/message_parser.c \
        src/utils_tail_match.c src/utils_tail_match.h \
-       src/utils/tail/tail.c src/utils/tail/tail.h \
-       src/utils/match/match.c src/utils/match/match.h \
-       src/daemon/configfile.c \
-       src/daemon/types_list.c
+       src/utils/tail/tail.c src/utils/tail/tail.h
 test_plugin_logparser_CPPFLAGS = $(AM_CPPFLAGS)
 test_plugin_logparser_LDFLAGS = $(PLUGIN_LDFLAGS)
-test_plugin_logparser_LDADD = liboconfig.la libplugin_mock.la liblatency.la
+test_plugin_logparser_LDADD = libplugin_mock.la liblatency.la
 check_PROGRAMS += test_plugin_logparser
 TESTS += test_plugin_logparser
 endif
@@ -1358,17 +1421,6 @@ lua_la_SOURCES = \
 lua_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBLUA_CFLAGS)
 lua_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 lua_la_LIBADD = $(BUILD_WITH_LIBLUA_LIBS)
-
-test_plugin_lua_SOURCES = src/lua_test.c src/daemon/configfile.c \
-	src/daemon/types_list.c
-test_plugin_lua_CFLAGS = $(AM_CFLAGS) \
-	$(BUILD_WITH_LIBLUA_CFLAGS)
-test_plugin_lua_LDFLAGS = $(PLUGIN_LDFLAGS) \
-	$(BUILD_WITH_LIBLUA_LDFLAGS)
-test_plugin_lua_LDADD = liboconfig.la libplugin_mock.la \
-	$(BUILD_WITH_LIBLUA_LIBS)
-check_PROGRAMS += test_plugin_lua
-TESTS += test_plugin_lua
 endif
 
 if BUILD_PLUGIN_MADWIFI
@@ -1511,9 +1563,7 @@ pkglib_LTLIBRARIES += mqtt.la
 mqtt_la_SOURCES = src/mqtt.c
 mqtt_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
 mqtt_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
-mqtt_la_LIBADD = \
-	libformat_json.la \
-	$(BUILD_WITH_LIBMOSQUITTO_LIBS)
+mqtt_la_LIBADD = $(BUILD_WITH_LIBMOSQUITTO_LIBS)
 endif
 
 if BUILD_PLUGIN_MMC
@@ -1553,14 +1603,10 @@ netlink_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
 netlink_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 netlink_la_LIBADD = $(BUILD_WITH_LIBMNL_LIBS)
 
-test_plugin_netlink_SOURCES = \
-	src/netlink_test.c \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c
+test_plugin_netlink_SOURCES = src/netlink_test.c
 test_plugin_netlink_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
 test_plugin_netlink_LDFLAGS = $(PLUGIN_LDFLAGS)
 test_plugin_netlink_LDADD = \
-	liboconfig.la \
 	libplugin_mock.la \
 	$(BUILD_WITH_LIBMNL_LIBS)
 check_PROGRAMS += test_plugin_netlink
@@ -1587,16 +1633,12 @@ endif
 
 test_plugin_network_SOURCES = \
 	src/network_test.c \
-	src/utils_fbhash.c \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c
+	src/utils_fbhash.c
 test_plugin_network_CPPFLAGS = $(AM_CPPFLAGS) $(GCRYPT_CFLAGS)
 test_plugin_network_LDFLAGS = $(PLUGIN_LDFLAGS)
 test_plugin_network_LDADD = \
 	libavltree.la \
-	liboconfig.la \
 	libplugin_mock.la \
-	libmetadata.la \
 	$(GCRYPT_LIBS)
 if BUILD_WITH_LIBSOCKET
 test_plugin_network_LDADD += -lsocket
@@ -1699,6 +1741,19 @@ openvpn_la_SOURCES = src/openvpn.c
 openvpn_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 endif
 
+if BUILD_PLUGIN_OPEN_TELEMETRY
+pkglib_LTLIBRARIES += open_telemetry.la
+open_telemetry_la_SOURCES = \
+	src/open_telemetry.cc src/open_telemetry.h \
+	src/open_telemetry_exporter.cc \
+	src/open_telemetry_receiver.cc \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.cc \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h
+open_telemetry_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBGRPCPP_CPPFLAGS) $(BUILD_WITH_LIBPROTOBUF_CPPFLAGS)
+open_telemetry_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBGRPCPP_LDFLAGS) $(BUILD_WITH_LIBPROTOBUF_LDFLAGS)
+open_telemetry_la_LIBADD = $(BUILD_WITH_LIBGRPCPP_LIBS) $(BUILD_WITH_LIBPROTOBUF_LIBS) libformat_open_telemetry.la
+endif
+
 if BUILD_PLUGIN_ORACLE
 pkglib_LTLIBRARIES += oracle.la
 oracle_la_SOURCES = \
@@ -1740,12 +1795,12 @@ pcie_errors_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 
 test_plugin_pcie_errors_SOURCES = \
 	src/pcie_errors_test.c \
-	src/daemon/utils_llist.c \
-	src/daemon/configfile.c \
-	src/daemon/types_list.c
+	src/daemon/utils_llist.c
 test_plugin_pcie_errors_CPPFLAGS = $(AM_CPPFLAGS)
 test_plugin_pcie_errors_LDFLAGS = $(PLUGIN_LDFLAGS)
-test_plugin_pcie_errors_LDADD = liboconfig.la libplugin_mock.la
+test_plugin_pcie_errors_LDADD = \
+	libllist.la \
+	libplugin_mock.la
 check_PROGRAMS += test_plugin_pcie_errors
 TESTS += test_plugin_pcie_errors
 endif
@@ -1771,9 +1826,6 @@ if BUILD_PLUGIN_PF
 pkglib_LTLIBRARIES += pf.la
 pf_la_SOURCES = src/pf.c
 pf_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-if BUILD_WITH_LIBPFCTL
-pf_la_LDFLAGS += -lpfctl
-endif
 endif
 
 if BUILD_PLUGIN_PINBA
@@ -1863,21 +1915,6 @@ protocols_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 protocols_la_LIBADD = libignorelist.la
 endif
 
-if BUILD_PLUGIN_RAS
-pkglib_LTLIBRARIES += ras.la
-ras_la_SOURCES = src/ras.c
-ras_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_SQLITE3_CPPFLAGS)
-ras_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_SQLITE3_LDFLAGS)
-ras_la_LIBADD = $(BUILD_WITH_SQLITE3_LIBS)
-
-test_plugin_ras_SOURCES = src/ras_test.c
-test_plugin_ras_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_SQLITE3_CPPFLAGS)
-test_plugin_ras_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_SQLITE3_LDFLAGS)
-test_plugin_ras_LDADD = libplugin_mock.la $(BUILD_WITH_SQLITE3_LIBS)
-check_PROGRAMS += test_plugin_ras
-
-endif
-
 if BUILD_PLUGIN_REDFISH
 pkglib_LTLIBRARIES += redfish.la
 redfish_la_SOURCES = src/redfish.c
@@ -1885,14 +1922,10 @@ redfish_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBREDFISH_CPPFLAGS)
 redfish_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBREDFISH_LDFLAGS)
 redfish_la_LIBADD = $(BUILD_WITH_LIBREDFISH_LIBS) -lredfish
 
-test_plugin_redfish_SOURCES = src/redfish_test.c \
-                              src/utils/avltree/avltree.c \
-                              src/daemon/utils_llist.c \
-                              src/daemon/configfile.c \
-                              src/daemon/types_list.c
+test_plugin_redfish_SOURCES = src/redfish_test.c
 test_plugin_redfish_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBREDFISH_CPPFLAGS)
 test_plugin_redfish_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBREDFISH_LDFLAGS)
-test_plugin_redfish_LDADD = liboconfig.la libplugin_mock.la \
+test_plugin_redfish_LDADD = libplugin_mock.la libavltree.la libllist.la \
                             $(BUILD_WITH_LIBREDFISH_LIBS) -lredfish -ljansson
 check_PROGRAMS += test_plugin_redfish
 TESTS += test_plugin_redfish
@@ -2001,16 +2034,12 @@ snmp_agent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBNETSNMPAGENT_CPPFLAGS)
 snmp_agent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBNETSNMPAGENT_LDFLAGS)
 snmp_agent_la_LIBADD = $(BUILD_WITH_LIBNETSNMPAGENT_LIBS)
 
-test_plugin_snmp_agent_SOURCES = src/snmp_agent_test.c \
-                                 src/utils/avltree/avltree.c \
-                                 src/daemon/utils_llist.c \
-                                 src/daemon/configfile.c \
-                                 src/daemon/types_list.c
+test_plugin_snmp_agent_SOURCES = src/snmp_agent_test.c
 test_plugin_snmp_agent_CPPFLAGS = $(AM_CPPFLAGS) \
 	$(BUILD_WITH_LIBNETSNMPAGENT_CPPFLAGS)
 test_plugin_snmp_agent_LDFLAGS = $(PLUGIN_LDFLAGS) \
 	$(BUILD_WITH_LIBNETSNMPAGENT_LDFLAGS)
-test_plugin_snmp_agent_LDADD = liboconfig.la libplugin_mock.la \
+test_plugin_snmp_agent_LDADD = libavltree.la libplugin_mock.la libllist.la \
 	$(BUILD_WITH_LIBNETSNMPAGENT_LIBS) $(BUILD_WITH_LIBNETSNMP_LIBS)
 
 check_PROGRAMS += test_plugin_snmp_agent
@@ -2253,13 +2282,12 @@ virt_la_CFLAGS = $(AM_CFLAGS) \
 virt_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 virt_la_LIBADD = libignorelist.la $(BUILD_WITH_LIBVIRT_LIBS) $(BUILD_WITH_LIBXML2_LIBS)
 
-test_plugin_virt_SOURCES = src/virt_test.c src/daemon/configfile.c \
-	src/daemon/types_list.c
-test_plugin_virt_CFLAGS = $(AM_CFLAGS) \
-	$(BUILD_WITH_LIBVIRT_CFLAGS) $(BUILD_WITH_LIBXML2_CFLAGS)
+test_plugin_virt_SOURCES = src/virt_test.c
+test_plugin_virt_CPPFLAGS = $(AM_CPPFLAGS) \
+	$(BUILD_WITH_LIBVIRT_CPPFLAGS) $(BUILD_WITH_LIBXML2_CFLAGS)
 test_plugin_virt_LDFLAGS = $(PLUGIN_LDFLAGS) \
 	$(BUILD_WITH_LIBVIRT_LDFLAGS) $(BUILD_WITH_LIBXML2_LDFLAGS)
-test_plugin_virt_LDADD = liboconfig.la libplugin_mock.la \
+test_plugin_virt_LDADD = libplugin_mock.la \
 	$(BUILD_WITH_LIBVIRT_LIBS) $(BUILD_WITH_LIBXML2_LIBS)
 check_PROGRAMS += test_plugin_virt
 TESTS += test_plugin_virt
@@ -2287,24 +2315,7 @@ if BUILD_PLUGIN_WRITE_GRAPHITE
 pkglib_LTLIBRARIES += write_graphite.la
 write_graphite_la_SOURCES = src/write_graphite.c
 write_graphite_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-write_graphite_la_LIBADD = libformat_graphite.la
-endif
-
-if BUILD_PLUGIN_WRITE_HOMEASSISTANT
-pkglib_LTLIBRARIES += write_homeassistant.la
-write_homeassistant_la_SOURCES = src/write_homeassistant.c
-write_homeassistant_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
-write_homeassistant_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
-write_homeassistant_la_LIBADD = $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm
-
-test_plugin_write_homeassistant_SOURCES = src/write_homeassistant_test.c \
-	src/daemon/configfile.c src/daemon/types_list.c \
-	src/daemon/utils_subst.c
-test_plugin_write_homeassistant_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
-test_plugin_write_homeassistant_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
-test_plugin_write_homeassistant_LDADD = liboconfig.la libplugin_mock.la libavltree.la $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm
-check_PROGRAMS += test_plugin_write_homeassistant
-TESTS += test_plugin_write_homeassistant
+write_graphite_la_LIBADD = libformat_graphite.la libstrbuf.la
 endif
 
 if BUILD_PLUGIN_WRITE_HTTP
@@ -2317,7 +2328,7 @@ write_http_la_SOURCES = \
 	src/utils/format_kairosdb/format_kairosdb.h
 write_http_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
 write_http_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-write_http_la_LIBADD = libformat_influxdb.la libformat_json.la $(BUILD_WITH_LIBCURL_LIBS)
+write_http_la_LIBADD = libcmds.la libformat_json.la libformat_influxdb.la $(BUILD_WITH_LIBCURL_LIBS)
 endif
 
 if BUILD_PLUGIN_WRITE_INFLUXDB_UDP
@@ -2361,12 +2372,17 @@ endif
 if BUILD_PLUGIN_WRITE_PROMETHEUS
 pkglib_LTLIBRARIES += write_prometheus.la
 write_prometheus_la_SOURCES = src/write_prometheus.c
-nodist_write_prometheus_la_SOURCES = \
-	prometheus.pb-c.c \
-	prometheus.pb-c.h
-write_prometheus_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPROTOBUF_C_CPPFLAGS) $(BUILD_WITH_LIBMICROHTTPD_CPPFLAGS)
-write_prometheus_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBPROTOBUF_C_LDFLAGS) $(BUILD_WITH_LIBMICROHTTPD_LDFLAGS)
-write_prometheus_la_LIBADD = $(BUILD_WITH_LIBPROTOBUF_C_LIBS) $(BUILD_WITH_LIBMICROHTTPD_LIBS)
+write_prometheus_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMICROHTTPD_CPPFLAGS)
+write_prometheus_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMICROHTTPD_LDFLAGS)
+write_prometheus_la_LIBADD = $(BUILD_WITH_LIBMICROHTTPD_LIBS)
+
+test_plugin_write_prometheus_SOURCES = src/write_prometheus_test.c
+test_plugin_write_prometheus_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMICROHTTPD_CPPFLAGS)
+test_plugin_write_prometheus_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMICROHTTPD_LDFLAGS)
+test_plugin_write_prometheus_LDADD = libplugin_mock.la libavltree.la \
+				     $(BUILD_WITH_LIBMICROHTTPD_LIBS)
+check_PROGRAMS += test_plugin_write_prometheus
+TESTS += test_plugin_write_prometheus
 endif
 
 if BUILD_PLUGIN_WRITE_REDIS
@@ -2374,7 +2390,14 @@ pkglib_LTLIBRARIES += write_redis.la
 write_redis_la_SOURCES = src/write_redis.c
 write_redis_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBHIREDIS_CPPFLAGS)
 write_redis_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBHIREDIS_LDFLAGS)
-write_redis_la_LIBADD = -lhiredis
+write_redis_la_LIBADD = libformat_json.la -lhiredis
+
+test_plugin_write_redis_SOURCES = src/write_redis_test.c
+test_plugin_write_redis_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBHIREDIS_CPPFLAGS)
+test_plugin_write_redis_LDFLAGS = $(AM_LDFLAGS) $(BUILD_WITH_LIBMICROHTTPD_LDFLAGS)
+test_plugin_write_redis_LDADD = libformat_json.la libplugin_mock.la -lhiredis
+check_PROGRAMS += test_plugin_write_redis
+TESTS += test_plugin_write_redis
 endif
 
 if BUILD_PLUGIN_WRITE_RIEMANN
@@ -2420,14 +2443,6 @@ xencpu_la_SOURCES = src/xencpu.c
 xencpu_la_CPPFLAGS = $(AM_CPPFLAGS) $(LIBXENCTL_CPPFLAGS)
 xencpu_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(LIBXENCTL_LDFLAGS)
 xencpu_la_LIBADD = -lxenctrl
-endif
-
-if BUILD_PLUGIN_XMMS
-pkglib_LTLIBRARIES += xmms.la
-xmms_la_SOURCES = src/xmms.c
-xmms_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBXMMS_CFLAGS)
-xmms_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-xmms_la_LIBADD = $(BUILD_WITH_LIBXMMS_LIBS)
 endif
 
 if BUILD_PLUGIN_ZFS_ARC
@@ -2482,31 +2497,53 @@ src/pinba.pb-c.c src/pinba.pb-c.h: $(srcdir)/src/pinba.proto
 	$(AM_V_PROTOC_C)$(PROTOC_C) -I$(srcdir) --c_out . $(srcdir)/src/pinba.proto
 endif
 
-# Protocol buffer for the "write_prometheus" plugin.
-if BUILD_PLUGIN_WRITE_PROMETHEUS
-BUILT_SOURCES += prometheus.pb-c.c prometheus.pb-c.h
-
-prometheus.pb-c.c prometheus.pb-c.h: $(srcdir)/proto/prometheus.proto
-	$(AM_V_PROTOC_C)$(PROTOC_C) -I$(srcdir)/proto --c_out=$(builddir) $(srcdir)/proto/prometheus.proto
-endif
-
 if HAVE_PROTOC3
 if HAVE_GRPC_CPP
 BUILT_SOURCES += collectd.grpc.pb.cc types.grpc.pb.cc collectd.pb.cc types.pb.cc
 
 collectd.grpc.pb.cc types.grpc.pb.cc: $(srcdir)/proto/collectd.proto $(srcdir)/proto/types.proto
-	$(V_PROTOC)$(PROTOC) -I$(srcdir)/proto \
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/proto \
 		--grpc_out=$(builddir) --plugin=protoc-gen-grpc=$(GRPC_CPP_PLUGIN) \
 	$(srcdir)/proto/collectd.proto $(srcdir)/proto/types.proto
 
 collectd.pb.cc: $(srcdir)/proto/collectd.proto $(srcdir)/proto/types.proto
-	$(V_PROTOC)$(PROTOC) -I$(srcdir)/proto --cpp_out=$(builddir) \
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/proto --cpp_out=$(builddir) \
 	$(srcdir)/proto/collectd.proto $(srcdir)/proto/types.proto
 
 types.pb.cc: $(srcdir)/proto/types.proto
-	$(V_PROTOC)$(PROTOC) -I$(srcdir)/proto --cpp_out=$(builddir) \
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/proto --cpp_out=$(builddir) \
 	$(srcdir)/proto/types.proto
 endif
+endif
+
+if BUILD_PLUGIN_OPEN_TELEMETRY
+BUILT_SOURCES += \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.cc \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.pb.cc \
+	opentelemetry/proto/collector/metrics/v1/metrics_service.pb.h \
+	opentelemetry/proto/common/v1/common.pb.cc \
+	opentelemetry/proto/common/v1/common.pb.h \
+	opentelemetry/proto/metrics/v1/metrics.pb.cc \
+	opentelemetry/proto/metrics/v1/metrics.pb.h \
+	opentelemetry/proto/resource/v1/resource.pb.cc \
+	opentelemetry/proto/resource/v1/resource.pb.h
+
+opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.cc opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h: $(srcdir)/opentelemetry-proto/opentelemetry/proto/collector/metrics/v1/metrics_service.proto
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/opentelemetry-proto --grpc_out=$(builddir) \
+		--plugin="protoc-gen-grpc=$(GRPC_CPP_PLUGIN)" $<
+
+opentelemetry/proto/collector/metrics/v1/metrics_service.pb.cc opentelemetry/proto/collector/metrics/v1/metrics_service.pb.h: $(srcdir)/opentelemetry-proto/opentelemetry/proto/collector/metrics/v1/metrics_service.proto
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/opentelemetry-proto --cpp_out=$(builddir) $<
+
+opentelemetry/proto/common/v1/common.pb.cc opentelemetry/proto/common/v1/common.pb.h: $(srcdir)/opentelemetry-proto/opentelemetry/proto/common/v1/common.proto
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/opentelemetry-proto --cpp_out=$(builddir) $<
+
+opentelemetry/proto/metrics/v1/metrics.pb.cc opentelemetry/proto/metrics/v1/metrics.pb.h: $(srcdir)/opentelemetry-proto/opentelemetry/proto/metrics/v1/metrics.proto
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/opentelemetry-proto --cpp_out=$(builddir) $<
+
+opentelemetry/proto/resource/v1/resource.pb.cc opentelemetry/proto/resource/v1/resource.pb.h: $(srcdir)/opentelemetry-proto/opentelemetry/proto/resource/v1/resource.proto
+	$(V_PROTOC)$(PROTOC) $(PROTOC_FLAGS) -I$(srcdir)/opentelemetry-proto --cpp_out=$(builddir) $<
 endif
 
 install-exec-hook:
@@ -2608,4 +2645,3 @@ generic-jmx.jar: $(JAVA_TIMESTAMP_FILE)
 
 jar_DATA = collectd-api.jar generic-jmx.jar
 endif
-

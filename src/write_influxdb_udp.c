@@ -21,14 +21,13 @@
  *   Florian octo Forster <octo at collectd.org>
  *   Aman Gupta <aman at tmm1.net>
  *   Carlos Peon Costa <carlospeon at gmail.com>
- *   multiple Server directives by:
- *   Paul (systemcrash) <newtwen thatfunny_at_symbol gmail.com>
  **/
 
 #include "collectd.h"
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/strbuf/strbuf.h"
 #include "utils_cache.h"
 #include "utils_complain.h"
 
@@ -64,9 +63,6 @@ typedef struct sockent {
   char *service;
   int interface;
   struct sockent_client client;
-
-  pthread_mutex_t lock;
-  struct sockent *next;
 } sockent_t;
 
 #define NET_DEFAULT_PACKET_SIZE 1452
@@ -79,16 +75,14 @@ typedef struct sockent {
 static int wifxudp_config_ttl;
 static size_t wifxudp_config_packet_size = NET_DEFAULT_PACKET_SIZE;
 static bool wifxudp_config_store_rates;
-static bool wifxudp_config_write_meta;
-static format_influxdb_time_precision_t wifxudp_config_time_precision = MS;
 
-static sockent_t *sending_sockets;
+static sockent_t *sending_socket;
 
 /* Buffer in which to-be-sent network packets are constructed. */
 static char *send_buffer;
 static char *send_buffer_ptr;
 static int send_buffer_fill;
-static cdtime_t send_buffer_first_write;
+static cdtime_t send_buffer_last_update;
 static pthread_mutex_t send_buffer_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int set_ttl(const sockent_t *se, const struct addrinfo *ai) {
@@ -155,7 +149,7 @@ static int bind_socket_to_addr(sockent_t *se, const struct addrinfo *ai) {
   return 0;
 } /* int bind_socket_to_addr */
 
-static sockent_t *sockent_create() {
+static sockent_t *sockent_create(void) {
   sockent_t *se = calloc(1, sizeof(*se));
   if (se == NULL)
     return NULL;
@@ -163,8 +157,6 @@ static sockent_t *sockent_create() {
   se->node = NULL;
   se->service = NULL;
   se->interface = 0;
-  se->next = NULL;
-  pthread_mutex_init(&se->lock, NULL);
 
   se->client.fd = -1;
   se->client.addr = NULL;
@@ -288,18 +280,14 @@ static void free_sockent_client(struct sockent_client *sec) {
 } /* void free_sockent_client */
 
 static void sockent_destroy(sockent_t *se) {
-  sockent_t *next;
 
-  while (se != NULL) {
-    next = se->next;
+  if (se != NULL) {
     sfree(se->node);
     sfree(se->service);
 
-    pthread_mutex_destroy(&se->lock);
     free_sockent_client(&se->client);
 
     sfree(se);
-    se = next;
   }
 } /* void sockent_destroy */
 
@@ -307,11 +295,10 @@ static void write_influxdb_udp_init_buffer(void) {
   memset(send_buffer, 0, wifxudp_config_packet_size);
   send_buffer_ptr = send_buffer;
   send_buffer_fill = 0;
-  send_buffer_first_write = 0;
+  send_buffer_last_update = 0;
 } /* write_influxdb_udp_init_buffer */
 
-static void write_influxdb_udp_send_buffer(sockent_t *sending_socket,
-                                           const char *buffer,
+static void write_influxdb_udp_send_buffer(const char *buffer,
                                            size_t buffer_size) {
   while (42) {
     int status = sockent_client_connect(sending_socket);
@@ -337,52 +324,52 @@ static void write_influxdb_udp_send_buffer(sockent_t *sending_socket,
   } /* while (42) */
 } /* void write_influxdb_udp_send_buffer */
 
-static void write_influxdb_send_buffers(char *buffer, size_t buffer_len) {
-  for (sockent_t *se = sending_sockets; se != NULL; se = se->next) {
-    pthread_mutex_lock(&se->lock);
-    write_influxdb_udp_send_buffer(se, buffer, buffer_len);
-    pthread_mutex_unlock(&se->lock);
-  } /* for (sending_sockets) */
-}
-
 static void flush_buffer(void) {
-  write_influxdb_send_buffers(send_buffer, (size_t)send_buffer_fill);
+  write_influxdb_udp_send_buffer(send_buffer, (size_t)send_buffer_fill);
   write_influxdb_udp_init_buffer();
 }
 
-static int
-write_influxdb_udp_write(const data_set_t *ds, const value_list_t *vl,
-                         user_data_t __attribute__((unused)) * user_data) {
-  char buffer[NET_DEFAULT_PACKET_SIZE];
-
-  int status = format_influxdb_value_list(
-      buffer, NET_DEFAULT_PACKET_SIZE, ds, vl, wifxudp_config_time_precision,
-      wifxudp_config_store_rates, wifxudp_config_write_meta);
-
-  if (status < 0) {
-    ERROR("write_influxdb_udp plugin: write_influxdb_udp_write failed.");
-    return -1;
-  }
-  if (status == 0) /* no real values to send (nan) */
-    return 0;
+static void fill_send_buffer(char const *buffer, size_t len) {
+  assert(len <= wifxudp_config_packet_size);
 
   pthread_mutex_lock(&send_buffer_lock);
-  if (wifxudp_config_packet_size - send_buffer_fill < status)
+  if (wifxudp_config_packet_size - send_buffer_fill < len)
     flush_buffer();
-  memcpy(send_buffer_ptr, buffer, status);
-
-  send_buffer_fill += status;
-  send_buffer_ptr += status;
-  if (send_buffer_first_write == 0)
-    send_buffer_first_write = cdtime();
-
-  if (wifxudp_config_packet_size - send_buffer_fill < 120)
-    /* No room for a new point of average size in buffer,
-       the probability of fail for the new point is bigger than
-       the probability of success */
-    flush_buffer();
-
+  memcpy(send_buffer_ptr, buffer, len);
+  send_buffer_fill += len;
+  send_buffer_ptr += len;
+  send_buffer_last_update = cdtime();
   pthread_mutex_unlock(&send_buffer_lock);
+}
+
+static int write_influxdb_udp_write(metric_family_t const *fam,
+                                    user_data_t __attribute__((unused)) *
+                                        user_data) {
+  if (fam == NULL)
+    return EINVAL;
+
+  char buffer[NET_DEFAULT_PACKET_SIZE];
+  const size_t buffer_len =
+      (wifxudp_config_packet_size < NET_DEFAULT_PACKET_SIZE
+           ? wifxudp_config_packet_size
+           : NET_DEFAULT_PACKET_SIZE);
+  strbuf_t sb = STRBUF_CREATE_FIXED(buffer, buffer_len);
+
+  for (size_t i = 0; i < fam->metric.num;) {
+    metric_t const *m = fam->metric.ptr + i;
+    const size_t pos = sb.pos;
+    int status = format_influxdb_point(&sb, m, wifxudp_config_store_rates);
+    if (status == ENOSPC) {
+      fill_send_buffer(sb.ptr, pos);
+      strbuf_reset(&sb);
+    } else if (status != 0) { // error
+      ERROR("write_influxdb_udp plugin: write_influxdb_udp_write failed.");
+      return status;
+    } else {
+      ++i;
+    }
+  }
+  fill_send_buffer(sb.ptr, sb.pos);
   return 0;
 } /* int write_influxdb_udp_write */
 
@@ -418,28 +405,6 @@ static int wifxudp_config_set_buffer_size(const oconfig_item_t *ci) {
   return 0;
 } /* int wifxudp_config_set_buffer_size */
 
-/* Add a sockent to the global list of sockets */
-static int sockent_add(sockent_t *se) /* {{{ */
-{
-  sockent_t *last_ptr;
-
-  if (se == NULL)
-    return -1;
-  else {
-    if (sending_sockets == NULL) {
-      sending_sockets = se;
-      return 0;
-    }
-    last_ptr = sending_sockets;
-  }
-
-  while (last_ptr->next != NULL)
-    last_ptr = last_ptr->next;
-  last_ptr->next = se;
-
-  return 0;
-} /* }}} int sockent_add */
-
 static int wifxudp_config_set_server(const oconfig_item_t *ci) {
   if ((ci->values_num < 1) || (ci->values_num > 2) ||
       (ci->values[0].type != OCONFIG_TYPE_STRING) ||
@@ -449,9 +414,6 @@ static int wifxudp_config_set_server(const oconfig_item_t *ci) {
           ci->key);
     return -1;
   }
-
-  sockent_t *sending_socket;
-  int status;
 
   sending_socket = sockent_create();
   if (sending_socket == NULL) {
@@ -463,56 +425,21 @@ static int wifxudp_config_set_server(const oconfig_item_t *ci) {
   if (ci->values_num >= 2)
     sending_socket->service = strdup(ci->values[1].value.string);
 
-  status = sockent_add(sending_socket);
-  if (status != 0) {
-    ERROR("write_influxdb_udp plugin: wifxudp_config_set_server: sockent_add "
-          "failed.");
-    sockent_destroy(sending_socket);
-    return -1;
-  }
-
   return 0;
 } /* int wifxudp_config_set_server */
 
-static int wifxudp_config_set_time_precision(const oconfig_item_t *ci) {
-  if ((ci->values_num != 1) || (ci->values[0].type != OCONFIG_TYPE_STRING)) {
-    ERROR("write_influxdb_udp plugin: The `%s' config option needs "
-          "one string arguments.",
-          ci->key);
-    return -1;
-  }
-  if (strcasecmp("ns", ci->values[0].value.string) == 0)
-    wifxudp_config_time_precision = NS;
-  else if (strcasecmp("us", ci->values[0].value.string) == 0)
-    wifxudp_config_time_precision = US;
-  else if (strcasecmp("ms", ci->values[0].value.string) == 0)
-    wifxudp_config_time_precision = MS;
-  else {
-    WARNING("write_influxdb_udp plugin: "
-            "The `TimePrecision' option must be `ns', `us' or `ms`.");
-    return -1;
-  }
-
-  return 0;
-} /* int wifxudp_config_set_time_precision */
-
 static int write_influxdb_udp_config(oconfig_item_t *ci) {
-
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
 
     if (strcasecmp("Server", child->key) == 0)
       wifxudp_config_set_server(child);
-    else if (strcasecmp("TimeToLive", child->key) == 0)
+    else if (strcasecmp("TimeToLive", child->key) == 0) {
       wifxudp_config_set_ttl(child);
-    else if (strcasecmp("MaxPacketSize", child->key) == 0)
+    } else if (strcasecmp("MaxPacketSize", child->key) == 0)
       wifxudp_config_set_buffer_size(child);
-    else if (strcasecmp("TimePrecision", child->key) == 0)
-      wifxudp_config_set_time_precision(child);
     else if (strcasecmp("StoreRates", child->key) == 0)
       cf_util_get_boolean(child, &wifxudp_config_store_rates);
-    else if (strcasecmp("WriteMetadata", child->key) == 0)
-      cf_util_get_boolean(child, &wifxudp_config_write_meta);
     else {
       WARNING("write_influxdb_udp plugin: "
               "Option `%s' is not allowed here.",
@@ -529,9 +456,10 @@ static int write_influxdb_udp_shutdown(void) {
 
   sfree(send_buffer);
 
-  for (sockent_t *se = sending_sockets; se != NULL; se = se->next)
-    sockent_client_disconnect(se);
-  sockent_destroy(sending_sockets);
+  if (sending_socket != NULL) {
+    sockent_client_disconnect(sending_socket);
+    sockent_destroy(sending_socket);
+  }
 
   plugin_unregister_config("write_influxdb_udp");
   plugin_unregister_init("write_influxdb_udp");
@@ -560,7 +488,7 @@ static int write_influxdb_udp_init(void) {
   write_influxdb_udp_init_buffer();
 
   /* setup socket(s) and so on */
-  if (sending_sockets != NULL) {
+  if (sending_socket != NULL) {
     plugin_register_write("write_influxdb_udp", write_influxdb_udp_write,
                           /* user_data = */ NULL);
   }
@@ -578,7 +506,7 @@ static int write_influxdb_udp_flush(cdtime_t timeout,
   if (send_buffer_fill > 0) {
     if (timeout > 0) {
       cdtime_t now = cdtime();
-      if ((send_buffer_first_write + timeout) > now) {
+      if ((send_buffer_last_update + timeout) > now) {
         pthread_mutex_unlock(&send_buffer_lock);
         return 0;
       }

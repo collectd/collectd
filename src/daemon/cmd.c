@@ -21,9 +21,9 @@
  * DEALINGS IN THE SOFTWARE.
  **/
 
-#include "cmd.h"
 #include "collectd.h"
 
+#include "cmd.h"
 #include "utils/common/common.h"
 #include <sys/un.h>
 
@@ -86,45 +86,42 @@ static int pidfile_remove(void) {
 #endif /* COLLECT_DAEMON */
 
 #ifdef KERNEL_LINUX
-static bool using_upstart(void) {
+static int notify_upstart(void) {
   char const *upstart_job = getenv("UPSTART_JOB");
+
   if (upstart_job == NULL)
-    return false;
+    return 0;
 
   if (strcmp(upstart_job, "collectd") != 0) {
     WARNING("Environment specifies unexpected UPSTART_JOB=\"%s\", expected "
             "\"collectd\". Ignoring the variable.",
             upstart_job);
-    return false;
+    return 0;
   }
 
-  return true;
-}
-
-static void notify_upstart(void) {
   NOTICE("Upstart detected, stopping now to signal readiness.");
   raise(SIGSTOP);
   unsetenv("UPSTART_JOB");
+
+  return 1;
 }
 
-static bool using_systemd(void) {
+static int notify_systemd(void) {
+  size_t su_size;
   const char *notifysocket = getenv("NOTIFY_SOCKET");
   if (notifysocket == NULL)
-    return false;
+    return 0;
 
   if ((strlen(notifysocket) < 2) ||
       ((notifysocket[0] != '@') && (notifysocket[0] != '/'))) {
     ERROR("invalid notification socket NOTIFY_SOCKET=\"%s\": path must be "
           "absolute",
           notifysocket);
-    return false;
+    return 0;
   }
-
-  return true;
-}
-
-static void notify_systemd(void) {
   NOTICE("Systemd detected, trying to signal readiness.");
+
+  unsetenv("NOTIFY_SOCKET");
 
   int fd;
 #if defined(SOCK_CLOEXEC)
@@ -134,15 +131,11 @@ static void notify_systemd(void) {
 #endif
   if (fd < 0) {
     ERROR("creating UNIX socket failed: %s", STRERRNO);
-    return;
+    return 0;
   }
 
-  struct sockaddr_un su = {
-      .sun_family = AF_UNIX,
-  };
-
-  const char *notifysocket = getenv("NOTIFY_SOCKET");
-  size_t su_size = 0;
+  struct sockaddr_un su = {0};
+  su.sun_family = AF_UNIX;
   if (notifysocket[0] != '@') {
     /* regular UNIX socket */
     sstrncpy(su.sun_path, notifysocket, sizeof(su.sun_path));
@@ -164,11 +157,12 @@ static void notify_systemd(void) {
              (socklen_t)su_size) < 0) {
     ERROR("sendto(\"%s\") failed: %s", notifysocket, STRERRNO);
     close(fd);
-    return;
+    return 0;
   }
 
   unsetenv("NOTIFY_SOCKET");
   close(fd);
+  return 1;
 }
 #endif /* KERNEL_LINUX */
 
@@ -179,21 +173,26 @@ int main(int argc, char **argv) {
   /*
    * fork off child
    */
-  struct sigaction sig_chld_action = {.sa_handler = SIG_DFL};
-
-  sigaction(SIGCHLD, &sig_chld_action, NULL);
+  int status = sigaction(SIGCHLD,
+                         &(struct sigaction){
+                             .sa_handler = SIG_DFL,
+                         },
+                         NULL);
+  if (status != 0) {
+    ERROR("Error: Failed to install a signal handler for SIGCHLD: %s",
+          STRERRNO);
+    return 1;
+  }
 
   /*
    * Only daemonize if we're not being supervised
    * by upstart or systemd (when using Linux).
    */
+  if (config.daemonize
 #ifdef KERNEL_LINUX
-  if (using_upstart() || using_systemd()) {
-    config.daemonize = false;
-  }
+      && notify_upstart() == 0 && notify_systemd() == 0
 #endif
-
-  if (config.daemonize) {
+  ) {
     pid_t pid;
     if ((pid = fork()) == -1) {
       /* error */
@@ -217,7 +216,7 @@ int main(int argc, char **argv) {
     close(1);
     close(0);
 
-    int status = open("/dev/null", O_RDWR);
+    status = open("/dev/null", O_RDWR);
     if (status != 0) {
       ERROR("Error: Could not connect `STDIN' to `/dev/null' (status %d)",
             status);
@@ -241,51 +240,25 @@ int main(int argc, char **argv) {
 #endif /* COLLECT_DAEMON */
 
   /*
-   * install a dummy handler for SIGPIPE instead of ignoring the signal
-   * so that exec()ed sub-processes will not unexpectedly be run
-   * with SIGPIPE ignored.
-   */
-  struct sigaction sig_pipe_action = {.sa_handler = sig_pipe_handler};
-
-  sigaction(SIGPIPE, &sig_pipe_action, NULL);
-
-  /*
    * install signal handlers
    */
-  struct sigaction sig_int_action = {.sa_handler = sig_int_handler};
-
-  if (sigaction(SIGINT, &sig_int_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal INT: %s",
-          STRERRNO);
+  /* Dummy handler for SIGPIPE instead of ignoring the signal so that exec()ed
+   * sub-processes will not unexpectedly be run with SIGPIPE ignored. */
+  status =
+      sigaction(SIGPIPE, &(struct sigaction){.sa_handler = sig_pipe_handler},
+                NULL) ||
+      sigaction(SIGINT, &(struct sigaction){.sa_handler = sig_int_handler},
+                NULL) ||
+      sigaction(SIGTERM, &(struct sigaction){.sa_handler = sig_term_handler},
+                NULL) ||
+      sigaction(SIGUSR1, &(struct sigaction){.sa_handler = sig_usr1_handler},
+                NULL);
+  if (status != 0) {
+    ERROR("Error: Failed to install a signal handler: %s", STRERRNO);
     return 1;
   }
 
-  struct sigaction sig_term_action = {.sa_handler = sig_term_handler};
-
-  if (sigaction(SIGTERM, &sig_term_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal TERM: %s",
-          STRERRNO);
-    return 1;
-  }
-
-  struct sigaction sig_usr1_action = {.sa_handler = sig_usr1_handler};
-
-  if (sigaction(SIGUSR1, &sig_usr1_action, NULL) != 0) {
-    ERROR("Error: Failed to install a signal handler for signal USR1: %s",
-          STRERRNO);
-    return 1;
-  }
-
-  void (*notify_func)(void) = NULL;
-#ifdef KERNEL_LINUX
-  if (using_upstart()) {
-    notify_func = notify_upstart;
-  } else if (using_systemd()) {
-    notify_func = notify_systemd;
-  }
-#endif
-
-  int exit_status = run_loop(config.test_readall, notify_func);
+  int exit_status = run_loop(config.test_readall);
 
 #if COLLECT_DAEMON
   if (config.daemonize)

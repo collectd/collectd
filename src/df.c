@@ -46,6 +46,19 @@
 #error "No applicable input method."
 #endif
 
+static char const *const device_label = "system.device";
+static char const *const mode_label = "system.filesystem.mode";
+static char const *const mountpoint_label = "system.filesystem.mountpoint";
+static char const *const state_label = "system.filesystem.state";
+static char const *const type_label = "system.filesystem.type";
+
+static char const *const state_free = "free";
+static char const *const state_used = "used";
+static char const *const state_reserved = "reserved";
+
+static char const *const mode_ro = "ro";
+static char const *const mode_rw = "rw";
+
 static const char *config_keys[] = {
     "Device",         "MountPoint",       "FSType",
     "IgnoreSelected", "ReportByDevice",   "ReportInodes",
@@ -57,10 +70,9 @@ static ignorelist_t *il_mountpoint;
 static ignorelist_t *il_fstype;
 static ignorelist_t *il_errors;
 
-static bool by_device;
 static bool report_inodes;
-static bool values_absolute = true;
-static bool values_percentage;
+static bool report_usage = true;
+static bool report_utilization;
 static bool log_once;
 
 static int df_init(void) {
@@ -103,9 +115,7 @@ static int df_config(const char *key, const char *value) {
     }
     return 0;
   } else if (strcasecmp(key, "ReportByDevice") == 0) {
-    if (IS_TRUE(value))
-      by_device = true;
-
+    /* Not used anymore */
     return 0;
   } else if (strcasecmp(key, "ReportInodes") == 0) {
     if (IS_TRUE(value))
@@ -114,18 +124,20 @@ static int df_config(const char *key, const char *value) {
       report_inodes = false;
 
     return 0;
-  } else if (strcasecmp(key, "ValuesAbsolute") == 0) {
+  } else if (strcasecmp(key, "ReportUsage") == 0 ||
+             strcasecmp(key, "ValuesAbsolute") == 0) {
     if (IS_TRUE(value))
-      values_absolute = true;
+      report_usage = true;
     else
-      values_absolute = false;
+      report_usage = false;
 
     return 0;
-  } else if (strcasecmp(key, "ValuesPercentage") == 0) {
+  } else if (strcasecmp(key, "ReportUtilization") == 0 ||
+             strcasecmp(key, "ValuesPercentage") == 0) {
     if (IS_TRUE(value))
-      values_percentage = true;
+      report_utilization = true;
     else
-      values_percentage = false;
+      report_utilization = false;
 
     return 0;
   } else if (strcasecmp(key, "LogOnce") == 0) {
@@ -140,49 +152,42 @@ static int df_config(const char *key, const char *value) {
   return -1;
 }
 
-__attribute__((nonnull(2))) static void df_submit_one(char *plugin_instance,
-                                                      const char *type,
-                                                      const char *type_instance,
-                                                      gauge_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "df", sizeof(vl.plugin));
-  if (plugin_instance != NULL)
-    sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-  if (type_instance != NULL)
-    sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
-} /* void df_submit_one */
-
 static int df_read(void) {
 #if HAVE_STATVFS
   struct statvfs statbuf;
 #elif HAVE_STATFS
   struct statfs statbuf;
 #endif
-  int retval = 0;
-  /* struct STATANYFS statbuf; */
-  cu_mount_t *mnt_list;
+  metric_family_t fam_usage = {
+      .name = "system.filesystem.usage",
+      .unit = "By",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+  metric_family_t fam_utilization = {
+      .name = "system.filesystem.utilization",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_t fam_inode_usage = {
+      .name = "system.filesystem.inodes.usage",
+      .unit = "{inode}",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+  metric_family_t fam_inode_utilization = {
+      .name = "system.filesystem.inodes.utilization",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
 
-  mnt_list = NULL;
+  cu_mount_t *mnt_list = NULL;
   if (cu_mount_getlist(&mnt_list) == NULL) {
     ERROR("df plugin: cu_mount_getlist failed.");
     return -1;
   }
 
+  int retval = 0;
   for (cu_mount_t *mnt_ptr = mnt_list; mnt_ptr != NULL;
        mnt_ptr = mnt_ptr->next) {
-    unsigned long long blocksize;
-    char disk_name[256];
-    cu_mount_t *dup_ptr;
-    uint64_t blk_free;
-    uint64_t blk_reserved;
-    uint64_t blk_used;
-
     char const *dev =
         (mnt_ptr->spec_device != NULL) ? mnt_ptr->spec_device : mnt_ptr->device;
 
@@ -191,27 +196,6 @@ static int df_read(void) {
     if (ignorelist_match(il_mountpoint, mnt_ptr->dir))
       continue;
     if (ignorelist_match(il_fstype, mnt_ptr->type))
-      continue;
-
-    /* search for duplicates *in front of* the current mnt_ptr. */
-    for (dup_ptr = mnt_list; dup_ptr != NULL; dup_ptr = dup_ptr->next) {
-      /* No duplicate found: mnt_ptr is the first of its kind. */
-      if (dup_ptr == mnt_ptr) {
-        dup_ptr = NULL;
-        break;
-      }
-
-      /* Duplicate found: leave non-NULL dup_ptr. */
-      if (by_device && (mnt_ptr->spec_device != NULL) &&
-          (dup_ptr->spec_device != NULL) &&
-          (strcmp(mnt_ptr->spec_device, dup_ptr->spec_device) == 0))
-        break;
-      else if (!by_device && (strcmp(mnt_ptr->dir, dup_ptr->dir) == 0))
-        break;
-    }
-
-    /* ignore duplicates */
-    if (dup_ptr != NULL)
       continue;
 
     if (STATANYFS(mnt_ptr->dir, &statbuf) < 0) {
@@ -231,31 +215,7 @@ static int df_read(void) {
     if (!statbuf.f_blocks)
       continue;
 
-    if (by_device) {
-      /* eg, /dev/hda1  -- strip off the "/dev/" */
-      if (strncmp(dev, "/dev/", strlen("/dev/")) == 0)
-        sstrncpy(disk_name, dev + strlen("/dev/"), sizeof(disk_name));
-      else
-        sstrncpy(disk_name, dev, sizeof(disk_name));
-
-      if (strlen(disk_name) < 1) {
-        DEBUG("df: no device name for mountpoint %s, skipping", mnt_ptr->dir);
-        continue;
-      }
-    } else {
-      if (strcmp(mnt_ptr->dir, "/") == 0)
-        sstrncpy(disk_name, "root", sizeof(disk_name));
-      else {
-        sstrncpy(disk_name, mnt_ptr->dir + 1, sizeof(disk_name));
-        size_t len = strlen(disk_name);
-
-        for (size_t i = 0; i < len; i++)
-          if (disk_name[i] == '/')
-            disk_name[i] = '-';
-      }
-    }
-
-    blocksize = BLOCKSIZE(statbuf);
+    int64_t blocksize = (int64_t)BLOCKSIZE(statbuf);
 
 /*
  * Sanity-check for the values in the struct
@@ -280,76 +240,108 @@ static int df_read(void) {
     if (statbuf.f_blocks < statbuf.f_bfree)
       statbuf.f_blocks = statbuf.f_bfree;
 
-    blk_free = (uint64_t)statbuf.f_bavail;
-    blk_reserved = (uint64_t)(statbuf.f_bfree - statbuf.f_bavail);
-    blk_used = (uint64_t)(statbuf.f_blocks - statbuf.f_bfree);
+    int64_t blk_free = (int64_t)statbuf.f_bavail;
+    int64_t blk_reserved = (int64_t)(statbuf.f_bfree - statbuf.f_bavail);
+    int64_t blk_used = (int64_t)(statbuf.f_blocks - statbuf.f_bfree);
 
-    if (values_absolute) {
-      df_submit_one(disk_name, "df_complex", "free",
-                    (gauge_t)(blk_free * blocksize));
-      df_submit_one(disk_name, "df_complex", "reserved",
-                    (gauge_t)(blk_reserved * blocksize));
-      df_submit_one(disk_name, "df_complex", "used",
-                    (gauge_t)(blk_used * blocksize));
+    bool read_only = (statbuf.f_flag & ST_RDONLY) != 0;
+
+    metric_t m = {0};
+    metric_label_set(&m, device_label, dev);
+    metric_label_set(&m, mode_label, read_only ? mode_ro : mode_rw);
+    metric_label_set(&m, mountpoint_label, mnt_ptr->dir);
+    metric_label_set(&m, type_label, mnt_ptr->type);
+
+    if (report_usage) {
+      metric_family_append(&fam_usage, state_label, state_used,
+                           (value_t){.up_down = blk_used * blocksize}, &m);
+
+      metric_family_append(&fam_usage, state_label, state_free,
+                           (value_t){.up_down = blk_free * blocksize}, &m);
+
+      metric_family_append(&fam_usage, state_label, state_reserved,
+                           (value_t){.up_down = blk_reserved * blocksize}, &m);
     }
 
-    if (values_percentage) {
-      if (statbuf.f_blocks > 0) {
-        df_submit_one(disk_name, "percent_bytes", "free",
-                      (gauge_t)((float_t)(blk_free) / statbuf.f_blocks * 100));
-        df_submit_one(
-            disk_name, "percent_bytes", "reserved",
-            (gauge_t)((float_t)(blk_reserved) / statbuf.f_blocks * 100));
-        df_submit_one(disk_name, "percent_bytes", "used",
-                      (gauge_t)((float_t)(blk_used) / statbuf.f_blocks * 100));
-      } else {
-        retval = -1;
-        break;
-      }
+    if (report_utilization) {
+      assert(statbuf.f_blocks != 0); // checked above
+      gauge_t f = 1.0 / (gauge_t)statbuf.f_blocks;
+
+      metric_family_append(&fam_utilization, state_label, state_used,
+                           (value_t){.gauge = ((gauge_t)blk_used) * f}, &m);
+
+      metric_family_append(&fam_utilization, state_label, state_free,
+                           (value_t){.gauge = ((gauge_t)blk_free) * f}, &m);
+
+      metric_family_append(&fam_utilization, state_label, state_reserved,
+                           (value_t){.gauge = ((gauge_t)blk_reserved) * f}, &m);
     }
 
     /* inode handling */
     if (report_inodes && statbuf.f_files != 0 && statbuf.f_ffree != 0) {
-      uint64_t inode_free;
-      uint64_t inode_reserved;
-      uint64_t inode_used;
-
       /* Sanity-check for the values in the struct */
       if (statbuf.f_ffree < statbuf.f_favail)
         statbuf.f_ffree = statbuf.f_favail;
       if (statbuf.f_files < statbuf.f_ffree)
         statbuf.f_files = statbuf.f_ffree;
 
-      inode_free = (uint64_t)statbuf.f_favail;
-      inode_reserved = (uint64_t)(statbuf.f_ffree - statbuf.f_favail);
-      inode_used = (uint64_t)(statbuf.f_files - statbuf.f_ffree);
+      int64_t inode_free = (int64_t)statbuf.f_favail;
+      int64_t inode_reserved = (int64_t)(statbuf.f_ffree - statbuf.f_favail);
+      int64_t inode_used = (int64_t)(statbuf.f_files - statbuf.f_ffree);
 
-      if (values_percentage) {
+      if (report_utilization) {
         if (statbuf.f_files > 0) {
-          df_submit_one(
-              disk_name, "percent_inodes", "free",
-              (gauge_t)((float_t)(inode_free) / statbuf.f_files * 100));
-          df_submit_one(
-              disk_name, "percent_inodes", "reserved",
-              (gauge_t)((float_t)(inode_reserved) / statbuf.f_files * 100));
-          df_submit_one(
-              disk_name, "percent_inodes", "used",
-              (gauge_t)((float_t)(inode_used) / statbuf.f_files * 100));
+          gauge_t f = 1.0 / (gauge_t)statbuf.f_files;
+
+          metric_family_append(&fam_inode_utilization, state_label, state_used,
+                               (value_t){.gauge = ((gauge_t)inode_used) * f},
+                               &m);
+
+          metric_family_append(&fam_inode_utilization, state_label, state_free,
+                               (value_t){.gauge = ((gauge_t)inode_free) * f},
+                               &m);
+
+          metric_family_append(
+              &fam_inode_utilization, state_label, state_reserved,
+              (value_t){.gauge = ((gauge_t)inode_reserved) * f}, &m);
         } else {
+          metric_reset(&m);
           retval = -1;
           break;
         }
       }
-      if (values_absolute) {
-        df_submit_one(disk_name, "df_inodes", "free", (gauge_t)inode_free);
-        df_submit_one(disk_name, "df_inodes", "reserved",
-                      (gauge_t)inode_reserved);
-        df_submit_one(disk_name, "df_inodes", "used", (gauge_t)inode_used);
+      if (report_usage) {
+        metric_family_append(&fam_inode_usage, state_label, state_used,
+                             (value_t){.up_down = inode_used}, &m);
+
+        metric_family_append(&fam_inode_usage, state_label, state_free,
+                             (value_t){.up_down = inode_free}, &m);
+
+        metric_family_append(&fam_inode_usage, state_label, state_reserved,
+                             (value_t){.up_down = inode_reserved}, &m);
       }
     }
+
+    metric_reset(&m);
   }
 
   cu_mount_freelist(mnt_list);
+
+  metric_family_t *families[] = {
+      &fam_usage,
+      &fam_utilization,
+      &fam_inode_usage,
+      &fam_inode_utilization,
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(families); i++) {
+    int status = plugin_dispatch_metric_family(families[i]);
+    if (status != 0) {
+      ERROR("df: plugin_dispatch_metric_family failed: %s", STRERROR(status));
+      retval = status;
+    }
+    metric_family_metric_reset(families[i]);
+  }
 
   return retval;
 } /* int df_read */

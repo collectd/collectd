@@ -108,6 +108,8 @@ DEF_TEST(dispatch_notification) {
   int ret;
   char buf[130];
 
+  hostname_set("example.com");
+
   memset(buf, 'a', 129);
   buf[129] = '\0';
 
@@ -205,7 +207,7 @@ DEF_TEST(parse_events) {
 
 int main(void) {
   RUN_TEST(classify_event);
-  // RUN_TEST(compile_regex);
+  RUN_TEST(compile_regex);
   RUN_TEST(config);
   RUN_TEST(copy_match);
   RUN_TEST(dispatch_notification);

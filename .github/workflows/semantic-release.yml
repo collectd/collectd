@@ -1,10 +1,9 @@
 name: Semantic Release
 
 on:
-  schedule:
-    # Run every Monday at 07:42 UTC
-    - cron: '42 7 * * 1'
-  workflow_dispatch:
+  push:
+    branches:
+      - collectd-6.0
 
 permissions:
   contents: write
@@ -19,7 +18,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: v5/main
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -35,6 +33,6 @@ jobs:
             @semantic-release/github
 
       - name: Run Semantic Release
-        run: npx semantic-release --branches v5/main
+        run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}

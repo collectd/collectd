@@ -61,17 +61,6 @@
 #define LINK_STATE_UP 1
 #define LINK_STATE_UNKNOWN 2
 
-/* Sequence number of the request for the initial state of all interfaces.
- * Messages about changes, which are sent by the kernel unasked, have zero. */
-#define LINK_DUMP_SEQ 1
-
-/* The replies to the RTM_GETLINK dump can be larger than
- * MNL_SOCKET_BUFFER_SIZE, which is one page of at most 8 KiB, and a message
- * which does not fit is lost. */
-#ifndef MNL_SOCKET_DUMP_SIZE /* libmnl < 1.0.4 */
-#define MNL_SOCKET_DUMP_SIZE 32768
-#endif
-
 #define CONNECTIVITY_DOMAIN_FIELD "domain"
 #define CONNECTIVITY_DOMAIN_VALUE "stateChange"
 #define CONNECTIVITY_EVENT_ID_FIELD "eventId"
@@ -126,7 +115,6 @@ static ignorelist_t *ignorelist = NULL;
 
 static interface_list_t *interface_list_head = NULL;
 static int monitor_all_interfaces = 1;
-static bool dispatch_values = false;
 
 static int connectivity_netlink_thread_loop = 0;
 static int connectivity_netlink_thread_error = 0;
@@ -140,8 +128,7 @@ static int nl_sock = -1;
 static int event_id = 0;
 static int statuses_to_send = 0;
 
-static const char *config_keys[] = {"Interface", "IgnoreSelected",
-                                    "DispatchValues"};
+static const char *config_keys[] = {"Interface", "IgnoreSelected"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 /*
@@ -477,14 +464,6 @@ static int connectivity_link_state(struct nlmsghdr *msg) {
         ((ifi->ifi_flags & IFF_RUNNING) ? LINK_STATE_UP : LINK_STATE_DOWN);
     il->timestamp = cdtime();
 
-    // The initial state of an interface is not a change of its state
-    if (msg->nlmsg_seq == LINK_DUMP_SEQ && prev_status == LINK_STATE_UNKNOWN) {
-      il->prev_status = il->status;
-      // Already handled, do not notify.
-      il->sent = 1;
-      break;
-    }
-
     // If the new status is different than the previous status,
     // store the previous status and set sent to zero, and set the
     // global flag to indicate there are statuses to dispatch
@@ -534,7 +513,7 @@ static int read_event(int (*msg_handler)(struct nlmsghdr *)) {
 
     pthread_mutex_unlock(&connectivity_threads_lock);
 
-    char buf[MNL_SOCKET_DUMP_SIZE];
+    char buf[4096];
     int status = recv(nl_sock, buf, sizeof(buf), recv_flags);
 
     if (status < 0) {
@@ -645,7 +624,7 @@ static void connectivity_dispatch_notification(const char *interface,
 }
 
 // NOTE: Caller MUST hold connectivity_data_lock when calling this function
-static void send_interface_status() {
+static void send_interface_status(void) {
   for (interface_list_t *il = interface_list_head; il != NULL;
        il = il->next) /* {{{ */
   {
@@ -663,7 +642,7 @@ static void send_interface_status() {
   statuses_to_send = 0;
 }
 
-static void read_interface_status() /* {{{ */
+static void read_interface_status(void) /* {{{ */
 {
   pthread_mutex_lock(&connectivity_data_lock);
 
@@ -716,7 +695,7 @@ static void *connectivity_dequeue_thread(void *arg) /* {{{ */
   return ((void *)0);
 } /* }}} void *connectivity_dequeue_thread */
 
-static int nl_connect() {
+static int nl_connect(void) {
   struct sockaddr_nl sa_nl = {
       .nl_family = AF_NETLINK,
       .nl_groups = RTMGRP_LINK,
@@ -735,33 +714,6 @@ static int nl_connect() {
     close(nl_sock);
     nl_sock = -1;
     return -1;
-  }
-
-  /* Changes are all that is needed for the notifications, but the values
-   * require the state the interfaces are in to begin with. */
-  if (dispatch_values) {
-    struct {
-      struct nlmsghdr nlh;
-      struct ifinfomsg ifi;
-    } req = {
-        .nlh =
-            {
-                .nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)),
-                .nlmsg_type = RTM_GETLINK,
-                .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP,
-                .nlmsg_seq = LINK_DUMP_SEQ,
-            },
-        .ifi = {.ifi_family = AF_UNSPEC},
-    };
-
-    if (send(nl_sock, &req, req.nlh.nlmsg_len, 0) < 0) {
-      ERROR("connectivity plugin: requesting the state of the interfaces "
-            "failed: %s",
-            STRERRNO);
-      close(nl_sock);
-      nl_sock = -1;
-      return -1;
-    }
   }
 
   return 0;
@@ -932,7 +884,7 @@ static int stop_netlink_thread(int shutdown) /* {{{ */
     return thread_status;
 }
 
-static int stop_dequeue_thread() /* {{{ */
+static int stop_dequeue_thread(void) /* {{{ */
 {
   pthread_mutex_lock(&connectivity_threads_lock);
 
@@ -972,7 +924,7 @@ static int stop_dequeue_thread() /* {{{ */
   return status;
 } /* }}} int stop_dequeue_thread */
 
-static int stop_threads() /* {{{ */
+static int stop_threads(void) /* {{{ */
 {
   int status = stop_netlink_thread(1);
   int status2 = stop_dequeue_thread();
@@ -1010,38 +962,12 @@ static int connectivity_config(const char *key, const char *value) /* {{{ */
     if (IS_TRUE(value))
       invert = 0;
     ignorelist_set_invert(ignorelist, invert);
-  } else if (strcasecmp(key, "DispatchValues") == 0) {
-    dispatch_values = IS_TRUE(value);
   } else {
     return -1;
   }
 
   return 0;
 } /* }}} int connectivity_config */
-
-/* Dispatches the current state of each interface as a value, using the same
- * identifier as the notifications: 1 if the link is up and 0 if it is down. */
-static void connectivity_dispatch_values(void) /* {{{ */
-{
-  pthread_mutex_lock(&connectivity_data_lock);
-
-  for (interface_list_t *il = interface_list_head; il != NULL; il = il->next) {
-    if (il->status == LINK_STATE_UNKNOWN)
-      continue;
-
-    value_list_t vl = VALUE_LIST_INIT;
-    vl.values = &(value_t){.gauge = (il->status == LINK_STATE_UP) ? 1 : 0};
-    vl.values_len = 1;
-    sstrncpy(vl.plugin, "connectivity", sizeof(vl.plugin));
-    sstrncpy(vl.plugin_instance, il->interface, sizeof(vl.plugin_instance));
-    sstrncpy(vl.type, "gauge", sizeof(vl.type));
-    sstrncpy(vl.type_instance, "interface_status", sizeof(vl.type_instance));
-
-    plugin_dispatch_values(&vl);
-  }
-
-  pthread_mutex_unlock(&connectivity_data_lock);
-} /* }}} void connectivity_dispatch_values */
 
 static int connectivity_read(void) /* {{{ */
 {
@@ -1069,9 +995,6 @@ static int connectivity_read(void) /* {{{ */
   } /* if (connectivity_netlink_thread_error != 0) */
 
   pthread_mutex_unlock(&connectivity_threads_lock);
-
-  if (dispatch_values)
-    connectivity_dispatch_values();
 
   return 0;
 } /* }}} int connectivity_read */

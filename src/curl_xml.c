@@ -76,7 +76,7 @@ struct cx_s /* {{{ */
   char *host;
 
   char *url;
-  long address_family;
+  int address_family;
   char *user;
   char *pass;
   bool digest;
@@ -346,11 +346,6 @@ static int cx_handle_single_value_xpath(xmlXPathContextPtr xpath_ctx, /* {{{ */
     vl->values[index].derive =
         (derive_t)strtoll(node_value,
                           /* endptr = */ NULL, /* base = */ 0);
-    break;
-  case DS_TYPE_ABSOLUTE:
-    vl->values[index].absolute =
-        (absolute_t)strtoull(node_value,
-                             /* endptr = */ NULL, /* base = */ 0);
     break;
   case DS_TYPE_GAUGE:
     vl->values[index].gauge = (gauge_t)strtod(node_value,

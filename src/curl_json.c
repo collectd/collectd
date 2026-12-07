@@ -88,7 +88,7 @@ struct cj_s /* {{{ */
   char *sock;
 
   char *url;
-  long address_family;
+  int address_family;
   char *user;
   char *pass;
   bool digest;
@@ -586,7 +586,7 @@ static int cj_init_curl(cj_t *db) /* {{{ */
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, db->curl_errbuf);
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 50L);
-  curl_easy_setopt(curl, CURLOPT_IPRESOLVE, db->address_family);
+  curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)db->address_family);
 
   if (db->user != NULL) {
 #ifdef HAVE_CURLOPT_USERNAME

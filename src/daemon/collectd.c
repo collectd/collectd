@@ -25,9 +25,9 @@
  *   Alvaro Barcellos <alvaro.barcellos at gmail.com>
  **/
 
-#include "cmd.h"
 #include "collectd.h"
 
+#include "cmd.h"
 #include "configfile.h"
 #include "plugin.h"
 #include "utils/common/common.h"
@@ -395,6 +395,9 @@ struct cmdline_config init_config(int argc, char **argv) {
 
   read_cmdline(argc, argv, &config);
 
+  if (config.test_config)
+    exit(EXIT_SUCCESS);
+
   if (optind < argc)
     exit_usage(EXIT_FAILURE);
 
@@ -403,13 +406,10 @@ struct cmdline_config init_config(int argc, char **argv) {
   if (configure_collectd(&config) != 0)
     exit(EXIT_FAILURE);
 
-  if (config.test_config)
-    exit(EXIT_SUCCESS);
-
   return config;
 }
 
-int run_loop(bool test_readall, void (*notify_func)(void)) {
+int run_loop(bool test_readall) {
   int exit_status = 0;
 
   if (do_init() != 0) {
@@ -423,10 +423,6 @@ int run_loop(bool test_readall, void (*notify_func)(void)) {
       exit_status = 1;
     }
   } else {
-    if (notify_func != NULL) {
-      /* notify upstart or systemd that initialization has completed. */
-      notify_func();
-    }
     INFO("Initialization complete, entering read-loop.");
     do_loop();
   }

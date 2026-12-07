@@ -92,6 +92,8 @@ struct wt_callback {
   bool connect_failed_log_enabled;
   int connect_dns_failed_attempts_remaining;
   cdtime_t next_random_ttl;
+
+  int reference_count;
 };
 
 static cdtime_t resolve_interval;
@@ -259,14 +261,17 @@ static int wt_callback_init(struct wt_callback *cb) {
 }
 
 static void wt_callback_free(void *data) {
-  struct wt_callback *cb;
-
   if (data == NULL)
     return;
 
-  cb = data;
+  struct wt_callback *cb = data;
 
   pthread_mutex_lock(&cb->send_lock);
+  cb->reference_count--;
+  if (cb->reference_count > 0) {
+    pthread_mutex_unlock(&cb->send_lock);
+    return;
+  }
 
   wt_flush_nolock(0, cb);
 
@@ -339,10 +344,10 @@ static int wt_format_values(char *ret, size_t ret_len, int ds_num,
     BUFFER_ADD(GAUGE_FORMAT, vl->values[ds_num].gauge);
   else if (store_rates) {
     if (rates == NULL)
-      rates = uc_get_rate(ds, vl);
+      rates = uc_get_rate_vl(ds, vl);
     if (rates == NULL) {
       WARNING("format_values: "
-              "uc_get_rate failed.");
+              "uc_get_rate_vl failed.");
       return -1;
     }
     BUFFER_ADD(GAUGE_FORMAT, rates[ds_num]);
@@ -350,8 +355,6 @@ static int wt_format_values(char *ret, size_t ret_len, int ds_num,
     BUFFER_ADD("%" PRIu64, (uint64_t)vl->values[ds_num].counter);
   else if (ds->ds[ds_num].type == DS_TYPE_DERIVE)
     BUFFER_ADD("%" PRIi64, vl->values[ds_num].derive);
-  else if (ds->ds[ds_num].type == DS_TYPE_ABSOLUTE)
-    BUFFER_ADD("%" PRIu64, vl->values[ds_num].absolute);
   else {
     ERROR("format_values plugin: Unknown data source type: %i",
           ds->ds[ds_num].type);
@@ -610,11 +613,15 @@ static int wt_config_tsd(oconfig_item_t *ci) {
            cb->node != NULL ? cb->node : WT_DEFAULT_NODE,
            cb->service != NULL ? cb->service : WT_DEFAULT_SERVICE);
 
-  user_data_t user_data = {.data = cb, .free_func = wt_callback_free};
+  user_data_t user_data = {
+      .data = cb,
+      .free_func = wt_callback_free,
+  };
 
+  cb->reference_count++;
   plugin_register_write(callback_name, wt_write, &user_data);
 
-  user_data.free_func = NULL;
+  cb->reference_count++;
   plugin_register_flush(callback_name, wt_flush, &user_data);
 
   return 0;

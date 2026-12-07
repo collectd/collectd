@@ -46,6 +46,7 @@
  * monitoring api supports up to 100K bytes in one request, 64K is reasonable
  */
 #define MAX_BUFFER_SIZE 65536
+#define MAX_ENCODE_SIZE 2048
 
 struct oauth_s {
   char *url;
@@ -331,7 +332,7 @@ static int new_token(oauth_t *auth) /* {{{ */
   char assertion[1024];
   char post_data[1024];
   memory_t data;
-  char access_token[GOOGLE_OAUTH_ACCESS_TOKEN_SIZE];
+  char access_token[256];
   cdtime_t expires_in;
   cdtime_t now;
   char curl_errbuf[CURL_ERROR_SIZE];

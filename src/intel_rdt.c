@@ -44,16 +44,6 @@
 
 #define RDT_PLUGIN "intel_rdt"
 
-#define RDT_EVENTS_BASE                                                        \
-  (PQOS_MON_EVENT_L3_OCCUP | PQOS_PERF_EVENT_IPC | PQOS_MON_EVENT_LMEM_BW |    \
-   PQOS_MON_EVENT_TMEM_BW | PQOS_MON_EVENT_RMEM_BW | PQOS_PERF_EVENT_LLC_MISS)
-
-#if PQOS_VERSION >= 40400
-#define RDT_EVENTS (RDT_EVENTS_BASE | PQOS_PERF_EVENT_LLC_REF)
-#else
-#define RDT_EVENTS RDT_EVENTS_BASE
-#endif
-
 #define RDT_MAX_SOCKETS 8
 #define RDT_MAX_SOCKET_CORES 64
 #define RDT_MAX_CORES (RDT_MAX_SOCKET_CORES * RDT_MAX_SOCKETS)
@@ -85,11 +75,6 @@ typedef struct rdt_name_group_s rdt_name_group_t;
 #endif /* LIBPQOS2 */
 
 struct rdt_ctx_s {
-  bool mon_ipc_enabled;
-#if PQOS_VERSION >= 40400
-  bool mon_llc_ref_enabled;
-#endif
-  bool mon_llc_miss_enabled;
   core_groups_list_t cores;
   enum pqos_mon_event events[RDT_MAX_CORES];
   struct pqos_mon_data *pcgroups[RDT_MAX_CORES];
@@ -144,127 +129,50 @@ static void rdt_submit_gauge(const char *cgroup, const char *type,
   plugin_dispatch_values(&vl);
 }
 
-static int rdt_get_value(const struct pqos_mon_data *group,
-                         const enum pqos_mon_event event_id, uint64_t *value) {
-  int ret;
-
-#if PQOS_VERSION >= 40400
-  ret = pqos_mon_get_value(group, PQOS_PERF_EVENT_LLC_REF, value, NULL);
-
-#else
-  const struct pqos_event_values *values = &group->values;
-
-  ret = PQOS_RETVAL_OK;
-
-  switch (event_id) {
-  case PQOS_MON_EVENT_L3_OCCUP:
-    *value = values->llc;
-    break;
-  case PQOS_PERF_EVENT_LLC_MISS:
-    *value = values->llc_misses;
-    break;
-  case PQOS_MON_EVENT_LMEM_BW:
-    *value = values->mbm_local;
-    break;
-  case PQOS_MON_EVENT_TMEM_BW:
-    *value = values->mbm_total;
-    break;
-  case PQOS_MON_EVENT_RMEM_BW:
-#if PQOS_VERSION < 40000
-    if (group->event & (PQOS_MON_EVENT_TMEM_BW | PQOS_MON_EVENT_LMEM_BW))
-      *value = values->mbm_total - values->mbm_local;
-#else
-    *value = values->mbm_remote;
-#endif
-  default:
-    ret = PQOS_RETVAL_ERROR;
-    break;
-  }
-#endif
-
-  if (ret != PQOS_RETVAL_OK)
-    return ret;
-
-  // Apply scale factor
-  if (event_id == PQOS_MON_EVENT_LMEM_BW ||
-      event_id == PQOS_MON_EVENT_TMEM_BW ||
-      event_id == PQOS_MON_EVENT_RMEM_BW) {
-    const struct pqos_monitor *mon = NULL;
-
-    ret = pqos_cap_get_event(g_rdt->pqos_cap, event_id, &mon);
-    if (ret == PQOS_RETVAL_OK && mon->scale_factor != 0)
-      *value = *value * mon->scale_factor;
-  }
-
-  return ret;
-}
-
 static void rdt_submit(const struct pqos_mon_data *group) {
+  const struct pqos_event_values *values = &group->values;
   const char *desc = (const char *)group->context;
   const enum pqos_mon_event events = group->event;
 
-  if (events & PQOS_MON_EVENT_L3_OCCUP) {
-    uint64_t value;
+  if (events & PQOS_MON_EVENT_L3_OCCUP)
+    rdt_submit_gauge(desc, "bytes", "llc", values->llc);
 
-    int ret = rdt_get_value(group, PQOS_MON_EVENT_L3_OCCUP, &value);
-    if (ret == PQOS_RETVAL_OK)
-      rdt_submit_gauge(desc, "bytes", "llc", value);
-  }
-
-  if (events & PQOS_PERF_EVENT_IPC) {
-    double value;
-    int ret = PQOS_RETVAL_OK;
-
-#if PQOS_VERSION >= 40400
-    ret = pqos_mon_get_ipc(group, &value);
-#else
-    value = group->values.ipc;
-#endif
-
-    if (ret == PQOS_RETVAL_OK)
-      rdt_submit_gauge(desc, "ipc", NULL, value);
-  }
-
-#if PQOS_VERSION >= 40400
-  if (events & PQOS_PERF_EVENT_LLC_REF) {
-    uint64_t value;
-
-    int ret = rdt_get_value(group, PQOS_PERF_EVENT_LLC_REF, &value);
-    if (ret == PQOS_RETVAL_OK)
-      rdt_submit_derive(desc, "bytes", "llc_ref", value);
-  }
-#endif
-
-  if (events & PQOS_PERF_EVENT_LLC_MISS) {
-    uint64_t value;
-
-    int ret = rdt_get_value(group, PQOS_PERF_EVENT_LLC_MISS, &value);
-    if (ret == PQOS_RETVAL_OK)
-      rdt_submit_derive(desc, "bytes", "llc_miss", value);
-  }
+  if (events & PQOS_PERF_EVENT_IPC)
+    rdt_submit_gauge(desc, "ipc", NULL, values->ipc);
 
   if (events & PQOS_MON_EVENT_LMEM_BW) {
-    uint64_t value;
+    const struct pqos_monitor *mon = NULL;
 
-    int ret = rdt_get_value(group, PQOS_MON_EVENT_LMEM_BW, &value);
-    if (ret == PQOS_RETVAL_OK)
+    int retval =
+        pqos_cap_get_event(g_rdt->pqos_cap, PQOS_MON_EVENT_LMEM_BW, &mon);
+    if (retval == PQOS_RETVAL_OK) {
+      uint64_t value = values->mbm_local;
+
+      if (mon->scale_factor != 0)
+        value = value * mon->scale_factor;
+
       rdt_submit_derive(desc, "memory_bandwidth", "local", value);
-  }
-
-  if (events & PQOS_MON_EVENT_TMEM_BW) {
-    uint64_t value;
-
-    int ret = rdt_get_value(group, PQOS_MON_EVENT_TMEM_BW, &value);
-    if (ret == PQOS_RETVAL_OK)
-      rdt_submit_derive(desc, "memory_bandwidth", "total", value);
+    }
   }
 
   if (events & PQOS_MON_EVENT_RMEM_BW) {
-    uint64_t value;
+    const struct pqos_monitor *mon = NULL;
 
-    int ret = rdt_get_value(group, PQOS_MON_EVENT_RMEM_BW, &value);
-    if (ret == PQOS_RETVAL_OK)
+    int retval =
+        pqos_cap_get_event(g_rdt->pqos_cap, PQOS_MON_EVENT_RMEM_BW, &mon);
+    if (retval == PQOS_RETVAL_OK) {
+      uint64_t value = values->mbm_remote;
+
+#if PQOS_VERSION < 40000
+      if (events & (PQOS_MON_EVENT_TMEM_BW | PQOS_MON_EVENT_LMEM_BW))
+        value = values->mbm_total - values->mbm_local;
+#endif
+
+      if (mon->scale_factor != 0)
+        value = value * mon->scale_factor;
+
       rdt_submit_derive(desc, "memory_bandwidth", "remote", value);
+    }
   }
 }
 
@@ -273,8 +181,6 @@ static void rdt_dump_cgroups(void) {
   char cores[RDT_MAX_CORES * 4];
 
   if (g_rdt == NULL)
-    return;
-  if (g_rdt->cores.num_cgroups == 0)
     return;
 
   DEBUG(RDT_PLUGIN ": Core Groups Dump");
@@ -304,8 +210,6 @@ static void rdt_dump_ngroups(void) {
   char names[DATA_MAX_NAME_LEN];
 
   if (g_rdt == NULL)
-    return;
-  if (g_rdt->num_ngroups == 0)
     return;
 
   DEBUG(RDT_PLUGIN ": Process Names Groups Dump");
@@ -606,57 +510,7 @@ static void rdt_free_ngroups(rdt_ctx_t *rdt) {
 
   rdt->num_ngroups = 0;
 }
-#endif /* LIBPQOS2 */
 
-/*
- * NAME
- *   rdt_config_events
- *
- * DESCRIPTION
- *   Configure available monitoring events
- *
- * PARAMETERS
- *   `rdt`       Pointer to rdt context
- *
- * RETURN VALUE
- *  0 on success. Negative number on error.
- */
-static int rdt_config_events(rdt_ctx_t *rdt) {
-  enum pqos_mon_event events = 0;
-
-  /* Get all available events on this platform */
-  for (unsigned i = 0; i < rdt->cap_mon->u.mon->num_events; i++)
-    events |= rdt->cap_mon->u.mon->events[i].type;
-  events &= RDT_EVENTS;
-
-  /* IPC monitoring is disabled */
-  if (!rdt->mon_ipc_enabled)
-    events &= ~(PQOS_PERF_EVENT_IPC);
-
-#if PQOS_VERSION >= 40400
-  /* LLC references monitoring is disabled */
-  if (!rdt->mon_llc_ref_enabled)
-    events &= ~(PQOS_PERF_EVENT_LLC_REF);
-#endif
-
-  /* LLC misses monitoring is disabled */
-  if (!rdt->mon_llc_miss_enabled)
-    events &= ~(PQOS_PERF_EVENT_LLC_MISS);
-
-  DEBUG(RDT_PLUGIN ": Available events to monitor: %#x", events);
-
-  for (size_t i = 0; i < rdt->cores.num_cgroups; i++) {
-    rdt->events[i] = events;
-  }
-#ifdef LIBPQOS2
-  for (size_t i = 0; i < rdt->num_ngroups; i++) {
-    rdt->ngroups[i].events = events;
-  }
-#endif /* LIBPQOS2 */
-  return 0;
-}
-
-#ifdef LIBPQOS2
 /*
  * NAME
  *   rdt_config_ngroups
@@ -673,6 +527,7 @@ static int rdt_config_events(rdt_ctx_t *rdt) {
  */
 static int rdt_config_ngroups(rdt_ctx_t *rdt, const oconfig_item_t *item) {
   int n = 0;
+  enum pqos_mon_event events = 0;
 
   if (item == NULL) {
     DEBUG(RDT_PLUGIN ": ngroups_config: Invalid argument.");
@@ -720,6 +575,14 @@ static int rdt_config_ngroups(rdt_ctx_t *rdt, const oconfig_item_t *item) {
     return -EINVAL;
   }
 
+  /* Get all available events on this platform */
+  for (unsigned i = 0; i < rdt->cap_mon->u.mon->num_events; i++)
+    events |= rdt->cap_mon->u.mon->events[i].type;
+
+  events &= ~(PQOS_PERF_EVENT_LLC_MISS);
+
+  DEBUG(RDT_PLUGIN ": Available events to monitor: %#x", events);
+
   rdt->num_ngroups = n;
   for (int i = 0; i < n; i++) {
     for (int j = 0; j < i; j++) {
@@ -731,6 +594,8 @@ static int rdt_config_ngroups(rdt_ctx_t *rdt, const oconfig_item_t *item) {
         return -EINVAL;
       }
     }
+
+    rdt->ngroups[i].events = events;
 
 #if PQOS_VERSION >= 40600
     /* no op: memory will be allocated by pqos_mon_start_pids(). */
@@ -913,7 +778,7 @@ cleanup:
  * RETURN VALUE
  *  0 on success. Negative number on error.
  */
-static int read_pids_data() {
+static int read_pids_data(void) {
 
   if (0 == g_rdt->num_ngroups) {
     DEBUG(RDT_PLUGIN ": read_pids_data: not configured - PIDs read skipped");
@@ -993,7 +858,7 @@ groups_refresh:
  * DESCRIPTION
  *   Initialize pids monitoring for all name groups
  */
-static void rdt_init_pids_monitoring() {
+static void rdt_init_pids_monitoring(void) {
   for (size_t group_idx = 0; group_idx < g_rdt->num_ngroups; group_idx++) {
     /*
      * Each group must have not-null proc_pids array.
@@ -1109,6 +974,7 @@ static int rdt_is_core_id_valid(unsigned int core_id) {
 
 static int rdt_config_cgroups(oconfig_item_t *item) {
   size_t n = 0;
+  enum pqos_mon_event events = 0;
 
   if (config_cores_parse(item, &g_rdt->cores) < 0) {
     rdt_free_cgroups();
@@ -1143,8 +1009,15 @@ static int rdt_config_cgroups(oconfig_item_t *item) {
          ": No core groups configured. Default core groups created.");
   }
 
+  /* Get all available events on this platform */
+  for (unsigned int i = 0; i < g_rdt->cap_mon->u.mon->num_events; i++)
+    events |= g_rdt->cap_mon->u.mon->events[i].type;
+
+  events &= ~(PQOS_PERF_EVENT_LLC_MISS);
+
   DEBUG(RDT_PLUGIN ": Number of cores in the system: %u",
         g_rdt->pqos_cpu->num_cores);
+  DEBUG(RDT_PLUGIN ": Available events to monitor: %#x", events);
 
   g_rdt->cores.num_cgroups = n;
   for (int i = 0; i < n; i++) {
@@ -1158,6 +1031,8 @@ static int rdt_config_cgroups(oconfig_item_t *item) {
         return -EINVAL;
       }
     }
+
+    g_rdt->events[i] = events;
 
 #if PQOS_VERSION >= 40600
     /* no op: memory will be allocated by pqos_mon_start_cores(). */
@@ -1191,9 +1066,6 @@ static int rdt_preinit(void) {
     ERROR(RDT_PLUGIN ": Failed to allocate memory for rdt context.");
     return -ENOMEM;
   }
-
-  /* IPC monitoring is enabled by default */
-  g_rdt->mon_ipc_enabled = 1;
 
   struct pqos_config pqos = {.fd_log = -1,
                              .callback_log = rdt_pqos_log,
@@ -1288,6 +1160,9 @@ static int rdt_config(oconfig_item_t *ci) {
          */
         return 0;
 
+#if COLLECT_DEBUG
+      rdt_dump_cgroups();
+#endif /* COLLECT_DEBUG */
     } else if (strncasecmp("Processes", child->key,
                            (size_t)strlen("Processes")) == 0) {
 #ifdef LIBPQOS2
@@ -1315,37 +1190,23 @@ static int rdt_config(oconfig_item_t *ci) {
          */
         return 0;
 
+#if COLLECT_DEBUG
+      rdt_dump_ngroups();
+#endif /* COLLECT_DEBUG */
 #else  /* !LIBPQOS2 */
       ERROR(RDT_PLUGIN ": Configuration parameter \"%s\" not supported, please "
                        "recompile collectd with libpqos version 2.0 or newer.",
             child->key);
 #endif /* LIBPQOS2 */
-    } else if (strcasecmp("MonIPCEnabled", child->key) == 0) {
-      cf_util_get_boolean(child, &g_rdt->mon_ipc_enabled);
-#if PQOS_VERSION >= 40400
-    } else if (strcasecmp("MonLLCRefEnabled", child->key) == 0) {
-      cf_util_get_boolean(child, &g_rdt->mon_llc_ref_enabled);
-#endif
-    } else if (strcasecmp("MonLLCMissEnabled", child->key) == 0) {
-      cf_util_get_boolean(child, &g_rdt->mon_llc_miss_enabled);
     } else {
       ERROR(RDT_PLUGIN ": Unknown configuration parameter \"%s\".", child->key);
     }
   }
 
-  rdt_config_events(g_rdt);
-
-#if COLLECT_DEBUG
-  rdt_dump_cgroups();
-#ifdef LIBPQOS2
-  rdt_dump_ngroups();
-#endif /* LIBPQOS2 */
-#endif /* COLLECT_DEBUG */
-
   return 0;
 }
 
-static int read_cores_data() {
+static int read_cores_data(void) {
 
   if (0 == g_rdt->cores.num_cgroups) {
     DEBUG(RDT_PLUGIN ": read_cores_data: not configured - Cores read skipped");
@@ -1396,7 +1257,7 @@ static int rdt_read(__attribute__((unused)) user_data_t *ud) {
   return 0;
 }
 
-static void rdt_init_cores_monitoring() {
+static void rdt_init_cores_monitoring(void) {
   for (size_t i = 0; i < g_rdt->cores.num_cgroups; i++) {
     core_group_t *cg = g_rdt->cores.cgroups + i;
 
