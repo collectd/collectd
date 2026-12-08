@@ -1,0 +1,57 @@
+name: Semantic Release
+
+on:
+  # To manually trigger a release from the collectd-5.12 branch:
+  #   gh workflow run semantic-release.yml --ref collectd-5.12
+  # To preview the next release without tagging or publishing anything:
+  #   gh workflow run semantic-release.yml --ref collectd-5.12 -f dry_run=true
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: determine the next version and release notes, but don't release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Semantic Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COLLECTD_BOT_TOKEN }}
+          ref: collectd-5.12
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install Semantic Release and plugins
+        run: |
+          npm install --no-save \
+            semantic-release \
+            @bobvanderlinden/semantic-release-pull-request-analyzer \
+            @semantic-release/release-notes-generator \
+            @semantic-release/changelog \
+            @semantic-release/exec \
+            @semantic-release/git \
+            @semantic-release/github
+
+      - name: Run Semantic Release
+        run: |
+          args=(--branches collectd-5.12)
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          npx semantic-release "${args[@]}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
