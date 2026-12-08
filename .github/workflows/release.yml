@@ -17,6 +17,7 @@ jobs:
     container: collectd/ci:debian12
     steps:
     - uses: actions/checkout@v4
+    - run: git config --global --add safe.directory "$(pwd)"
     - name: Generate configure script
       run: ./build.sh
     - name: Run configure script
