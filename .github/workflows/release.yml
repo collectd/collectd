@@ -17,10 +17,6 @@ jobs:
     container: collectd/ci:debian12
     steps:
     - uses: actions/checkout@v4
-    - run: |
-        git config --global --add safe.directory "$(pwd)"
-        git submodule init -- opentelemetry-proto
-        git submodule update -- opentelemetry-proto
     - name: Generate configure script
       run: ./build.sh
     - name: Run configure script

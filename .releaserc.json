@@ -16,6 +16,30 @@
         }
       }
     ],
+    "@semantic-release/release-notes-generator",
+    [
+      "@semantic-release/changelog",
+      {
+        "changelogFile": "ChangeLog"
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "sed -i -E 's/DEFAULT_VERSION=\".*\"/DEFAULT_VERSION=\"${nextRelease.version}\"/' version-gen.sh && sed -i -E 's/^Version:[[:space:]]+.*/Version:\t${nextRelease.version}/' contrib/redhat/collectd.spec"
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "ChangeLog",
+          "version-gen.sh",
+          "contrib/redhat/collectd.spec"
+        ],
+        "message": "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
+      }
+    ],
     "@semantic-release/github"
   ]
 }
