@@ -1,3 +1,339 @@
+2026-12-08, Version 5.13.0
+	* collectd: Improve SIGCHLD signal handling. Thanks to Edgar Fuß.
+	  #3526
+	* libcollectdclient: Don't initialize a char with 0xF8. Thanks to
+	  Florian Forster. #3558
+	* collectd: The "-t" command-line test option has been fixed. Thanks
+	  to Takuro Ashie. #3793
+	* collectd: Fix compiler warnings with strict GCC checks. Thanks to
+	  Eero Tamminen. #3917
+	* collectd: Install dummy SIGPIPE handler instead of ignoring signal.
+	  Thanks to Edgar Fuß. #3954
+	* collectd: Add scalloc() memory allocator. Thanks to Eero Tamminen.
+	  #4014
+	* oauth: Increase buffer size for OAuth access token. Thanks to Tony
+	  Pellegrino. #4037
+	* collectd: Fix metric drop probability calculation. Thanks to Carlos
+	  Peón. #4062
+	* collectd: Fix metric dispatch for composite data sources. Thanks to
+	  Paul. #4069
+	* collectd: Pass precise size of struct sockaddr to getnameinfo() on
+	  NetBSD. Thanks to Dan C. #4072
+	* collectd: Fix glibc feature macro handling for timegm(). Thanks to
+	  Florian Weimer. #4106
+	* collectd: Add Valgrind suppression for libvirt memory leak. Thanks
+	  to Florian Forster. #4155
+	* curl_stats: Fix compatibility with newer versions of libcurl.
+	  Thanks to Florian Forster. #4156
+	* collectd: Notify systemd/upstart when daemon initialization is
+	  complete. Thanks to Florian Forster. #4164
+	* collectd: Add unit tests for cmd_parse_putval. Thanks to Florian
+	  Forster. #4205
+	* collectd: Fix GaugeInc resetting to NaN instead of zero. Thanks to
+	  Slack2450. #4337
+	* collectd: Fix memory leak in plugin_register_cache_event(). Thanks
+	  to Anton Moryakov. #4362
+	* libcollectdclient: Fix memory handling in lcc_receive(). Thanks to
+	  Matwey V. Kornilov. #4381
+	* amqp plugin: Fix compiler warnings. Thanks to Matthias Runge. #4111
+	* amqp plugin: Change queue drop log level from DEBUG to WARNING.
+	  Thanks to Colin Sibbitt. #4138
+	* amqp1 plugin: Fix send queue documentation formatting. Thanks to
+	  Matthias Runge. #3998
+	* apache plugin: Fix anonymous connection_state pointer. Thanks to
+	  Ismael Puerto. #4035
+	* apache plugin: Count lighttpd response-end scoreboard entries.
+	  Thanks to Darkdi. #4411
+	* apple_sensors plugin: Use IOMainPort over deprecated IOMasterPort
+	  on macOS. Thanks to Charlie Caviness. #4025
+	* bind plugin: Fix compiler warning for variable used only in DEBUG()
+	  calls. Thanks to Eero Tamminen. #4306
+	* connectivity plugin: Add DispatchValues option to report link state
+	  as a metric. Thanks to David Woodhouse. #4449
+	* cpufreq plugin: Dynamically allocate frequency table based on
+	  time_in_state. Thanks to Yihua Zhang. #4108
+	* csv plugin: Allow custom date format in generated CSV files. Thanks
+	  to Francisco Javier Márquez. #4041
+	* curl plugin: Fix compiler error in curl_easy_setopt with newer
+	  libcurl. Thanks to Sudip Mukherjee. #4372
+	* curl_json plugin: Recreate easy handles after resolve failures.
+	  Thanks to Aviv Daum, Florian Forster. #4399
+	* disk plugin: Add disk utilization metrics. Thanks to Marek Becka.
+	  #3967
+	* disk plugin: Add /proc/diskstats fields 15 to 20 on Linux. Thanks
+	  to Yihua Zhang. #4242
+	* disk plugin: Build disk_submit_single on Linux only. Thanks to
+	  Florian Forster. #4248
+	* disk plugin: Add configuration options for diskstats fields 15 to
+	  20. Thanks to Yihua Zhang. #4256
+	* dpdkstat plugin: Check return value of rte_eth_link_get_nowait().
+	  Thanks to Matwey V. Kornilov. #4383
+	* dpdkstat plugin: Preserve const-correctness when calling strrchr().
+	  Thanks to Hector Cao. #4404
+	* epics plugin: New plugin to collect data from EPICS Channel Access
+	  has been added. Thanks to Matwey V. Kornilov. #4022
+	* epics plugin: Fix potential deadlock in handle_label_event. Thanks
+	  to Matwey V. Kornilov. #4281
+	* exec plugin: Fix race conditions between worker threads and daemon
+	  shutdown. Thanks to Alexander Mezin. #4417
+	* gmond plugin: Include <ganglia.h> explicitly. Thanks to Florian
+	  Forster. #4167
+	* grpc plugin: Fix server-side memory leak. Thanks to Corubba. #4407
+	* grpc plugin: Add support for UNIX domain sockets. Thanks to
+	  Corubba. #4408
+	* hugepages plugin: Skip write-only sysfs files. Thanks to Yadnesh
+	  Kulkarni. #4091
+	* infiniband plugin: Add missing commas in type definitions. Thanks
+	  to Nathan Ward. #3832
+	* intel_pmu plugin: Update to newer libjevents library. Thanks to
+	  Kamil Wiatrowski. #3775
+	* intel_rdt plugin: Metric improvements and cleanups. Thanks to
+	  Aleksandr Sinx. #3774
+	* intel_rdt plugin: Fix compilation with libpqos < 2.0. Thanks to
+	  Elfie Smelfie. #3950
+	* intel_rdt plugin: Add support for LLC references monitoring. Thanks
+	  to Aleksandr Sinx. #4136
+	* intel_rdt plugin: Fix compilation with libpqos < 4.4. Thanks to
+	  Florian Forster. #4154
+	* intel_rdt plugin: Use pqos_mon_start_pids2() when available. Thanks
+	  to Florian Forster. #4161
+	* intel_rdt plugin: Add support for LLC misses monitoring. Thanks to
+	  Aleksandr Sinx. #4296
+	* intel_rdt plugin: Support 6-argument pqos_mon_start_cores() in
+	  libpqos >= 7.0.0. Thanks to Florian Forster. #4448
+	* interface plugin: Reorder implementations to prefer kstat over
+	  getifaddrs on Solaris. Thanks to Florian Forster. #4247
+	* logparser plugin: Add NULL check for message severity. Thanks to
+	  Anton Moryakov. #4363
+	* lua plugin: Use global mutex when invoking Lua API. Thanks to
+	  Kentaro Hayashi. #3777
+	* lua plugin: Automatically detect LuaJIT. Thanks to Kentaro Hayashi.
+	  #3778
+	* lua plugin: Add missing callback registrations. Thanks to Kentaro
+	  Hayashi. #3779
+	* lua plugin: Add missing notification callback. Thanks to Kentaro
+	  Hayashi. #4235
+	* lua plugin: Add missing test cases for callback registrations.
+	  Thanks to Kentaro Hayashi. #4238
+	* lua plugin: Use lua_tonumber to support 32-bit platforms. Thanks to
+	  Gucci On Fleek. #4369
+	* mdevents plugin: Fix table formatting in mdadm events. Thanks to
+	  Dominik Matus. #4078
+	* memory plugin: Do not account reclaimable slab memory as used.
+	  Thanks to Martin Dubovec. #3880
+	* memory plugin: Report MemAvailable when present in Linux meminfo.
+	  Thanks to Riham Selim. #3916
+	* memory plugin: Report laundry and user_wire pages on FreeBSD.
+	  Thanks to François Charlier. #3962
+	* memory plugin: Support ValuesPercentage when available memory is
+	  missing. Thanks to Yihua Zhang. #4279
+	* mmc plugin: New plugin for MMC/eMMC hardware diagnostics has been
+	  added. Thanks to Florian Eckert. #3887
+	* mmc plugin: Add vendor-specific and generic MMC data sources.
+	  Thanks to Heiner Neubert. #4006
+	* mmc plugin: Cache open file descriptors to block devices. Thanks to
+	  Heiner Neubert. #4053
+	* modbus plugin: Add support for double precision floating-point
+	  values. Thanks to Laura. #4009
+	* mqtt plugin: Fix off-by-one error in published message length.
+	  Thanks to Heiner Neubert. #4005
+	* mqtt plugin: Support plain text and JSON notification formats.
+	  Thanks to Mark Ferry. #4379
+	* mqtt plugin: Reject truncated PLAIN notification buffers. Thanks to
+	  Daniel Pawlik. #4418
+	* mysql plugin: Add questions metric. Thanks to Lurkr. #4130
+	* mysql plugin: Fix incorrect WSREP/Galera metric types. Thanks to
+	  Florian Forster. #4184
+	* nagios plugin: Add support for performance data. Thanks to Fabien
+	  Wernli. #3879
+	* netlink plugin: Remove REG_NOERROR compatibility macro. Thanks to
+	  Fabrice Fontaine. #3569
+	* netlink plugin: Properly initialize test structures. Thanks to
+	  Florian Forster. #4165
+	* network plugin: Keep forwarding when DNS re-resolution fails.
+	  Thanks to Zebra Purring. #4402
+	* network plugin: Validate pkg_length in parse_part_number() to
+	  prevent out-of-bounds reads. Thanks to Florian Forster. #4434
+	* network plugin: Add regression tests for parse_part_number() length
+	  validation. Thanks to Matthias Runge. #4441
+	* nginx plugin: Add support for UNIX domain sockets. Thanks to Bas
+	  Stottelaar. #3884
+	* nut plugin: Expose real power metrics. Thanks to Bas Stottelaar.
+	  #3889
+	* nut plugin: Fix port and answer_num data types. Thanks to Jim
+	  Klimov. #4043
+	* nut plugin: Improve error handling for faulty libupsclient
+	  versions. Thanks to Florian Forster. #4169
+	* olsrd plugin: Fix average metric calculations for topology and
+	  route. Thanks to Pierre Melange. #4414
+	* ovs_events plugin: Fix unreleased mutex lock. Thanks to Jenny
+	  Cheung. #3903
+	* ovs_stats plugin: Use derive_t instead of int for port statistics.
+	  Thanks to Antti Nykänen. #3955
+	* perl plugin: Fix Clang compilation warning. Thanks to Jaime van der
+	  Spek. #4309
+	* pf plugin: Add libpfctl support for modern FreeBSD PF. Thanks to
+	  Brad Davis. #4148
+	* ping plugin: Retry ping_host_add periodically on resolution
+	  failure. Thanks to TOT303. #4410
+	* ping plugin: Fix use-after-free when re-resolving unreachable
+	  hosts. Thanks to Nicolas Roche. #4438
+	* processes plugin: Compare PID and process start time to avoid
+	  immediate PID reuse issues on Linux. Thanks to Wojciech Nowak.
+	  #3773
+	* processes plugin: Add contextswitches option and optimize
+	  /proc/stat reading. Thanks to Yihua Zhang. #4113
+	* processes plugin: Do not post metrics from processes that are not
+	  running. Thanks to Songfa Zhong. #4121
+	* processes plugin: Fix documentation typo. Thanks to May Li. #4135
+	* processes plugin: Preserve const-correctness for pointers assigned
+	  from strstr(). Thanks to Hector Cao. #4405
+	* procevent plugin: Remove flexible array member to fix compiler
+	  warning. Thanks to Florian Forster. #4172
+	* python plugin: Fix compile-time deprecation warnings on newer
+	  Python. Thanks to Paul. #3886
+	* python plugin: Fix build failure with Python 3.11. Thanks to Đỗ
+	  Ngọc Đông. #4052
+	* python plugin: Use PyConfig to set argv on Python 3.11+. Thanks to
+	  Florian Forster. #4160
+	* ras plugin: New plugin for Machine Check Errors (MCE) via RAS has
+	  been added. Thanks to Paweł Żak. #3772
+	* ras plugin: Clean up unused header includes. Thanks to Florian
+	  Forster. #4276
+	* redfish plugin: Enable libredfish debug logging when collectd debug
+	  mode is active. Thanks to Mathieu Stoffel. #3907
+	* smart plugin: Fix smart_test on big-endian architectures. Thanks to
+	  Bernd Zeimetz. #3799
+	* smart plugin: Use namespace ID 0 for Identify Controller and
+	  allocate 4K buffers to prevent NVMe stack corruption. Thanks to
+	  Rinat Ibragimov, Florian Forster. #3974
+	* smart plugin: Check udev_enumerate_scan_devices() return value and
+	  unify log messages. Thanks to Florian Eckert. #3984
+	* smart plugin: Fix stack smashing when reading NVMe SMART logs.
+	  Thanks to Florian Forster. #4430
+	* snmp plugin: Add support for SHA224, SHA256, SHA384, and SHA512
+	  authentication. Thanks to Graham Leggett. #3935
+	* snmp plugin: Remove obsolete DES encryption support. Thanks to
+	  Matthias Runge. #3946
+	* snmp plugin: Remove deprecated DES debug output. Thanks to Yang Xu.
+	  #4385
+	* snmp plugin: Support augmenting tables with differing index depths
+	  by matching OID suffix prefixes. Thanks to Christian Ekstam,
+	  Florian Forster. #4388
+	* statsd plugin: Add CounterGauge configuration option. Thanks to
+	  Dave Tucker. #3914
+	* swap plugin: Remove redundant call to swap_submit_usage(). Thanks
+	  to Viking Expat. #4141
+	* threshold plugin: Fix segfault on empty threshold configuration.
+	  Thanks to Pavel Supikov. #3926
+	* ubi plugin: Add bad block percentage calculation. Thanks to Florian
+	  Eckert. #3864
+	* virt plugin: Add hugetlb_ metrics. Thanks to Elfie Smelfie. #3948
+	* virt plugin: Fix compilation and compatibility with OpenStack
+	  Wallaby and newer. Thanks to Matthias Runge. #4011
+	* virt plugin: Drop unused attribute for virt_eventloop_timeout_cb.
+	  Thanks to Matwey V. Kornilov. #4382
+	* virt plugin: Fix -Wunused-but-set-variable compiler warning on GCC
+	  14+. Thanks to Sergio Durigan Junior. #4403
+	* vmem plugin: Add pgscan_* metrics on Linux. Thanks to Yihua Zhang.
+	  #4093
+	* vmem plugin: Add pgrefill_* metrics on Linux. Thanks to Yihua
+	  Zhang. #4116
+	* write_homeassistant plugin: New plugin publishing metrics as Home
+	  Assistant MQTT discovery sensors has been added. Thanks to David
+	  Woodhouse. #4450
+	* write_influxdb_udp plugin: Build InfluxDB points outside of mutex
+	  lock. Thanks to Carlos Peón. #3571
+	* write_influxdb_udp plugin: Add TimePrecision configuration option.
+	  Thanks to Carlos Peón. #3867
+	* write_influxdb_udp plugin: Support multiple Server configuration
+	  entries. Thanks to Paul. #3910
+	* write_influxdb_udp plugin: Performance and configuration
+	  improvements. Thanks to Matwey V. Kornilov. #3938
+	* write_influxdb_udp plugin: Add configuration option to write
+	  metadata. Thanks to Carlos Peón. #4063
+	* write_influxdb_udp plugin: Evaluate buffer flush condition against
+	  oldest value. Thanks to Carlos Peón. #4065
+	* write_mongodb plugin: Fix format truncation compiler errors. Thanks
+	  to Florian Forster. #4158
+	* write_prometheus plugin: Fix compilation failure. Thanks to
+	  Matthias Runge. #4015
+	* write_prometheus plugin: Allow Alertmanager correlation and
+	  resolve, and handle colons in metadata names. Thanks to Carlos
+	  Peón. #4056
+	* write_prometheus plugin: Avoid using AI_ADDRCONFIG when resolving
+	  bind address. Thanks to Michał Janiszewski. #4153
+	* write_prometheus plugin: Avoid potential data race when accessing
+	  metrics. Thanks to Steve Gilbert. #4341
+	* write_redis plugin: Clean up allocated fields in wr_config_free().
+	  Thanks to Florian Forster. #4260
+	* write_riemann plugin: Terminate riemann_event_set arguments with
+	  RIEMANN_EVENT_FIELD_NONE. Thanks to Florian Forster. #4232
+	* write_stackdriver plugin: Fix a memory leak. Thanks to Anthony
+	  Grueschow. #4101
+	* write_syslog plugin: Fix memory leak in configuration parser.
+	  Thanks to Anton Moryakov. #4361
+	* Documentation: Avoid problematic language in documentation and
+	  comments. Thanks to Matthias Runge. #3560
+	* collection3: Fix CGI parameter handling. Thanks to Kentaro Hayashi.
+	  #3840
+	* Build system: Correct library link flags for various plugins.
+	  Thanks to Craig Gowing. #3874
+	* contrib/redhat: Specfile updates. Thanks to Fabien Wernli. #3878
+	* Build system: Fix libredfish CPPFLAGS typo in configure.ac. Thanks
+	  to Mathieu Stoffel. #3901
+	* Documentation: Convert coding style guide from wiki to Markdown.
+	  Thanks to Erik Westrup. #3930
+	* Build system: Use correct path for libgcrypt-config. Thanks to
+	  Michael Furlong. #4008
+	* Build system: Define PREFIX in config.h. Thanks to Uwe Storbeck.
+	  #4019
+	* Documentation: Correct description of FQDNLookup in collectd.conf
+	  manpage. Thanks to D. Bionade. #4020
+	* contrib: Update format of contrib/snmp-data.conf. Thanks to Vít
+	  Kabele. #4023
+	* Build system: Fix duplicate datarootdir in build.sh. Thanks to
+	  Raven Wiggle. #4024
+	* contrib/redhat: Require systemd-devel to build SMART plugin in RPM
+	  specfile. Thanks to Steve Traylen. #4045
+	* contrib: Add exec-borg backup monitoring script. Thanks to Saurabh
+	  Deorah. #4073
+	* Build system: Fix MD5 compilation issues with newer OpenSSL. Thanks
+	  to Walter Doekes. #4086
+	* Documentation: Rename README to README.md and add table of
+	  contents. Thanks to Adam Jovanovic. #4115
+	* contrib: Add PostgreSQL database creation script with table layout.
+	  Thanks to Georg Schönberger. #4139
+	* contrib/redhat: Specfile fixes. Thanks to Steve Traylen. #4143
+	* Documentation: Update README.md. Thanks to Leaves Mountains. #4145
+	* Build system: Improve error reporting when virt plugin cannot be
+	  built. Thanks to Florian Forster. #4178
+	* Documentation: Document pull request labels in CONTRIBUTING.md.
+	  Thanks to Florian Forster. #4234
+	* Build system: Fix gRPC build in configure.ac. Thanks to Fabrice
+	  Fontaine. #4249
+	* Documentation: Update README.md. Thanks to Leaves Mountains. #4318
+	* Documentation: Add MariaDB documentation in README.md. Thanks to
+	  Robert Silén. #4329
+	* Build system: Fix protoc version check in configure.ac. Thanks to
+	  James Hilliard. #4332
+	* Build system: Update GitHub Actions artifact upload action. Thanks
+	  to Matwey V. Kornilov. #4342
+	* Documentation: Update DPDK documentation links. Thanks to Seadog.
+	  #4354
+	* Build system: Use pkg-config to locate libgcrypt. Thanks to Andrew
+	  Sampson. #4355
+	* Build system: Fix gRPC build flags. Thanks to Martin Heinemann.
+	  #4386
+	* Build system: Honour runstatedir in configure. Thanks to Colin
+	  Watson. #4394
+	* Build system: Assorted configure and Makefile fixes. Thanks to
+	  Matthias Runge. #4419
+	* Documentation: Add openSUSE package names to README.md. Thanks to
+	  Avinesh Kumar. #4420
+	* Documentation: Document target branches for collectd 5 (v5/main)
+	  and collectd 6 (main). Thanks to Florian Forster. #4463
+
 2020-09-03, Version 5.12.0
 	* varnish plugin: Added varnish 6 support. Thanks to Charly Koza, Ismael
 	  Puerto. #3445
