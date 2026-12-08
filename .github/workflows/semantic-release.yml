@@ -20,6 +20,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
+          token: ${{ secrets.COLLECTD_BOT_TOKEN }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -32,6 +33,10 @@ jobs:
           npm install --no-save \
             semantic-release \
             @bobvanderlinden/semantic-release-pull-request-analyzer \
+            @semantic-release/release-notes-generator \
+            @semantic-release/changelog \
+            @semantic-release/exec \
+            @semantic-release/git \
             @semantic-release/github
 
       - name: Run Semantic Release
