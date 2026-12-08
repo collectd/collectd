@@ -15,16 +15,15 @@
 	  Pellegrino. #4037
 	* collectd: Fix metric drop probability calculation. Thanks to Carlos
 	  Peón. #4062
-	* collectd: Fix metric dispatch for composite data sources. Thanks to
-	  Paul. #4069
 	* collectd: Pass precise size of struct sockaddr to getnameinfo() on
 	  NetBSD. Thanks to Dan C. #4072
 	* collectd: Fix glibc feature macro handling for timegm(). Thanks to
 	  Florian Weimer. #4106
 	* collectd: Add Valgrind suppression for libvirt memory leak. Thanks
 	  to Florian Forster. #4155
-	* curl_stats: Fix compatibility with newer versions of libcurl.
-	  Thanks to Florian Forster. #4156
+	* curl_stats: Fix compatibility with newer versions of libcurl. This
+	  affects the curl, curl_json, curl_xml and write_http plugins. Thanks
+	  to Florian Forster. #4156
 	* collectd: Notify systemd/upstart when daemon initialization is
 	  complete. Thanks to Florian Forster. #4164
 	* collectd: Add unit tests for cmd_parse_putval. Thanks to Florian
@@ -33,21 +32,23 @@
 	  Slack2450. #4337
 	* collectd: Fix memory leak in plugin_register_cache_event(). Thanks
 	  to Anton Moryakov. #4362
-	* libcollectdclient: Fix memory handling in lcc_receive(). Thanks to
-	  Matwey V. Kornilov. #4381
+	* libcollectdclient: Fix a compiler warning in lcc_receive(). Thanks
+	  to Matwey V. Kornilov. #4381
+	* format_json: Allow Alertmanager correlation and resolve, and handle
+	  colons in metadata names. Thanks to Carlos Peón. #4056
 	* amqp plugin: Fix compiler warnings. Thanks to Matthias Runge. #4111
 	* amqp plugin: Change queue drop log level from DEBUG to WARNING.
 	  Thanks to Colin Sibbitt. #4138
 	* amqp1 plugin: Fix send queue documentation formatting. Thanks to
 	  Matthias Runge. #3998
-	* apache plugin: Fix anonymous connection_state pointer. Thanks to
-	  Ismael Puerto. #4035
 	* apache plugin: Count lighttpd response-end scoreboard entries.
 	  Thanks to Darkdi. #4411
 	* apple_sensors plugin: Use IOMainPort over deprecated IOMasterPort
 	  on macOS. Thanks to Charlie Caviness. #4025
 	* bind plugin: Fix compiler warning for variable used only in DEBUG()
 	  calls. Thanks to Eero Tamminen. #4306
+	* capabilities plugin: Fix returning a pointer to an out-of-scope
+	  variable. Thanks to Ismael Puerto. #4035
 	* connectivity plugin: Add DispatchValues option to report link state
 	  as a metric. Thanks to David Woodhouse. #4449
 	* cpufreq plugin: Dynamically allocate frequency table based on
@@ -56,8 +57,9 @@
 	  to Francisco Javier Márquez. #4041
 	* curl plugin: Fix compiler error in curl_easy_setopt with newer
 	  libcurl. Thanks to Sudip Mukherjee. #4372
-	* curl_json plugin: Recreate easy handles after resolve failures.
-	  Thanks to Aviv Daum, Florian Forster. #4399
+	* curl, curl_json, curl_jolokia and curl_xml plugins: Recreate easy
+	  handles after resolve failures. Thanks to Aviv Daum, Florian
+	  Forster. #4399
 	* disk plugin: Add disk utilization metrics. Thanks to Marek Becka.
 	  #3967
 	* disk plugin: Add /proc/diskstats fields 15 to 20 on Linux. Thanks
@@ -166,12 +168,14 @@
 	  versions. Thanks to Florian Forster. #4169
 	* olsrd plugin: Fix average metric calculations for topology and
 	  route. Thanks to Pierre Melange. #4414
-	* ovs_events plugin: Fix unreleased mutex lock. Thanks to Jenny
-	  Cheung. #3903
 	* ovs_stats plugin: Use derive_t instead of int for port statistics.
 	  Thanks to Antti Nykänen. #3955
+	* ovs_stats plugin: Fix removing interfaces from the interface list.
+	  Thanks to Pavel Supikov. #3926
 	* perl plugin: Fix Clang compilation warning. Thanks to Jaime van der
 	  Spek. #4309
+	* perl plugin: Fix unreleased mutex lock on allocation failure. Thanks
+	  to Jenny Cheung. #3903
 	* pf plugin: Add libpfctl support for modern FreeBSD PF. Thanks to
 	  Brad Davis. #4148
 	* ping plugin: Retry ping_host_add periodically on resolution
@@ -211,6 +215,9 @@
 	  unify log messages. Thanks to Florian Eckert. #3984
 	* smart plugin: Fix stack smashing when reading NVMe SMART logs.
 	  Thanks to Florian Forster. #4430
+	* smart plugin: Honor the "Disk" ignore list for disks without a
+	  serial number when "UseSerial" is enabled. Thanks to Steve Gilbert.
+	  #4341
 	* snmp plugin: Add support for SHA224, SHA256, SHA384, and SHA512
 	  authentication. Thanks to Graham Leggett. #3935
 	* snmp plugin: Remove obsolete DES encryption support. Thanks to
@@ -220,12 +227,12 @@
 	* snmp plugin: Support augmenting tables with differing index depths
 	  by matching OID suffix prefixes. Thanks to Christian Ekstam,
 	  Florian Forster. #4388
+	* snmp plugin: Fix compilation with a net-snmp library built without
+	  MD5 support. Thanks to Walter Doekes. #4086
 	* statsd plugin: Add CounterGauge configuration option. Thanks to
 	  Dave Tucker. #3914
 	* swap plugin: Remove redundant call to swap_submit_usage(). Thanks
 	  to Viking Expat. #4141
-	* threshold plugin: Fix segfault on empty threshold configuration.
-	  Thanks to Pavel Supikov. #3926
 	* ubi plugin: Add bad block percentage calculation. Thanks to Florian
 	  Eckert. #3864
 	* virt plugin: Add hugetlb_ metrics. Thanks to Elfie Smelfie. #3948
@@ -239,6 +246,8 @@
 	  #4093
 	* vmem plugin: Add pgrefill_* metrics on Linux. Thanks to Yihua
 	  Zhang. #4116
+	* write_graphite plugin: Fix the duration reported in the "Connection
+	  closed" log message. Thanks to Paul. #4069
 	* write_homeassistant plugin: New plugin publishing metrics as Home
 	  Assistant MQTT discovery sensors has been added. Thanks to David
 	  Woodhouse. #4450
@@ -258,13 +267,8 @@
 	  to Florian Forster. #4158
 	* write_prometheus plugin: Fix compilation failure. Thanks to
 	  Matthias Runge. #4015
-	* write_prometheus plugin: Allow Alertmanager correlation and
-	  resolve, and handle colons in metadata names. Thanks to Carlos
-	  Peón. #4056
 	* write_prometheus plugin: Avoid using AI_ADDRCONFIG when resolving
 	  bind address. Thanks to Michał Janiszewski. #4153
-	* write_prometheus plugin: Avoid potential data race when accessing
-	  metrics. Thanks to Steve Gilbert. #4341
 	* write_redis plugin: Clean up allocated fields in wr_config_free().
 	  Thanks to Florian Forster. #4260
 	* write_riemann plugin: Terminate riemann_event_set arguments with
@@ -298,8 +302,6 @@
 	  specfile. Thanks to Steve Traylen. #4045
 	* contrib: Add exec-borg backup monitoring script. Thanks to Saurabh
 	  Deorah. #4073
-	* Build system: Fix MD5 compilation issues with newer OpenSSL. Thanks
-	  to Walter Doekes. #4086
 	* Documentation: Rename README to README.md and add table of
 	  contents. Thanks to Adam Jovanovic. #4115
 	* contrib: Add PostgreSQL database creation script with table layout.
