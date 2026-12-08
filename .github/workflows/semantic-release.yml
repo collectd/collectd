@@ -19,6 +19,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          token: ${{ secrets.COLLECTD_BOT_TOKEN }}
           ref: v5/main
           fetch-depth: 0
 
@@ -32,6 +33,10 @@ jobs:
           npm install --no-save \
             semantic-release \
             @bobvanderlinden/semantic-release-pull-request-analyzer \
+            @semantic-release/release-notes-generator \
+            @semantic-release/changelog \
+            @semantic-release/exec \
+            @semantic-release/git \
             @semantic-release/github
 
       - name: Run Semantic Release
