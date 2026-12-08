@@ -1,10 +1,20 @@
 name: Semantic Release
 
 on:
+  # Scheduled runs release all maintained branches, see the matrix below.
   schedule:
     # Run every Monday at 06:42 UTC
     - cron: '42 6 * * 1'
+  # Manual runs only release the main branch. To trigger a release:
+  #   gh workflow run semantic-release.yml --ref main
+  # To preview the next release without tagging or publishing anything:
+  #   gh workflow run semantic-release.yml --ref main -f dry_run=true
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: determine the next version and release notes, but don't release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,13 +23,20 @@ permissions:
 
 jobs:
   release:
-    name: Semantic Release
+    name: Semantic Release (${{ matrix.branch }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # Releases of different branches push to the same repository; run them
+      # one after another.
+      max-parallel: 1
+      matrix:
+        branch: ${{ fromJSON(github.event_name == 'schedule' && '["main", "v5/main", "collectd-5.12"]' || '["main"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ matrix.branch }}
           token: ${{ secrets.COLLECTD_BOT_TOKEN }}
           fetch-depth: 0
 
@@ -28,18 +45,26 @@ jobs:
         with:
           node-version: lts/*
 
+      # Each branch uses its own .releaserc.json. Install the plugins used by
+      # any of the branches.
       - name: Install Semantic Release and plugins
         run: |
           npm install --no-save \
             semantic-release \
             @bobvanderlinden/semantic-release-pull-request-analyzer \
-            @semantic-release/release-notes-generator \
             @semantic-release/changelog \
             @semantic-release/exec \
             @semantic-release/git \
             @semantic-release/github
 
       - name: Run Semantic Release
-        run: npx semantic-release
+        run: |
+          args=(--branches "${BRANCH}")
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          npx semantic-release "${args[@]}"
         env:
           GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}
+          BRANCH: ${{ matrix.branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
