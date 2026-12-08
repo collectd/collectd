@@ -1,3 +1,31 @@
+## What's Changed
+* cirrus: drop CentOS6 by @mrunge in https://github.com/collectd/collectd/pull/3985
+* [ci][cirrus] Replace trusty with bionic/focal in debian_default_toolc… by @mrunge in https://github.com/collectd/collectd/pull/3986
+* virt: Add hugetlb_ metrics by @bshephar in https://github.com/collectd/collectd/pull/3982
+* Hugepages plugin skips reading write-only file by @yadneshk in https://github.com/collectd/collectd/pull/4095
+* format_stackdriver: When JSON generation fails, reset the generator b… by @octo in https://github.com/collectd/collectd/pull/4269
+* Add Debian 12 CI build and fix the build on Debian 12 (collectd-5.12) by @octo in https://github.com/collectd/collectd/pull/4475
+* network plugin: Validate part length in parse_part_number() (backport of #4434, #4441) by @octo in https://github.com/collectd/collectd/pull/4474
+* lua plugin: Use a global lock when calling the Lua API (backport of #3777) by @octo in https://github.com/collectd/collectd/pull/4476
+* ovs_stats plugin: Fix removing interfaces from the interface list (backport of #3926) by @octo in https://github.com/collectd/collectd/pull/4477
+* smart plugin: Use 4K buffers for NVMe ioctls to prevent stack corruption (backport of #3974) by @octo in https://github.com/collectd/collectd/pull/4478
+* write_stackdriver plugin: Fix memory leak on write and flush (backport of #4101) by @octo in https://github.com/collectd/collectd/pull/4479
+* write_redis plugin: Free all configuration fields on shutdown (backport of #4260) by @octo in https://github.com/collectd/collectd/pull/4480
+* write_syslog plugin: Fix memory leak on invalid configuration (backport of #4361) by @octo in https://github.com/collectd/collectd/pull/4481
+* collectd: Fix memory leak in plugin_register_cache_event() (backport of #4362) by @octo in https://github.com/collectd/collectd/pull/4482
+* logparser plugin: Fix crash on missing DefaultSeverity value (backport of #4363) by @octo in https://github.com/collectd/collectd/pull/4483
+* grpc plugin: Fix server-side memory leak (backport of #4407) by @octo in https://github.com/collectd/collectd/pull/4484
+* exec plugin: Fix use-after-free on shutdown (backport of #4417) by @octo in https://github.com/collectd/collectd/pull/4485
+* ping plugin: Fix use-after-free when re-resolving hosts (backport of #4438) by @octo in https://github.com/collectd/collectd/pull/4487
+* smart plugin: Fix stack overflow when reading the NVMe SMART log (backport of #4430) by @octo in https://github.com/collectd/collectd/pull/4486
+* ci: Add Semantic Release workflow for the `collectd-5.12` branch. by @octo in https://github.com/collectd/collectd/pull/4488
+* ci(semantic-release): Only list pull requests in the release notes. by @octo in https://github.com/collectd/collectd/pull/4489
+* ci(release): Add release workflow for the `collectd-5.12` branch. by @octo in https://github.com/collectd/collectd/pull/4490
+* version-gen.sh: Add the `--tags` flag to `git describe`. by @octo in https://github.com/collectd/collectd/pull/4493
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.12.0...collectd-5.12.1
+
 2020-09-03, Version 5.12.0
 	* varnish plugin: Added varnish 6 support. Thanks to Charly Koza, Ismael
 	  Puerto. #3445
