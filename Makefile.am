@@ -77,6 +77,10 @@ EXTRA_DIST = \
 	testwrapper.sh \
 	version-gen.sh
 
+# For version-gen.sh, which cannot ask git in an unpacked tarball.
+dist-hook:
+	printf "%s" "$(VERSION)" > $(distdir)/.tarball-version
+
 
 dist_man_MANS = \
 	src/collectd.1 \
