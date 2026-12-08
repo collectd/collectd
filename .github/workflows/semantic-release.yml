@@ -39,7 +39,6 @@ jobs:
           npm install --no-save \
             semantic-release \
             @bobvanderlinden/semantic-release-pull-request-analyzer \
-            @semantic-release/release-notes-generator \
             @semantic-release/changelog \
             @semantic-release/exec \
             @semantic-release/git \
