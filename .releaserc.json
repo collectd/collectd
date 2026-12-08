@@ -1,6 +1,6 @@
 {
   "branches": [
-    "v5/main"
+    "collectd-5.12"
   ],
   "tagFormat": "collectd-${version}",
   "plugins": [
@@ -16,7 +16,6 @@
         }
       }
     ],
-    "@semantic-release/release-notes-generator",
     [
       "@semantic-release/changelog",
       {

@@ -1,10 +1,16 @@
 name: Semantic Release
 
 on:
-  schedule:
-    # Run every Monday at 07:42 UTC
-    - cron: '42 7 * * 1'
+  # To manually trigger a release from the v5/main branch:
+  #   gh workflow run semantic-release.yml --ref v5/main
+  # To preview the next release without tagging or publishing anything:
+  #   gh workflow run semantic-release.yml --ref v5/main -f dry_run=true
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: determine the next version and release notes, but don't release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,13 +39,18 @@ jobs:
           npm install --no-save \
             semantic-release \
             @bobvanderlinden/semantic-release-pull-request-analyzer \
-            @semantic-release/release-notes-generator \
             @semantic-release/changelog \
             @semantic-release/exec \
             @semantic-release/git \
             @semantic-release/github
 
       - name: Run Semantic Release
-        run: npx semantic-release --branches v5/main
+        run: |
+          args=(--branches v5/main)
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          npx semantic-release "${args[@]}"
         env:
           GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
