@@ -1,0 +1,64 @@
+name: Build
+
+on:
+  push:
+    branches: [ collectd-5.12 ]
+  pull_request:
+    branches: [ collectd-5.12 ]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: collectd/ci:${{ matrix.container_tag }}
+    continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        container_tag:
+          - debian12
+        configure_flags: ['']
+    env:
+      CONFIGURE_FLAGS: ${{ matrix.configure_flags }}
+      # this env var picked up by valgrind during make check phase
+      VALGRIND_OPTS: "--errors-for-leak-kinds=definite"
+    steps:
+    - uses: actions/checkout@v2
+    - run: type pkg-config
+    - run: pkg-config --list-all | sort -u
+    - name: Generate configure script
+      run:
+        ./build.sh
+    - name: Run configure script
+      run: ./configure $CONFIGURE_FLAGS
+    - name: Upload config.log
+      uses: actions/upload-artifact@v4
+      with:
+        name: configure log for ${{ matrix.container_tag }} ${{ matrix.configure_flags }}
+        path: config.log
+    - name: Build collectd
+      run: make -j$(nproc) -sk
+    - name: Run make check
+      run: |
+        set +e
+        make $MAKEFLAGS check
+        echo "$?" >make-check.status
+      continue-on-error: true
+    - name: Upload log files
+      uses: actions/upload-artifact@v4
+      with:
+        name: Build logs ${{ matrix.container_tag }} ${{ matrix.configure_flags }}
+        path: "*.log"
+    - name: Report check status
+      run: exit $(< make-check.status)
+    - name: Check expected plugins
+      run: |
+        if [[ -e ".expected-plugins/${{ matrix.container_tag }}" ]]; then
+          /checks/check-built-plugins.sh ".expected-plugins/${{ matrix.container_tag }}"
+        fi
