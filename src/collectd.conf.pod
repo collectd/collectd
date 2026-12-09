@@ -1630,6 +1630,10 @@ This plugin collects the CPU user/system time for each I<cgroup> by reading the
 F<cpuacct.stat> files in the first cpuacct-mountpoint (typically
 F</sys/fs/cgroup/cpu.cpuacct> on machines using systemd).
 
+The times are reported in seconds as the counter metric C<container.cpu.time>.
+The C<cgroup.name> label holds the name of the cgroup and the C<cpu.mode> label
+is either C<user> or C<system>.
+
 =over 4
 
 =item B<CGroup> I<Directory>

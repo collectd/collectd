@@ -33,26 +33,16 @@ static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static ignorelist_t *il_cgroup;
 
-__attribute__((nonnull(1))) __attribute__((nonnull(2))) static void
-cgroups_submit_one(char const *plugin_instance, char const *type_instance,
-                   value_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &value;
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "cgroups", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, "cpu", sizeof(vl.type));
-  sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
-} /* void cgroups_submit_one */
+/* Number of clock ticks (USER_HZ) per second. */
+static double clock_ticks;
 
 /*
  * This callback reads the user/system CPU time for each cgroup.
  */
 static int read_cpuacct_procs(const char *dirname, char const *cgroup_name,
-                              __attribute__((unused)) void *user_data) {
+                              void *user_data) {
+  metric_family_t *fam = user_data;
+
   char abs_path[PATH_MAX];
   struct stat statbuf;
   char buf[1024];
@@ -84,11 +74,7 @@ static int read_cpuacct_procs(const char *dirname, char const *cgroup_name,
   }
 
   while (fgets(buf, sizeof(buf), fh) != NULL) {
-    char *fields[8];
-    int numfields = 0;
-    char *key;
-    size_t key_len;
-    value_t value;
+    strstripnewline(buf);
 
     /* Expected format:
      *
@@ -100,25 +86,35 @@ static int read_cpuacct_procs(const char *dirname, char const *cgroup_name,
      *   user 12345
      *   system 23456
      */
-    strstripnewline(buf);
-    numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
+    char *fields[4] = {0};
+    int numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
     if (numfields != 2)
       continue;
 
-    key = fields[0];
-    key_len = strlen(key);
-    if (key_len < 2)
+    char *cpu_mode = fields[0];
+    size_t cpu_mode_len = strlen(cpu_mode);
+    if (cpu_mode_len < 2)
       continue;
 
     /* Strip colon off the first column, if found */
-    if (key[key_len - 1] == ':')
-      key[key_len - 1] = '\0';
+    if (cpu_mode[cpu_mode_len - 1] == ':')
+      cpu_mode[cpu_mode_len - 1] = '\0';
 
-    status = parse_value(fields[1], &value, DS_TYPE_DERIVE);
+    metric_t m = {0};
+
+    metric_label_set(&m, "cgroup.name", cgroup_name);
+    metric_label_set(&m, "cpu.mode", cpu_mode);
+
+    int status = parse_value(fields[1], &m.value, METRIC_TYPE_COUNTER_FP);
     if (status != 0)
       continue;
 
-    cgroups_submit_one(cgroup_name, key, value);
+    /* cpuacct.stat reports times in USER_HZ, i.e. clock ticks. */
+    m.value.counter_fp = m.value.counter_fp / clock_ticks;
+
+    metric_family_metric_append(fam, m);
+
+    metric_reset(&m);
   }
 
   fclose(fh);
@@ -131,7 +127,7 @@ static int read_cpuacct_procs(const char *dirname, char const *cgroup_name,
  * read_cpuacct_procs callback on every folder it finds, such as "system".
  */
 static int read_cpuacct_root(const char *dirname, const char *filename,
-                             __attribute__((unused)) void *user_data) {
+                             void *user_data) {
   char abs_path[PATH_MAX];
   struct stat statbuf;
   int status;
@@ -145,8 +141,7 @@ static int read_cpuacct_root(const char *dirname, const char *filename,
   }
 
   if (S_ISDIR(statbuf.st_mode)) {
-    status = walk_directory(abs_path, read_cpuacct_procs,
-                            /* user_data = */ NULL,
+    status = walk_directory(abs_path, read_cpuacct_procs, user_data,
                             /* include_hidden = */ 0);
     return status;
   }
@@ -157,6 +152,15 @@ static int read_cpuacct_root(const char *dirname, const char *filename,
 static int cgroups_init(void) {
   if (il_cgroup == NULL)
     il_cgroup = ignorelist_create(1);
+
+  if (clock_ticks == 0) {
+    long ticks = sysconf(_SC_CLK_TCK);
+    if (ticks <= 0) {
+      ERROR("cgroups plugin: sysconf(_SC_CLK_TCK) failed.");
+      return -1;
+    }
+    clock_ticks = (double)ticks;
+  }
 
   return 0;
 }
@@ -182,6 +186,14 @@ static int cgroups_config(const char *key, const char *value) {
 static int cgroups_read(void) {
   cu_mount_t *mnt_list = NULL;
   bool cgroup_found = false;
+  metric_family_t fam = {
+      .name = "container.cpu.time",
+      .help =
+          "Total CPU time consumed by the tasks in a cgroup, broken down by "
+          "user and system time.",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
+  };
 
   if (cu_mount_getlist(&mnt_list) == NULL) {
     ERROR("cgroups plugin: cu_mount_getlist failed.");
@@ -196,8 +208,7 @@ static int cgroups_read(void) {
         !cu_mount_checkoption(mnt_ptr->options, "cpuacct", /* full = */ 1))
       continue;
 
-    walk_directory(mnt_ptr->dir, read_cpuacct_root,
-                   /* user_data = */ NULL,
+    walk_directory(mnt_ptr->dir, read_cpuacct_root, &fam,
                    /* include_hidden = */ 0);
     cgroup_found = true;
     /* It doesn't make sense to check other cpuacct mount-points
@@ -211,6 +222,17 @@ static int cgroups_read(void) {
     WARNING("cgroups plugin: Unable to find cgroup "
             "mount-point with the \"cpuacct\" option.");
     return -1;
+  }
+
+  if (fam.metric.num == 0)
+    return 0;
+
+  int status = plugin_dispatch_metric_family(&fam);
+  metric_family_metric_reset(&fam);
+  if (status != 0) {
+    ERROR("cgroups plugin: plugin_dispatch_metric_family failed: %s",
+          STRERROR(status));
+    return status;
   }
 
   return 0;
