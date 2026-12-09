@@ -37,12 +37,17 @@ static int entropy_read(void);
 #endif
 
 #if KERNEL_LINUX
-#define ENTROPY_FILE "/proc/sys/kernel/random/entropy_avail"
-
 static int entropy_read(void) {
+  char proc_sys_kernel_random_entropy_avail[PATH_MAX] = {0};
+  ssnprintf(proc_sys_kernel_random_entropy_avail,
+            sizeof(proc_sys_kernel_random_entropy_avail),
+            "%s/sys/kernel/random/entropy_avail", proc_dir());
+
   value_t v;
-  if (parse_value_file(ENTROPY_FILE, &v, DS_TYPE_GAUGE) != 0) {
-    ERROR("entropy plugin: Reading \"" ENTROPY_FILE "\" failed.");
+  if (parse_value_file(proc_sys_kernel_random_entropy_avail, &v,
+                       DS_TYPE_GAUGE) != 0) {
+    ERROR("entropy plugin: Reading \"%s\" failed.",
+          proc_sys_kernel_random_entropy_avail);
     return -1;
   }
 

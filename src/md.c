@@ -34,7 +34,6 @@
 #include <sys/sysmacros.h>
 #endif
 
-#define PROC_DISKSTATS "/proc/diskstats"
 #define DEV_DIR "/dev"
 
 static const char *config_keys[] = {"Device", "IgnoreSelected"};
@@ -141,9 +140,12 @@ static int md_read(void) {
   FILE *fh;
   char buffer[1024];
 
-  fh = fopen(PROC_DISKSTATS, "r");
+  char proc_diskstats[PATH_MAX] = {0};
+  ssnprintf(proc_diskstats, sizeof(proc_diskstats), "%s/diskstats", proc_dir());
+
+  fh = fopen(proc_diskstats, "r");
   if (fh == NULL) {
-    WARNING("md: Unable to open %s: %s", PROC_DISKSTATS, STRERRNO);
+    WARNING("md: Unable to open %s: %s", proc_diskstats, STRERRNO);
     return -1;
   }
 

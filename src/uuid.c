@@ -160,7 +160,11 @@ static char *uuid_get_local(void) {
   if ((uuid = uuid_get_from_sysctl()) != NULL)
     return uuid;
 #elif defined(__linux__)
-  if ((uuid = uuid_get_from_file("/sys/class/dmi/id/product_uuid")) != NULL)
+  char sys_class_dmi_id_product_uuid[PATH_MAX] = {0};
+  ssnprintf(sys_class_dmi_id_product_uuid,
+            sizeof(sys_class_dmi_id_product_uuid),
+            "%s/class/dmi/id/product_uuid", sys_dir());
+  if ((uuid = uuid_get_from_file(sys_class_dmi_id_product_uuid)) != NULL)
     return uuid;
 #endif
 
@@ -168,7 +172,10 @@ static char *uuid_get_local(void) {
     return uuid;
 
 #if defined(__linux__)
-  if ((uuid = uuid_get_from_file("/sys/hypervisor/uuid")) != NULL)
+  char sys_hypervisor_uuid[PATH_MAX] = {0};
+  ssnprintf(sys_hypervisor_uuid, sizeof(sys_hypervisor_uuid),
+            "%s/hypervisor/uuid", sys_dir());
+  if ((uuid = uuid_get_from_file(sys_hypervisor_uuid)) != NULL)
     return uuid;
 #endif
 

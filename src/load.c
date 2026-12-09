@@ -121,12 +121,15 @@ static int load_read(void) {
   /* #endif HAVE_GETLOADAVG */
 
 #elif defined(KERNEL_LINUX)
+  char proc_loadavg[PATH_MAX] = {0};
+  ssnprintf(proc_loadavg, sizeof(proc_loadavg), "%s/loadavg", proc_dir());
+
   char buffer[64] = {0};
 
   ssize_t status =
-      read_text_file_contents("/proc/loadavg", buffer, sizeof(buffer));
+      read_text_file_contents(proc_loadavg, buffer, sizeof(buffer));
   if (status < 0) {
-    ERROR("load plugin: Reading \"/proc/loadavg\" failed.");
+    ERROR("load plugin: Reading \"%s\" failed.", proc_loadavg);
     return (int)status;
   }
 

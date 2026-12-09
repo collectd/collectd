@@ -223,17 +223,19 @@ static int read_syshugepages(const char *path, const char *node) {
 }
 
 static int read_nodes(void) {
-  static const char sys_node[] = "/sys/devices/system/node";
   static const char node_string[] = "node";
-  static const char sys_node_hugepages[] =
-      "/sys/devices/system/node/%s/hugepages";
   DIR *dir;
   struct dirent *result;
   char path[PATH_MAX];
 
-  dir = opendir(sys_node);
+  char sys_devices_system_node[PATH_MAX] = {0};
+  ssnprintf(sys_devices_system_node, sizeof(sys_devices_system_node),
+            "%s/devices/system/node", sys_dir());
+
+  dir = opendir(sys_devices_system_node);
   if (dir == NULL) {
-    ERROR("%s: cannot open directory %s", g_plugin_name, sys_node);
+    ERROR("%s: cannot open directory %s", g_plugin_name,
+          sys_devices_system_node);
     return -1;
   }
 
@@ -244,7 +246,8 @@ static int read_nodes(void) {
       continue;
     }
 
-    snprintf(path, sizeof(path), sys_node_hugepages, result->d_name);
+    snprintf(path, sizeof(path), "%s/%s/hugepages", sys_devices_system_node,
+             result->d_name);
     read_syshugepages(path, result->d_name);
     errno = 0;
   }
@@ -261,10 +264,12 @@ static int read_nodes(void) {
 }
 
 static int huge_read(void) {
-  static const char sys_mm_hugepages[] = "/sys/kernel/mm/hugepages";
-
   if (g_flag_rpt_mm) {
-    if (read_syshugepages(sys_mm_hugepages, "mm") != 0) {
+    char sys_kernel_mm_hugepages[PATH_MAX] = {0};
+    ssnprintf(sys_kernel_mm_hugepages, sizeof(sys_kernel_mm_hugepages),
+              "%s/kernel/mm/hugepages", sys_dir());
+
+    if (read_syshugepages(sys_kernel_mm_hugepages, "mm") != 0) {
       return -1;
     }
   }

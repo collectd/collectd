@@ -1010,9 +1010,13 @@ static size_t ir_get_buffer_size(void) {
     return MNL_SOCKET_BUFFER_SIZE;
   }
 
+  char pattern[PATH_MAX] = {0};
+  ssnprintf(pattern, sizeof(pattern), "%s/class/net/*/device/sriov_totalvfs",
+            sys_dir());
+
   glob_t g;
   unsigned int max_num = 0;
-  if (glob("/sys/class/net/*/device/sriov_totalvfs", GLOB_NOSORT, NULL, &g)) {
+  if (glob(pattern, GLOB_NOSORT, NULL, &g)) {
     ERROR("netlink plugin: ir_get_buffer_size: glob failed");
     /* using default value */
     return NETLINK_VF_DEFAULT_BUF_SIZE_KB * 1024;

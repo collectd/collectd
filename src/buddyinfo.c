@@ -74,8 +74,12 @@ static int buddyinfo_read(void) {
       .type = METRIC_TYPE_GAUGE,
   };
 
-  if ((fh = fopen("/proc/buddyinfo", "r")) == NULL) {
-    WARNING("buddyinfo plugin: fopen: %s", STRERRNO);
+  char proc_buddyinfo[PATH_MAX] = {0};
+  ssnprintf(proc_buddyinfo, sizeof(proc_buddyinfo), "%s/buddyinfo", proc_dir());
+
+  if ((fh = fopen(proc_buddyinfo, "r")) == NULL) {
+    WARNING("buddyinfo plugin: fopen(\"%s\") failed: %s", proc_buddyinfo,
+            STRERRNO);
     return -1;
   }
 

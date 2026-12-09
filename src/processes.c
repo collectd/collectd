@@ -565,7 +565,7 @@ static int ps_get_cmdline(long pid, char const *name, char *buf,
     return EINVAL;
 
   char file[PATH_MAX];
-  snprintf(file, sizeof(file), "/proc/%ld/cmdline", pid);
+  snprintf(file, sizeof(file), "%s/%ld/cmdline", proc_dir(), pid);
   ssize_t status = read_text_file_contents(file, buf, buf_len);
   if (status < 0) {
     ERROR("process plugin: Reading \"%s\" failed: %s", file, STRERRNO);
@@ -1165,9 +1165,9 @@ static int dispatch_fork_rate(counter_t value) {
 /* ------- additional functions for KERNEL_LINUX/HAVE_THREAD_INFO ------- */
 #if KERNEL_LINUX
 static int ps_read_tasks_status(process_entry_t *ps) {
-  char dirname[64];
+  char dirname[PATH_MAX];
   DIR *dh;
-  char filename[64];
+  char filename[PATH_MAX];
   FILE *fh;
   struct dirent *ent;
   derive_t cswitch_vol = 0;
@@ -1176,7 +1176,7 @@ static int ps_read_tasks_status(process_entry_t *ps) {
   char *fields[8];
   int numfields;
 
-  snprintf(dirname, sizeof(dirname), "/proc/%li/task", ps->id);
+  snprintf(dirname, sizeof(dirname), "%s/%li/task", proc_dir(), ps->id);
 
   if ((dh = opendir(dirname)) == NULL) {
     DEBUG("Failed to open directory `%s'", dirname);
@@ -1191,8 +1191,8 @@ static int ps_read_tasks_status(process_entry_t *ps) {
 
     tpid = ent->d_name;
 
-    int r = snprintf(filename, sizeof(filename), "/proc/%li/task/%s/status",
-                     ps->id, tpid);
+    int r = snprintf(filename, sizeof(filename), "%s/%li/task/%s/status",
+                     proc_dir(), ps->id, tpid);
     if ((size_t)r >= sizeof(filename)) {
       DEBUG("Filename too long: `%s'", filename);
       continue;
@@ -1244,7 +1244,7 @@ static int ps_read_tasks_status(process_entry_t *ps) {
 static int ps_read_status(long pid, process_entry_t *ps) {
   FILE *fh;
   char buffer[1024];
-  char filename[64];
+  char filename[PATH_MAX];
   unsigned long lib = 0;
   unsigned long exe = 0;
   unsigned long data = 0;
@@ -1252,7 +1252,7 @@ static int ps_read_status(long pid, process_entry_t *ps) {
   char *fields[8];
   int numfields;
 
-  snprintf(filename, sizeof(filename), "/proc/%li/status", pid);
+  snprintf(filename, sizeof(filename), "%s/%li/status", proc_dir(), pid);
   if ((fh = fopen(filename, "r")) == NULL)
     return -1;
 
@@ -1299,12 +1299,12 @@ static int ps_read_status(long pid, process_entry_t *ps) {
 static int ps_read_io(process_entry_t *ps) {
   FILE *fh;
   char buffer[1024];
-  char filename[64];
+  char filename[PATH_MAX];
 
   char *fields[8];
   int numfields;
 
-  snprintf(filename, sizeof(filename), "/proc/%li/io", ps->id);
+  snprintf(filename, sizeof(filename), "%s/%li/io", proc_dir(), ps->id);
   if ((fh = fopen(filename, "r")) == NULL) {
     DEBUG("ps_read_io: Failed to open file `%s'", filename);
     return -1;
@@ -1353,10 +1353,10 @@ static int ps_read_io(process_entry_t *ps) {
 static int ps_count_maps(pid_t pid) {
   FILE *fh;
   char buffer[1024];
-  char filename[64];
+  char filename[PATH_MAX];
   int count = 0;
 
-  snprintf(filename, sizeof(filename), "/proc/%d/maps", pid);
+  snprintf(filename, sizeof(filename), "%s/%d/maps", proc_dir(), pid);
   if ((fh = fopen(filename, "r")) == NULL) {
     DEBUG("ps_count_maps: Failed to open file `%s'", filename);
     return -1;
@@ -1375,12 +1375,12 @@ static int ps_count_maps(pid_t pid) {
 } /* int ps_count_maps (...) */
 
 static int ps_count_fd(int pid) {
-  char dirname[64];
+  char dirname[PATH_MAX];
   DIR *dh;
   struct dirent *ent;
   int count = 0;
 
-  snprintf(dirname, sizeof(dirname), "/proc/%i/fd", pid);
+  snprintf(dirname, sizeof(dirname), "%s/%i/fd", proc_dir(), pid);
 
   if ((dh = opendir(dirname)) == NULL) {
     DEBUG("Failed to open directory `%s'", dirname);
@@ -1488,7 +1488,7 @@ static void ps_fill_details(const procstat_t *ps, process_entry_t *entry) {
 
 /* ps_read_process reads process counters on Linux. */
 static int ps_read_process(long pid, process_entry_t *ps, char *state) {
-  char filename[64];
+  char filename[PATH_MAX];
   char buffer[1024];
 
   char *fields[64];
@@ -1507,7 +1507,7 @@ static int ps_read_process(long pid, process_entry_t *ps, char *state) {
 
   ssize_t status;
 
-  snprintf(filename, sizeof(filename), "/proc/%li/stat", pid);
+  snprintf(filename, sizeof(filename), "%s/%li/stat", proc_dir(), pid);
 
   status = read_text_file_contents(filename, buffer, sizeof(buffer));
   if (status <= 0)
@@ -1623,7 +1623,7 @@ static int ps_read_process(long pid, process_entry_t *ps, char *state) {
   return 0;
 } /* int ps_read_process (...) */
 
-static int procs_running(char *buffer) {
+static int procs_running(char *buffer, char const *filename) {
   char id[] = "procs_running "; /* white space terminated */
 
   /* the data contains :
@@ -1634,7 +1634,7 @@ static int procs_running(char *buffer) {
    */
   char *running = strstr(buffer, id);
   if (!running) {
-    WARNING("'procs_running ' not found in /proc/stat");
+    WARNING("processes plugin: \"procs_running \" not found in %s", filename);
     return -1;
   }
   running += strlen(id);
@@ -1648,12 +1648,12 @@ static int procs_running(char *buffer) {
   return -1;
 }
 
-static int read_fork_rate(char *buffer) {
+static int read_fork_rate(char *buffer, char const *filename) {
   char const *prefix = "processes ";
 
   char *processes = strstr(buffer, prefix);
   if (!processes) {
-    ERROR("processes plugin: \"processes \" not found in /proc/stat");
+    ERROR("processes plugin: \"processes \" not found in %s", filename);
     return ENOENT;
   }
 
@@ -1687,12 +1687,12 @@ static int dispatch_context_switch(counter_t value) {
   return err;
 }
 
-static int read_sys_ctxt_switch(char *buffer) {
+static int read_sys_ctxt_switch(char *buffer, char const *filename) {
   char const *prefix = "ctxt ";
 
   char *processes = strstr(buffer, prefix);
   if (!processes) {
-    ERROR("processes plugin: \"ctxt \" not found in /proc/stat");
+    ERROR("processes plugin: \"ctxt \" not found in %s", filename);
     return ENOENT;
   }
 
@@ -2153,9 +2153,9 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
 
   ps_list_reset();
 
-  DIR *proc = opendir("/proc");
+  DIR *proc = opendir(proc_dir());
   if (proc == NULL) {
-    ERROR("Cannot open `/proc': %s", STRERRNO);
+    ERROR("Cannot open `%s': %s", proc_dir(), STRERRNO);
     return -1;
   }
 
@@ -2206,10 +2206,13 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
 
   closedir(proc);
 
+  char proc_stat[PATH_MAX] = {0};
+  ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
+
   char buffer[4096] = {0};
-  ssize_t n = read_text_file_contents("/proc/stat", buffer, sizeof(buffer));
+  ssize_t n = read_text_file_contents(proc_stat, buffer, sizeof(buffer));
   if (n <= 0) {
-    ERROR("processes plugin: reading \"/proc/stat\" failed.");
+    ERROR("processes plugin: reading \"%s\" failed.", proc_stat);
     return -1;
   }
 
@@ -2220,14 +2223,14 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
    * zero. Due to processes are actually changing state during the evaluation
    * of it's stat(s). The 'procs_running' number in /proc/stat on the other
    * hand is more accurate, and can be retrieved in a single 'read' call. */
-  process_count[STATE_RUNNING] = (gauge_t)procs_running(buffer);
+  process_count[STATE_RUNNING] = (gauge_t)procs_running(buffer, proc_stat);
 
   for (procstat_t *ps = list_head_g; ps != NULL; ps = ps->next)
     ps_submit_proc_list(ps);
 
-  read_fork_rate(buffer);
+  read_fork_rate(buffer, proc_stat);
   if (report_sys_ctxt_switch) {
-    read_sys_ctxt_switch(buffer);
+    read_sys_ctxt_switch(buffer, proc_stat);
   }
 
   return 0;

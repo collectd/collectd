@@ -97,17 +97,21 @@ static int irq_read_data(metric_family_t *fam) {
    * 1:     102553     158669     218062      70587   IO-APIC-edge      i8042
    * 8:          0          0          0          1   IO-APIC-edge      rtc0
    */
-  FILE *fh = fopen("/proc/interrupts", "r");
+  char proc_interrupts[PATH_MAX] = {0};
+  ssnprintf(proc_interrupts, sizeof(proc_interrupts), "%s/interrupts",
+            proc_dir());
+
+  FILE *fh = fopen(proc_interrupts, "r");
   if (fh == NULL) {
-    ERROR("irq plugin: fopen (/proc/interrupts): %s", STRERRNO);
+    ERROR("irq plugin: fopen(\"%s\") failed: %s", proc_interrupts, STRERRNO);
     return -1;
   }
 
   /* Get CPU count from the first line */
   char cpu_buffer[1024] = {0};
   if (fgets(cpu_buffer, sizeof(cpu_buffer), fh) == NULL) {
-    ERROR("irq plugin: unable to get CPU count from first line of "
-          "/proc/interrupts");
+    ERROR("irq plugin: unable to get CPU count from first line of %s",
+          proc_interrupts);
     fclose(fh);
     return EINVAL;
   }

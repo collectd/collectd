@@ -598,12 +598,18 @@ static int nfs_read_kstat(kstat_t *ksp, int nfs_version, const char *inst,
 static int nfs_read(void) {
   FILE *fh;
 
-  if ((fh = fopen("/proc/net/rpc/nfs", "r")) != NULL) {
+  char proc_net_rpc_nfs[PATH_MAX] = {0};
+  ssnprintf(proc_net_rpc_nfs, sizeof(proc_net_rpc_nfs), "%s/net/rpc/nfs",
+            proc_dir());
+  if ((fh = fopen(proc_net_rpc_nfs, "r")) != NULL) {
     nfs_read_linux(fh, "client");
     fclose(fh);
   }
 
-  if ((fh = fopen("/proc/net/rpc/nfsd", "r")) != NULL) {
+  char proc_net_rpc_nfsd[PATH_MAX] = {0};
+  ssnprintf(proc_net_rpc_nfsd, sizeof(proc_net_rpc_nfsd), "%s/net/rpc/nfsd",
+            proc_dir());
+  if ((fh = fopen(proc_net_rpc_nfsd, "r")) != NULL) {
     nfs_read_linux(fh, "server");
     fclose(fh);
   }

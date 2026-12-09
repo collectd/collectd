@@ -54,7 +54,8 @@ static void cpufreq_stats_init(void) {
     char filename[PATH_MAX];
 
     snprintf(filename, sizeof(filename),
-             "/sys/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state", i);
+             "%s/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state",
+             sys_dir(), i);
     if (access(filename, R_OK)) {
       NOTICE("cpufreq plugin: File %s not exists or no access. P-State "
              "statistics will not be reported. Check if `cpufreq-stats' kernel "
@@ -84,7 +85,8 @@ static void cpufreq_stats_init(void) {
     }
 
     snprintf(filename, sizeof(filename),
-             "/sys/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", i);
+             "%s/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", sys_dir(),
+             i);
     if (access(filename, R_OK)) {
       NOTICE("cpufreq plugin: File %s not exists or no access. P-State "
              "statistics will not be reported. Check if `cpufreq-stats' kernel "
@@ -118,9 +120,9 @@ static int cpufreq_init(void) {
 
   while (1) {
     int status = snprintf(filename, sizeof(filename),
-                          "/sys/devices/system/cpu/cpu%d/cpufreq/"
+                          "%s/devices/system/cpu/cpu%d/cpufreq/"
                           "scaling_cur_freq",
-                          num_cpu);
+                          sys_dir(), num_cpu);
     if ((status < 1) || ((unsigned int)status >= sizeof(filename)))
       break;
 
@@ -170,7 +172,8 @@ static void cpufreq_read_stats(int cpu) {
   char filename[PATH_MAX];
   /* Read total transitions for cpu frequency */
   snprintf(filename, sizeof(filename),
-           "/sys/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", cpu);
+           "%s/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", sys_dir(),
+           cpu);
 
   value_t v;
   if (parse_value_file(filename, &v, DS_TYPE_DERIVE) != 0) {
@@ -182,7 +185,8 @@ static void cpufreq_read_stats(int cpu) {
   /* Determine percentage time in each state for cpu during previous
    * interval. */
   snprintf(filename, sizeof(filename),
-           "/sys/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state", cpu);
+           "%s/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state", sys_dir(),
+           cpu);
 
   FILE *fh = fopen(filename, "r");
   if (fh == NULL) {
@@ -242,7 +246,8 @@ static int cpufreq_read(void) {
     char filename[PATH_MAX];
     /* Read cpu frequency */
     snprintf(filename, sizeof(filename),
-             "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+             "%s/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", sys_dir(),
+             cpu);
 
     value_t v;
     if (parse_value_file(filename, &v, DS_TYPE_GAUGE) != 0) {

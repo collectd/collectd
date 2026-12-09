@@ -32,9 +32,6 @@
 static const char *config_keys[] = {"Device", "IgnoreSelected",
                                     "ForceUseProcfs"};
 
-static const char *const dirname_sysfs = "/sys/class/thermal";
-static const char *const dirname_procfs = "/proc/acpi/thermal_zone";
-
 static bool force_procfs;
 static ignorelist_t *device_list;
 
@@ -55,8 +52,7 @@ static void thermal_submit(const char *plugin_instance, enum dev_type dt,
   plugin_dispatch_values(&vl);
 }
 
-static int thermal_sysfs_device_read(const char __attribute__((unused)) * dir,
-                                     const char *name,
+static int thermal_sysfs_device_read(const char *dir, const char *name,
                                      void __attribute__((unused)) * user_data) {
   char filename[PATH_MAX];
   bool success = false;
@@ -65,14 +61,14 @@ static int thermal_sysfs_device_read(const char __attribute__((unused)) * dir,
   if (device_list && ignorelist_match(device_list, name))
     return -1;
 
-  snprintf(filename, sizeof(filename), "%s/%s/temp", dirname_sysfs, name);
+  snprintf(filename, sizeof(filename), "%s/%s/temp", dir, name);
   if (parse_value_file(filename, &value, DS_TYPE_GAUGE) == 0) {
     value.gauge /= 1000.0;
     thermal_submit(name, TEMP, value);
     success = true;
   }
 
-  snprintf(filename, sizeof(filename), "%s/%s/cur_state", dirname_sysfs, name);
+  snprintf(filename, sizeof(filename), "%s/%s/cur_state", dir, name);
   if (parse_value_file(filename, &value, DS_TYPE_GAUGE) == 0) {
     thermal_submit(name, COOLING_DEV, value);
     success = true;
@@ -81,12 +77,11 @@ static int thermal_sysfs_device_read(const char __attribute__((unused)) * dir,
   return success ? 0 : -1;
 }
 
-static int thermal_procfs_device_read(const char __attribute__((unused)) * dir,
-                                      const char *name,
+static int thermal_procfs_device_read(const char *dir, const char *name,
                                       void __attribute__((unused)) *
                                           user_data) {
   const char str_temp[] = "temperature:";
-  char filename[256];
+  char filename[PATH_MAX];
   char data[1024];
   int len;
 
@@ -98,8 +93,7 @@ static int thermal_procfs_device_read(const char __attribute__((unused)) * dir,
    * temperature:             55 C
    */
 
-  len = snprintf(filename, sizeof(filename), "%s/%s/temperature",
-                 dirname_procfs, name);
+  len = snprintf(filename, sizeof(filename), "%s/%s/temperature", dir, name);
   if ((len < 0) || ((size_t)len >= sizeof(filename)))
     return -1;
 
@@ -168,19 +162,35 @@ static int thermal_config(const char *key, const char *value) {
 }
 
 static int thermal_sysfs_read(void) {
-  return walk_directory(dirname_sysfs, thermal_sysfs_device_read, NULL, 0);
+  char sys_class_thermal[PATH_MAX] = {0};
+  ssnprintf(sys_class_thermal, sizeof(sys_class_thermal), "%s/class/thermal",
+            sys_dir());
+
+  return walk_directory(sys_class_thermal, thermal_sysfs_device_read, NULL, 0);
 }
 
 static int thermal_procfs_read(void) {
-  return walk_directory(dirname_procfs, thermal_procfs_device_read, NULL, 0);
+  char proc_acpi_thermal_zone[PATH_MAX] = {0};
+  ssnprintf(proc_acpi_thermal_zone, sizeof(proc_acpi_thermal_zone),
+            "%s/acpi/thermal_zone", proc_dir());
+
+  return walk_directory(proc_acpi_thermal_zone, thermal_procfs_device_read,
+                        NULL, 0);
 }
 
 static int thermal_init(void) {
   int ret = -1;
 
-  if (!force_procfs && access(dirname_sysfs, R_OK | X_OK) == 0) {
+  char sys_class_thermal[PATH_MAX] = {0};
+  ssnprintf(sys_class_thermal, sizeof(sys_class_thermal), "%s/class/thermal",
+            sys_dir());
+  char proc_acpi_thermal_zone[PATH_MAX] = {0};
+  ssnprintf(proc_acpi_thermal_zone, sizeof(proc_acpi_thermal_zone),
+            "%s/acpi/thermal_zone", proc_dir());
+
+  if (!force_procfs && access(sys_class_thermal, R_OK | X_OK) == 0) {
     ret = plugin_register_read("thermal", thermal_sysfs_read);
-  } else if (access(dirname_procfs, R_OK | X_OK) == 0) {
+  } else if (access(proc_acpi_thermal_zone, R_OK | X_OK) == 0) {
     ret = plugin_register_read("thermal", thermal_procfs_read);
   }
 

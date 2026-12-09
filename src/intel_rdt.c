@@ -54,7 +54,6 @@
  * More info here: http://man7.org/linux/man-pages/man5/proc.5.html
  */
 #define RDT_MAX_NAMES_GROUPS 64
-#define RDT_PROC_PATH "/proc"
 #endif /* LIBPQOS2 */
 
 typedef enum {
@@ -825,7 +824,7 @@ static int read_pids_data(void) {
 #endif /* COLLECT_DEBUG */
 
 groups_refresh:
-  ret = proc_pids_update(RDT_PROC_PATH, g_rdt->proc_pids, g_rdt->num_proc_pids);
+  ret = proc_pids_update(proc_dir(), g_rdt->proc_pids, g_rdt->num_proc_pids);
   if (0 != ret) {
     ERROR(RDT_PLUGIN ": Initial update of proc pids failed");
     return ret;
@@ -893,7 +892,7 @@ static void rdt_init_pids_monitoring(void) {
 
   if (g_rdt->num_ngroups > 0) {
     int update_result =
-        proc_pids_update(RDT_PROC_PATH, g_rdt->proc_pids, g_rdt->num_proc_pids);
+        proc_pids_update(proc_dir(), g_rdt->proc_pids, g_rdt->num_proc_pids);
     if (0 != update_result)
       ERROR(RDT_PLUGIN ": Initial update of proc pids failed");
   }

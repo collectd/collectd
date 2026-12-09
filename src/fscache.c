@@ -201,16 +201,20 @@ static void fscache_read_stats_file(FILE *fh) {
 } /* void fscache_read_stats_file */
 
 static int fscache_read(void) {
-  FILE *fh;
-  fh = fopen("/proc/fs/fscache/stats", "r");
-  if (fh != NULL) {
-    fscache_read_stats_file(fh);
-    fclose(fh);
+  char proc_fs_fscache_stats[PATH_MAX] = {0};
+  ssnprintf(proc_fs_fscache_stats, sizeof(proc_fs_fscache_stats),
+            "%s/fs/fscache/stats", proc_dir());
 
-  } else {
-    printf("cant open file\n");
+  FILE *fh = fopen(proc_fs_fscache_stats, "r");
+  if (fh == NULL) {
+    ERROR("fscache plugin: fopen(\"%s\") failed: %s", proc_fs_fscache_stats,
+          STRERRNO);
     return -1;
   }
+
+  fscache_read_stats_file(fh);
+
+  fclose(fh);
   return 0;
 }
 

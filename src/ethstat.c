@@ -49,14 +49,9 @@
 #define SOURCE_ETH "ethtool"
 #define SOURCE_SYSFS "sysfs"
 
-#define PATH_SYSFS_INTERFACE "/sys/class/net/"
-#define SIZE_PATH_SYSFS_INTERFACE 15
 #define STAT "/statistics/"
-#define SIZE_STAT 12
 #define MAX_SIZE_METRIC_NAME 256
-#define MAX_SIZE_INTERFACES_NAME DATA_MAX_NAME_LEN
-#define MAX_SIZE_PATH_TO_STAT                                                  \
-  (SIZE_PATH_SYSFS_INTERFACE + MAX_SIZE_INTERFACES_NAME + SIZE_STAT + 1)
+#define MAX_SIZE_PATH_TO_STAT PATH_MAX
 
 #define INVALID_NAME false
 #define VALID_NAME true
@@ -223,7 +218,7 @@ create_arrary_of_sysfs_readable_metrics(const oconfig_item_t *ci,
       break;
     }
 
-    status = ssnprintf(path, sizeof(path), "%s%s%s", PATH_SYSFS_INTERFACE,
+    status = ssnprintf(path, sizeof(path), "%s/class/net/%s%s", sys_dir(),
                        interface_group->interfaces[i], STAT);
     if ((status < 0) || (status >= sizeof(path))) {
       ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
@@ -687,8 +682,8 @@ static int read_sysfs_metrics(char *device, char **sysfs_metrics,
     ERROR("ethstat plugin: Invalid interface name %s", device);
     return 1;
   };
-  status = ssnprintf(path_base, sizeof(path_base), "%s%s%s",
-                     PATH_SYSFS_INTERFACE, device, STAT);
+  status = ssnprintf(path_base, sizeof(path_base), "%s/class/net/%s%s",
+                     sys_dir(), device, STAT);
   if ((status < 0) || (status >= sizeof(path_base))) {
     ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
           "long",

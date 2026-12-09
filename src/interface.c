@@ -170,9 +170,12 @@ static int interface_init(void) {
 
 static int if_read_internal(metric_family_t fams[static FAM_MAX]) {
 #if KERNEL_LINUX
-  FILE *fh = fopen("/proc/net/dev", "r");
+  char proc_net_dev[PATH_MAX] = {0};
+  ssnprintf(proc_net_dev, sizeof(proc_net_dev), "%s/net/dev", proc_dir());
+
+  FILE *fh = fopen(proc_net_dev, "r");
   if (fh == NULL) {
-    WARNING("interface plugin: fopen(\"/proc/net/dev\"): %s", STRERRNO);
+    WARNING("interface plugin: fopen(\"%s\"): %s", proc_net_dev, STRERRNO);
     return errno;
   }
 

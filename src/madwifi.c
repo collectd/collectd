@@ -754,7 +754,7 @@ static int check_devname(const char *dev) {
   if (dev[0] == '.')
     return 0;
 
-  snprintf(buf, sizeof(buf), "/sys/class/net/%s/device/driver", dev);
+  snprintf(buf, sizeof(buf), "%s/class/net/%s/device/driver", sys_dir(), dev);
   buf[sizeof(buf) - 1] = '\0';
 
   i = readlink(buf, buf2, sizeof(buf2) - 1);
@@ -775,9 +775,12 @@ static int sysfs_iterate(int sk) {
   int num_success;
   int num_fail;
 
-  nets = opendir("/sys/class/net/");
+  char sys_class_net[PATH_MAX] = {0};
+  ssnprintf(sys_class_net, sizeof(sys_class_net), "%s/class/net", sys_dir());
+
+  nets = opendir(sys_class_net);
   if (nets == NULL) {
-    WARNING("madwifi plugin: opening /sys/class/net failed");
+    WARNING("madwifi plugin: opening %s failed", sys_class_net);
     return -1;
   }
 
@@ -816,8 +819,11 @@ static int procfs_iterate(int sk) {
   int num_success;
   int num_fail;
 
-  if ((fh = fopen("/proc/net/dev", "r")) == NULL) {
-    WARNING("madwifi plugin: opening /proc/net/dev failed");
+  char proc_net_dev[PATH_MAX] = {0};
+  ssnprintf(proc_net_dev, sizeof(proc_net_dev), "%s/net/dev", proc_dir());
+
+  if ((fh = fopen(proc_net_dev, "r")) == NULL) {
+    WARNING("madwifi plugin: opening %s failed", proc_net_dev);
     return -1;
   }
 

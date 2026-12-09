@@ -27,8 +27,6 @@
 
 #define PLUGIN_NAME "ubi"
 
-#define SYS_PATH "/sys/class/ubi/"
-
 /*
  * Device attributes
  */
@@ -90,11 +88,10 @@ static void ubi_submit(const char *dev_name, const char *type, gauge_t value) {
 static int ubi_read_dev_attr(const char *dev_name, const char *attr,
                              int *value) {
   FILE *f;
-  char
-      str[sizeof(SYS_PATH) + strlen(dev_name) + sizeof("/") + strlen(attr) + 1];
+  char str[PATH_MAX];
   int n;
 
-  snprintf(str, sizeof(str), SYS_PATH "%s/%s", dev_name, attr);
+  snprintf(str, sizeof(str), "%s/class/ubi/%s/%s", sys_dir(), dev_name, attr);
 
   if ((f = fopen(str, "r")) == NULL) {
     ERROR(PLUGIN_NAME ": cannot open [%s]", str);
@@ -179,8 +176,11 @@ static int ubi_read(void) {
   DIR *dir;
   struct dirent *dirent;
 
-  if ((dir = opendir(SYS_PATH)) == NULL) {
-    ERROR(PLUGIN_NAME " : cannot open dir " SYS_PATH);
+  char sys_class_ubi[PATH_MAX] = {0};
+  ssnprintf(sys_class_ubi, sizeof(sys_class_ubi), "%s/class/ubi", sys_dir());
+
+  if ((dir = opendir(sys_class_ubi)) == NULL) {
+    ERROR(PLUGIN_NAME " : cannot open dir %s", sys_class_ubi);
     return -1;
   }
 

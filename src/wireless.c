@@ -37,8 +37,6 @@
 #error "No applicable input method."
 #endif
 
-#define WIRELESS_PROC_FILE "/proc/net/wireless"
-
 #if 0
 static double wireless_dbm_to_watt (double dbm)
 {
@@ -92,9 +90,14 @@ static int wireless_read(void) {
   int devices_found;
   size_t len;
 
+  char proc_net_wireless[PATH_MAX] = {0};
+  ssnprintf(proc_net_wireless, sizeof(proc_net_wireless), "%s/net/wireless",
+            proc_dir());
+
   /* there are a variety of names for the wireless device */
-  if ((fh = fopen(WIRELESS_PROC_FILE, "r")) == NULL) {
-    ERROR("wireless plugin: fopen: %s", STRERRNO);
+  if ((fh = fopen(proc_net_wireless, "r")) == NULL) {
+    ERROR("wireless plugin: fopen(\"%s\") failed: %s", proc_net_wireless,
+          STRERRNO);
     return -1;
   }
 

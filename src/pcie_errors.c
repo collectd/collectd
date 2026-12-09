@@ -33,8 +33,8 @@
 #include <linux/pci_regs.h>
 
 #define PCIE_ERRORS_PLUGIN "pcie_errors"
-#define PCIE_DEFAULT_PROCDIR "/proc/bus/pci"
-#define PCIE_DEFAULT_SYSFSDIR "/sys/bus/pci"
+#define PCIE_DEFAULT_PROCDIR "bus/pci"  /* relative to proc_dir() */
+#define PCIE_DEFAULT_SYSFSDIR "bus/pci" /* relative to sys_dir() */
 #define PCIE_NAME_LEN 512
 #define PCIE_BUFF_SIZE 1024
 
@@ -556,11 +556,10 @@ static void pcie_check_dev_status(pcie_device_t *dev, int pos) {
   /* Report errors found in Device Status register */
   for (int i = 0; i < pcie_base_errors_num; i++) {
     const pcie_error_t *err = pcie_base_errors + i;
-    const char *type_instance = (err->mask == PCI_EXP_DEVSTA_FED)
-                                    ? PCIE_SEV_FATAL
-                                    : (err->mask == PCI_EXP_DEVSTA_CED)
-                                          ? PCIE_SEV_CE
-                                          : PCIE_SEV_NOFATAL;
+    const char *type_instance =
+        (err->mask == PCI_EXP_DEVSTA_FED)   ? PCIE_SEV_FATAL
+        : (err->mask == PCI_EXP_DEVSTA_CED) ? PCIE_SEV_CE
+                                            : PCIE_SEV_NOFATAL;
     int severity =
         (err->mask == PCI_EXP_DEVSTA_FED) ? NOTIF_FAILURE : NOTIF_WARNING;
     notification_t n = {.severity = severity,
@@ -703,15 +702,15 @@ static void pcie_access_config(void) {
     pcie_fops.list_devices = pcie_list_devices_sysfs;
     pcie_fops.open = pcie_open_sysfs;
     if (pcie_config.access_dir[0] == '\0')
-      sstrncpy(pcie_config.access_dir, PCIE_DEFAULT_SYSFSDIR,
-               sizeof(pcie_config.access_dir));
+      ssnprintf(pcie_config.access_dir, sizeof(pcie_config.access_dir), "%s/%s",
+                sys_dir(), PCIE_DEFAULT_SYSFSDIR);
   } else {
     /* use proc */
     pcie_fops.list_devices = pcie_list_devices_proc;
     pcie_fops.open = pcie_open_proc;
     if (pcie_config.access_dir[0] == '\0')
-      sstrncpy(pcie_config.access_dir, PCIE_DEFAULT_PROCDIR,
-               sizeof(pcie_config.access_dir));
+      ssnprintf(pcie_config.access_dir, sizeof(pcie_config.access_dir), "%s/%s",
+                proc_dir(), PCIE_DEFAULT_PROCDIR);
   }
   /* Common functions */
   pcie_fops.close = pcie_close;

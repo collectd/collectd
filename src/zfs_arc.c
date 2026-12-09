@@ -42,7 +42,6 @@ static value_to_rate_state_t l2_misses_state;
 
 #if defined(KERNEL_LINUX)
 #include "utils_llist.h"
-#define ZOL_ARCSTATS_FILE "/proc/spl/kstat/zfs/arcstats"
 
 typedef llist_t kstat_t;
 
@@ -205,10 +204,14 @@ static int za_read(void) {
   FILE *fh;
   char buffer[1024];
 
-  fh = fopen(ZOL_ARCSTATS_FILE, "r");
+  char proc_spl_kstat_zfs_arcstats[PATH_MAX] = {0};
+  ssnprintf(proc_spl_kstat_zfs_arcstats, sizeof(proc_spl_kstat_zfs_arcstats),
+            "%s/spl/kstat/zfs/arcstats", proc_dir());
+
+  fh = fopen(proc_spl_kstat_zfs_arcstats, "r");
   if (fh == NULL) {
-    ERROR("zfs_arc plugin: Opening \"%s\" failed: %s", ZOL_ARCSTATS_FILE,
-          STRERRNO);
+    ERROR("zfs_arc plugin: Opening \"%s\" failed: %s",
+          proc_spl_kstat_zfs_arcstats, STRERRNO);
     return -1;
   }
 
@@ -219,7 +222,7 @@ static int za_read(void) {
   if ((fgets(buffer, sizeof(buffer), fh) == NULL) ||
       (fgets(buffer, sizeof(buffer), fh) == NULL)) {
     ERROR("zfs_arc plugin: \"%s\" does not contain at least two lines.",
-          ZOL_ARCSTATS_FILE);
+          proc_spl_kstat_zfs_arcstats);
     fclose(fh);
     return -1;
   }

@@ -77,10 +77,14 @@ static int fhcount_read(void) {
   char buffer[buffer_len];
   FILE *fp;
 
+  char proc_sys_fs_file_nr[PATH_MAX] = {0};
+  ssnprintf(proc_sys_fs_file_nr, sizeof(proc_sys_fs_file_nr),
+            "%s/sys/fs/file-nr", proc_dir());
+
   // Open file
-  fp = fopen("/proc/sys/fs/file-nr", "r");
+  fp = fopen(proc_sys_fs_file_nr, "r");
   if (fp == NULL) {
-    ERROR("fhcount: fopen: %s", STRERRNO);
+    ERROR("fhcount: fopen(\"%s\") failed: %s", proc_sys_fs_file_nr, STRERRNO);
     return EXIT_FAILURE;
   }
   if (fgets(buffer, buffer_len, fp) == NULL) {

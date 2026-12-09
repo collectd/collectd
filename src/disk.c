@@ -773,14 +773,17 @@ static int disk_read(void) {
 
   diskstats_t *ds, *pre_ds;
 
-  if ((fh = fopen("/proc/diskstats", "r")) == NULL) {
-    ERROR("disk plugin: fopen(\"/proc/diskstats\"): %s", STRERRNO);
+  char proc_diskstats[PATH_MAX] = {0};
+  ssnprintf(proc_diskstats, sizeof(proc_diskstats), "%s/diskstats", proc_dir());
+
+  if ((fh = fopen(proc_diskstats, "r")) == NULL) {
+    ERROR("disk plugin: fopen(\"%s\"): %s", proc_diskstats, STRERRNO);
     return -1;
   }
 
   poll_count++;
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
-    int numfields = strsplit(buffer, fields, 32);
+    int numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
 
     /* need either 7 fields (partition) or at least 14 fields */
     if ((numfields != 7) && (numfields < 14))

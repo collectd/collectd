@@ -61,7 +61,6 @@
 #define PROCEVENT_STARTED 1
 #define PROCEVENT_FIELDS 3 // pid, status, timestamp
 #define BUFSIZE 512
-#define PROCDIR "/proc"
 #define RBUF_PROC_ID_INDEX 0
 #define RBUF_PROC_STATUS_INDEX 1
 #define RBUF_TIME_INDEX 2
@@ -431,7 +430,7 @@ err:
 static processlist_t *process_check(long pid) {
   char file[BUFSIZE];
 
-  int len = snprintf(file, sizeof(file), PROCDIR "/%ld/comm", pid);
+  int len = snprintf(file, sizeof(file), "%s/%ld/comm", proc_dir(), pid);
 
   if ((len < 0) || (len >= BUFSIZE)) {
     WARNING("procevent process_check: process name too large");
@@ -590,10 +589,10 @@ static processlist_t *process_map_check(long pid, char *process) {
 
 static int process_map_refresh(void) {
   errno = 0;
-  DIR *proc = opendir(PROCDIR);
+  DIR *proc = opendir(proc_dir());
 
   if (proc == NULL) {
-    ERROR("procevent plugin: fopen (%s): %s", PROCDIR, STRERRNO);
+    ERROR("procevent plugin: opendir (%s): %s", proc_dir(), STRERRNO);
     return -1;
   }
 
@@ -604,7 +603,7 @@ static int process_map_refresh(void) {
       if (errno == 0) /* end of directory */
         break;
 
-      ERROR("procevent plugin: failed to read directory %s: %s", PROCDIR,
+      ERROR("procevent plugin: failed to read directory %s: %s", proc_dir(),
             STRERRNO);
       closedir(proc);
       return -1;
@@ -615,7 +614,7 @@ static int process_map_refresh(void) {
 
     char file[BUFSIZE];
 
-    int len = snprintf(file, sizeof(file), PROCDIR "/%s", dent->d_name);
+    int len = snprintf(file, sizeof(file), "%s/%s", proc_dir(), dent->d_name);
     if ((len < 0) || (len >= BUFSIZE))
       continue;
 
@@ -630,7 +629,7 @@ static int process_map_refresh(void) {
     if (!S_ISDIR(statbuf.st_mode))
       continue;
 
-    len = snprintf(file, sizeof(file), PROCDIR "/%s/comm", dent->d_name);
+    len = snprintf(file, sizeof(file), "%s/%s/comm", proc_dir(), dent->d_name);
     if ((len < 0) || (len >= BUFSIZE))
       continue;
 

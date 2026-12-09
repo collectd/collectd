@@ -66,10 +66,7 @@
 #endif
 
 #elif KERNEL_LINUX
-#define PROC_PMU_PATH_FORMAT "/proc/pmu/battery_%i"
-#define PROC_ACPI_PATH "/proc/acpi/battery"
 #define PROC_ACPI_FACTOR 0.001
-#define SYSFS_PATH "/sys/class/power_supply"
 #define SYSFS_FACTOR 0.000001
 #endif /* KERNEL_LINUX */
 
@@ -501,10 +498,14 @@ static int read_sysfs(void) /* {{{ */
   int status;
   int battery_counter = 0;
 
-  if (access(SYSFS_PATH, R_OK) != 0)
+  char sys_class_power_supply[PATH_MAX] = {0};
+  ssnprintf(sys_class_power_supply, sizeof(sys_class_power_supply),
+            "%s/class/power_supply", sys_dir());
+
+  if (access(sys_class_power_supply, R_OK) != 0)
     return ENOENT;
 
-  status = walk_directory(SYSFS_PATH, read_sysfs_callback,
+  status = walk_directory(sys_class_power_supply, read_sysfs_callback,
                           /* user_data = */ &battery_counter,
                           /* include hidden */ 0);
   return status;
@@ -658,10 +659,14 @@ static int read_acpi(void) /* {{{ */
   int status;
   int battery_counter = 0;
 
-  if (access(PROC_ACPI_PATH, R_OK) != 0)
+  char proc_acpi_battery[PATH_MAX] = {0};
+  ssnprintf(proc_acpi_battery, sizeof(proc_acpi_battery), "%s/acpi/battery",
+            proc_dir());
+
+  if (access(proc_acpi_battery, R_OK) != 0)
     return ENOENT;
 
-  status = walk_directory(PROC_ACPI_PATH, read_acpi_callback,
+  status = walk_directory(proc_acpi_battery, read_acpi_callback,
                           /* user_data = */ &battery_counter,
                           /* include hidden */ 0);
   return status;
@@ -683,7 +688,7 @@ static int read_pmu(void) /* {{{ */
     gauge_t voltage = NAN;
     gauge_t charge = NAN;
 
-    snprintf(filename, sizeof(filename), PROC_PMU_PATH_FORMAT, i);
+    snprintf(filename, sizeof(filename), "%s/pmu/battery_%i", proc_dir(), i);
     if (access(filename, R_OK) != 0)
       break;
 

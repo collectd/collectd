@@ -177,7 +177,9 @@ DEF_TEST(access_config) {
   EXPECT_EQ_PTR(pcie_open_proc, pcie_fops.open);
   EXPECT_EQ_PTR(pcie_close, pcie_fops.close);
   EXPECT_EQ_PTR(pcie_read, pcie_fops.read);
-  EXPECT_EQ_STR(PCIE_DEFAULT_PROCDIR, pcie_config.access_dir);
+  char want_proc[PATH_MAX] = {0};
+  ssnprintf(want_proc, sizeof(want_proc), "%s/bus/pci", proc_dir());
+  EXPECT_EQ_STR(want_proc, pcie_config.access_dir);
 
   sstrncpy(pcie_config.access_dir, "Test", sizeof(pcie_config.access_dir));
   pcie_access_config();
@@ -193,7 +195,9 @@ DEF_TEST(access_config) {
 
   pcie_config.access_dir[0] = '\0';
   pcie_access_config();
-  EXPECT_EQ_STR(PCIE_DEFAULT_SYSFSDIR, pcie_config.access_dir);
+  char want_sys[PATH_MAX] = {0};
+  ssnprintf(want_sys, sizeof(want_sys), "%s/bus/pci", sys_dir());
+  EXPECT_EQ_STR(want_sys, pcie_config.access_dir);
 
   return 0;
 }
