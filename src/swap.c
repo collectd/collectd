@@ -283,9 +283,12 @@ static int swap_read_separate(metric_family_t *fams) /* {{{ */
   FILE *fh;
   char buffer[1024];
 
-  fh = fopen("/proc/swaps", "r");
+  char proc_swaps[PATH_MAX] = {0};
+  ssnprintf(proc_swaps, sizeof(proc_swaps), "%s/swaps", proc_dir());
+
+  fh = fopen(proc_swaps, "r");
   if (fh == NULL) {
-    WARNING("swap plugin: fopen (/proc/swaps) failed: %s", STRERRNO);
+    WARNING("swap plugin: fopen(\"%s\") failed: %s", proc_swaps, STRERRNO);
     return -1;
   }
 
@@ -338,9 +341,12 @@ static int swap_read_combined(metric_family_t *fams) /* {{{ */
   gauge_t swap_free = NAN;
   gauge_t swap_total = NAN;
 
-  fh = fopen("/proc/meminfo", "r");
+  char proc_meminfo[PATH_MAX] = {0};
+  ssnprintf(proc_meminfo, sizeof(proc_meminfo), "%s/meminfo", proc_dir());
+
+  fh = fopen(proc_meminfo, "r");
   if (fh == NULL) {
-    WARNING("swap plugin: fopen (/proc/meminfo) failed: %s", STRERRNO);
+    WARNING("swap plugin: fopen(\"%s\") failed: %s", proc_meminfo, STRERRNO);
     return -1;
   }
 
@@ -383,9 +389,12 @@ static int swap_read_combined(metric_family_t *fams) /* {{{ */
 
 static int swap_read_vmstat(metric_family_t *fams) /* {{{ */
 {
-  FILE *fh = fopen("/proc/vmstat", "r");
+  char proc_vmstat[PATH_MAX] = {0};
+  ssnprintf(proc_vmstat, sizeof(proc_vmstat), "%s/vmstat", proc_dir());
+
+  FILE *fh = fopen(proc_vmstat, "r");
   if (fh == NULL) {
-    WARNING("swap: fopen(/proc/vmstat): %s", STRERRNO);
+    WARNING("swap: fopen(\"%s\"): %s", proc_vmstat, STRERRNO);
     return -1;
   }
 

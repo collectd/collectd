@@ -180,7 +180,7 @@ static struct thread_data {
   unsigned int flags;
 #define CPU_IS_FIRST_THREAD_IN_CORE 0x2
 #define CPU_IS_FIRST_CORE_IN_PACKAGE 0x4
-} * thread_delta, *thread_even, *thread_odd;
+} *thread_delta, *thread_even, *thread_odd;
 
 static struct core_data {
   unsigned long long c3;
@@ -188,7 +188,7 @@ static struct core_data {
   unsigned long long c7;
   unsigned int core_temp_c;
   unsigned int core_id;
-} * core_delta, *core_even, *core_odd;
+} *core_delta, *core_even, *core_odd;
 
 static struct pkg_data {
   unsigned long long pc2;
@@ -209,7 +209,7 @@ static struct pkg_data {
   uint32_t uncore;
   unsigned int tcc_activation_temp;
   unsigned int pkg_temp_c;
-} * package_delta, *package_even, *package_odd;
+} *package_delta, *package_even, *package_odd;
 
 #define DELTA_COUNTERS thread_delta, core_delta, package_delta
 #define ODD_COUNTERS thread_odd, core_odd, package_odd
@@ -1149,14 +1149,15 @@ parse_int_file(const char *fmt, ...) {
 }
 
 static int get_threads_on_core(unsigned int cpu) {
-  char path[80];
+  char path[PATH_MAX];
   FILE *filep;
   int sib1, sib2;
   int matches;
   char character;
 
   snprintf(path, sizeof(path),
-           "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+           "%s/devices/system/cpu/cpu%d/topology/thread_siblings_list",
+           sys_dir(), cpu);
   filep = fopen(path, "r");
   if (!filep) {
     ERROR("turbostat plugin: Failed to open '%s'", path);
@@ -1187,15 +1188,18 @@ for_all_proc_cpus(int(func)(unsigned int)) {
   unsigned int cpu_num;
   int retval;
 
-  fp = fopen("/proc/stat", "r");
+  char proc_stat[PATH_MAX] = {0};
+  ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
+
+  fp = fopen(proc_stat, "r");
   if (!fp) {
-    ERROR("turbostat plugin: Failed to open /proc/stat");
+    ERROR("turbostat plugin: Failed to open %s", proc_stat);
     return -1;
   }
 
   retval = fscanf(fp, "cpu %*d %*d %*d %*d %*d %*d %*d %*d %*d %*d\n");
   if (retval != 0) {
-    ERROR("turbostat plugin: Failed to parse /proc/stat");
+    ERROR("turbostat plugin: Failed to parse %s", proc_stat);
     fclose(fp);
     return -1;
   }
@@ -1293,7 +1297,8 @@ static int __attribute__((warn_unused_result)) topology_probe(void) {
     }
 
     ret = parse_int_file(
-        "/sys/devices/system/cpu/cpu%d/topology/physical_package_id", i);
+        "%s/devices/system/cpu/cpu%d/topology/physical_package_id", sys_dir(),
+        i);
     if (ret < 0)
       goto err;
     else
@@ -1301,7 +1306,8 @@ static int __attribute__((warn_unused_result)) topology_probe(void) {
     if (cpu->package_id > max_package_id)
       max_package_id = cpu->package_id;
 
-    ret = parse_int_file("/sys/devices/system/cpu/cpu%d/topology/core_id", i);
+    ret = parse_int_file("%s/devices/system/cpu/cpu%d/topology/core_id",
+                         sys_dir(), i);
     if (ret < 0)
       goto err;
     else
@@ -1309,7 +1315,8 @@ static int __attribute__((warn_unused_result)) topology_probe(void) {
     if (cpu->core_id > max_core_id)
       max_core_id = cpu->core_id;
     ret = parse_int_file(
-        "/sys/devices/system/cpu/cpu%d/topology/core_siblings_list", i);
+        "%s/devices/system/cpu/cpu%d/topology/core_siblings_list", sys_dir(),
+        i);
     if (ret < 0)
       goto err;
     else if ((unsigned int)ret == i)
@@ -1323,7 +1330,8 @@ static int __attribute__((warn_unused_result)) topology_probe(void) {
     if (num_threads > max_threads)
       max_threads = num_threads;
     ret = parse_int_file(
-        "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", i);
+        "%s/devices/system/cpu/cpu%d/topology/thread_siblings_list", sys_dir(),
+        i);
     if (ret < 0)
       goto err;
     else if ((unsigned int)ret == i)

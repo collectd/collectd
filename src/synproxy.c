@@ -30,8 +30,6 @@
 
 #define SYNPROXY_FIELDS 6
 
-static const char *synproxy_stat_path = "/proc/net/stat/synproxy";
-
 static const char *column_names[SYNPROXY_FIELDS] = {
     "entries", "syn_received",   "invalid",
     "valid",   "retransmission", "reopened"};
@@ -60,9 +58,13 @@ static int synproxy_read(void) {
   value_t results[SYNPROXY_FIELDS];
   int is_header = 1, status = 0;
 
-  FILE *fh = fopen(synproxy_stat_path, "r");
+  char proc_net_stat_synproxy[PATH_MAX] = {0};
+  ssnprintf(proc_net_stat_synproxy, sizeof(proc_net_stat_synproxy),
+            "%s/net/stat/synproxy", proc_dir());
+
+  FILE *fh = fopen(proc_net_stat_synproxy, "r");
   if (fh == NULL) {
-    ERROR("synproxy plugin: unable to open %s", synproxy_stat_path);
+    ERROR("synproxy plugin: unable to open %s", proc_net_stat_synproxy);
     return -1;
   }
 
@@ -79,7 +81,7 @@ static int synproxy_read(void) {
     int numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
     if (numfields != SYNPROXY_FIELDS) {
       ERROR("synproxy plugin: unexpected number of columns in %s",
-            synproxy_stat_path);
+            proc_net_stat_synproxy);
       status = -1;
       break;
     }

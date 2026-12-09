@@ -36,8 +36,6 @@
 
 #define BUFSIZE 512
 
-#define PROCDIR "/proc/virtual"
-
 #if !KERNEL_LINUX
 #error "No applicable input method."
 #endif
@@ -124,10 +122,13 @@ static derive_t vserver_get_sock_bytes(const char *s) {
 static int vserver_read(void) {
   DIR *proc;
 
+  char proc_virtual[PATH_MAX] = {0};
+  ssnprintf(proc_virtual, sizeof(proc_virtual), "%s/virtual", proc_dir());
+
   errno = 0;
-  proc = opendir(PROCDIR);
+  proc = opendir(proc_virtual);
   if (proc == NULL) {
-    ERROR("vserver plugin: fopen (%s): %s", PROCDIR, STRERRNO);
+    ERROR("vserver plugin: fopen (%s): %s", proc_virtual, STRERRNO);
     return -1;
   }
 
@@ -150,7 +151,7 @@ static int vserver_read(void) {
       if (errno == 0) /* end of directory */
         break;
 
-      ERROR("vserver plugin: failed to read directory %s: %s", PROCDIR,
+      ERROR("vserver plugin: failed to read directory %s: %s", proc_virtual,
             STRERRNO);
       closedir(proc);
       return -1;
@@ -159,7 +160,7 @@ static int vserver_read(void) {
     if (dent->d_name[0] == '.')
       continue;
 
-    len = snprintf(file, sizeof(file), PROCDIR "/%s", dent->d_name);
+    len = snprintf(file, sizeof(file), "%s/%s", proc_virtual, dent->d_name);
     if ((len < 0) || (len >= BUFSIZE))
       continue;
 
@@ -173,7 +174,8 @@ static int vserver_read(void) {
       continue;
 
     /* socket message accounting */
-    len = snprintf(file, sizeof(file), PROCDIR "/%s/cacct", dent->d_name);
+    len =
+        snprintf(file, sizeof(file), "%s/%s/cacct", proc_virtual, dent->d_name);
     if ((len < 0) || ((size_t)len >= sizeof(file)))
       continue;
 
@@ -215,7 +217,8 @@ static int vserver_read(void) {
     }
 
     /* thread information and load */
-    len = snprintf(file, sizeof(file), PROCDIR "/%s/cvirt", dent->d_name);
+    len =
+        snprintf(file, sizeof(file), "%s/%s/cvirt", proc_virtual, dent->d_name);
     if ((len < 0) || ((size_t)len >= sizeof(file)))
       continue;
 
@@ -259,7 +262,8 @@ static int vserver_read(void) {
     }
 
     /* processes and memory usage */
-    len = snprintf(file, sizeof(file), PROCDIR "/%s/limit", dent->d_name);
+    len =
+        snprintf(file, sizeof(file), "%s/%s/limit", proc_virtual, dent->d_name);
     if ((len < 0) || ((size_t)len >= sizeof(file)))
       continue;
 

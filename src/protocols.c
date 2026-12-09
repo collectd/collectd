@@ -34,9 +34,6 @@
 #error "No applicable input method."
 #endif
 
-#define SNMP_FILE "/proc/net/snmp"
-#define NETSTAT_FILE "/proc/net/netstat"
-
 /*
  * Global variables
  */
@@ -184,11 +181,18 @@ static int protocols_read(void) {
   int status;
   int success = 0;
 
-  status = read_file(SNMP_FILE);
+  char proc_net_snmp[PATH_MAX] = {0};
+  ssnprintf(proc_net_snmp, sizeof(proc_net_snmp), "%s/net/snmp", proc_dir());
+
+  status = read_file(proc_net_snmp);
   if (status == 0)
     success++;
 
-  status = read_file(NETSTAT_FILE);
+  char proc_net_netstat[PATH_MAX] = {0};
+  ssnprintf(proc_net_netstat, sizeof(proc_net_netstat), "%s/net/netstat",
+            proc_dir());
+
+  status = read_file(proc_net_netstat);
   if (status == 0)
     success++;
 

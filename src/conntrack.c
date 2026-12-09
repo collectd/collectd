@@ -30,10 +30,10 @@
 #error "No applicable input method."
 #endif
 
-#define CONNTRACK_FILE "/proc/sys/net/netfilter/nf_conntrack_count"
-#define CONNTRACK_MAX_FILE "/proc/sys/net/netfilter/nf_conntrack_max"
-#define CONNTRACK_FILE_OLD "/proc/sys/net/ipv4/netfilter/ip_conntrack_count"
-#define CONNTRACK_MAX_FILE_OLD "/proc/sys/net/ipv4/netfilter/ip_conntrack_max"
+#define CONNTRACK_FILE "sys/net/netfilter/nf_conntrack_count"
+#define CONNTRACK_MAX_FILE "sys/net/netfilter/nf_conntrack_max"
+#define CONNTRACK_FILE_OLD "sys/net/ipv4/netfilter/ip_conntrack_count"
+#define CONNTRACK_MAX_FILE_OLD "sys/net/ipv4/netfilter/ip_conntrack_max"
 
 static const char *config_keys[] = {"OldFiles"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
@@ -68,13 +68,16 @@ static void conntrack_submit(const char *type, const char *type_instance,
 static int conntrack_read(void) {
   value_t conntrack, conntrack_max, conntrack_pct;
 
-  char const *path = old_files ? CONNTRACK_FILE_OLD : CONNTRACK_FILE;
+  char path[PATH_MAX] = {0};
+  ssnprintf(path, sizeof(path), "%s/%s", proc_dir(),
+            old_files ? CONNTRACK_FILE_OLD : CONNTRACK_FILE);
   if (parse_value_file(path, &conntrack, DS_TYPE_GAUGE) != 0) {
     ERROR("conntrack plugin: Reading \"%s\" failed.", path);
     return -1;
   }
 
-  path = old_files ? CONNTRACK_MAX_FILE_OLD : CONNTRACK_MAX_FILE;
+  ssnprintf(path, sizeof(path), "%s/%s", proc_dir(),
+            old_files ? CONNTRACK_MAX_FILE_OLD : CONNTRACK_MAX_FILE);
   if (parse_value_file(path, &conntrack_max, DS_TYPE_GAUGE) != 0) {
     ERROR("conntrack plugin: Reading \"%s\" failed.", path);
     return -1;

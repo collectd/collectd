@@ -763,24 +763,24 @@ static int cpu_read(void) {
   /* }}} #endif PROCESSOR_CPU_LOAD_INFO */
 
 #elif defined(KERNEL_LINUX) /* {{{ */
-  FILE *fh;
-  char buf[1024];
+  char proc_stat[PATH_MAX] = {0};
+  ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
 
-  char *fields[11];
-  int numfields;
-
-  if ((fh = fopen("/proc/stat", "r")) == NULL) {
-    ERROR("cpu plugin: fopen (/proc/stat) failed: %s", STRERRNO);
+  FILE *fh = fopen(proc_stat, "r");
+  if (fh == NULL) {
+    ERROR("cpu plugin: fopen(\"%s\") failed: %s", proc_stat, STRERRNO);
     return -1;
   }
 
-  while (fgets(buf, 1024, fh) != NULL) {
-    if (strncmp(buf, "cpu", 3))
+  char buf[1024] = {0};
+  while (fgets(buf, sizeof(buf), fh) != NULL) {
+    if (strncmp(buf, "cpu", 3) != 0)
       continue;
     if ((buf[3] < '0') || (buf[3] > '9'))
       continue;
 
-    numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
+    char *fields[11] = {0};
+    int numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
     if (numfields < 5)
       continue;
 

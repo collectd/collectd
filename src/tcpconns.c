@@ -615,13 +615,14 @@ static int conn_handle_line(char *buffer) {
 } /* int conn_handle_line */
 
 static int conn_read_file(const char *file) {
-  FILE *fh;
-  char buffer[1024];
+  char proc_file[PATH_MAX] = {0};
+  ssnprintf(proc_file, sizeof(proc_file), "%s/%s", proc_dir(), file);
 
-  fh = fopen(file, "r");
+  FILE *fh = fopen(proc_file, "r");
   if (fh == NULL)
     return -1;
 
+  char buffer[1024];
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
     conn_handle_line(buffer);
   } /* while (fgets) */
@@ -630,10 +631,10 @@ static int conn_read_file(const char *file) {
 
   return 0;
 } /* int conn_read_file */
-  /* #endif KERNEL_LINUX */
+/* #endif KERNEL_LINUX */
 
 #elif HAVE_SYSCTLBYNAME
-  /* #endif HAVE_SYSCTLBYNAME */
+/* #endif HAVE_SYSCTLBYNAME */
 
 #elif HAVE_LIBKVM_NLIST
 #endif /* HAVE_LIBKVM_NLIST */
@@ -694,9 +695,9 @@ static int conn_read(void) {
   } else if (linux_source == SRC_PROC) {
     int errors_num = 0;
 
-    if (conn_read_file("/proc/net/tcp") != 0)
+    if (conn_read_file("net/tcp") != 0)
       errors_num++;
-    if (conn_read_file("/proc/net/tcp6") != 0)
+    if (conn_read_file("net/tcp6") != 0)
       errors_num++;
 
     if (errors_num < 2)
@@ -714,7 +715,8 @@ static int conn_read(void) {
       linux_source = SRC_NETLINK;
     } else {
       INFO("tcpconns plugin: Reading from netlink failed. "
-           "Will read from /proc from now on.");
+           "Will read from %s from now on.",
+           proc_dir());
       linux_source = SRC_PROC;
 
       /* return success here to avoid the "plugin failed" message. */
@@ -722,14 +724,13 @@ static int conn_read(void) {
     }
   }
 
-  if (status == 0)
-    conn_submit_all();
-  else
+  if (status != 0)
     return status;
 
+  conn_submit_all();
   return 0;
 } /* int conn_read */
-  /* #endif KERNEL_LINUX */
+/* #endif KERNEL_LINUX */
 
 #elif HAVE_SYSCTLBYNAME
 static int conn_read(void) {
@@ -848,8 +849,8 @@ static int conn_read(void) {
 
   return 0;
 }
-  /* int conn_read */
-  /* #endif HAVE_KVM_GETFILES */
+/* int conn_read */
+/* #endif HAVE_KVM_GETFILES */
 
 #elif HAVE_LIBKVM_NLIST
 static int kread(u_long addr, void *buf, int size) {
@@ -966,7 +967,7 @@ static int conn_read(void) {
 
   return 0;
 }
-  /* #endif HAVE_LIBKVM_NLIST */
+/* #endif HAVE_LIBKVM_NLIST */
 
 #elif KERNEL_AIX
 

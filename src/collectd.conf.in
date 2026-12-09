@@ -53,6 +53,11 @@
 #WriteQueueLimitHigh 1000000
 #WriteQueueLimitLow   800000
 
+# Location of the proc and sys file systems (Linux only). Change these when
+# running in a container with the host's /proc and /sys mounted elsewhere.
+#ProcDir "/proc"
+#SysDir  "/sys"
+
 ##############################################################################
 # Logging                                                                    #
 #----------------------------------------------------------------------------#

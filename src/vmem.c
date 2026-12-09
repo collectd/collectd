@@ -103,9 +103,12 @@ static int vmem_read(void) {
   FILE *fh;
   char buffer[1024];
 
-  fh = fopen("/proc/vmstat", "r");
+  char proc_vmstat[PATH_MAX] = {0};
+  ssnprintf(proc_vmstat, sizeof(proc_vmstat), "%s/vmstat", proc_dir());
+
+  fh = fopen(proc_vmstat, "r");
   if (fh == NULL) {
-    ERROR("vmem plugin: fopen (/proc/vmstat) failed: %s", STRERRNO);
+    ERROR("vmem plugin: fopen(\"%s\") failed: %s", proc_vmstat, STRERRNO);
     return -1;
   }
 

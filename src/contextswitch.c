@@ -88,9 +88,12 @@ static int cs_read(void) {
   derive_t result = 0;
   int status = -2;
 
-  fh = fopen("/proc/stat", "r");
+  char proc_stat[PATH_MAX] = {0};
+  ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
+
+  fh = fopen(proc_stat, "r");
   if (fh == NULL) {
-    ERROR("contextswitch plugin: unable to open /proc/stat: %s", STRERRNO);
+    ERROR("contextswitch plugin: unable to open %s: %s", proc_stat, STRERRNO);
     return -1;
   }
 

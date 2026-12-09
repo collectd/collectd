@@ -447,10 +447,13 @@ static int memory_read_internal(int64_t values[STATE_MAX]) {
   /* #endif HAVE_SYSCTLBYNAME */
 
 #elif KERNEL_LINUX
-  FILE *fh = fopen("/proc/meminfo", "r");
+  char proc_meminfo[PATH_MAX] = {0};
+  ssnprintf(proc_meminfo, sizeof(proc_meminfo), "%s/meminfo", proc_dir());
+
+  FILE *fh = fopen(proc_meminfo, "r");
   if (fh == NULL) {
     int status = errno;
-    ERROR("memory plugin: fopen(\"/proc/meminfo\") failed: %s", STRERRNO);
+    ERROR("memory plugin: fopen(\"%s\") failed: %s", proc_meminfo, STRERRNO);
     return status;
   }
 

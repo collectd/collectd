@@ -33,10 +33,6 @@
 #error "No applicable input method."
 #endif
 
-#ifndef NUMA_ROOT_DIR
-#define NUMA_ROOT_DIR "/sys/devices/system/node"
-#endif
-
 static int max_node = -1;
 
 static void numa_dispatch_value(int node, /* {{{ */
@@ -62,7 +58,8 @@ static int numa_read_node(int node) /* {{{ */
   int status;
   int success;
 
-  snprintf(path, sizeof(path), NUMA_ROOT_DIR "/node%i/numastat", node);
+  snprintf(path, sizeof(path), "%s/devices/system/node/node%i/numastat",
+           sys_dir(), node);
 
   fh = fopen(path, "r");
   if (fh == NULL) {
@@ -126,7 +123,8 @@ static int numa_init(void) /* {{{ */
     struct stat statbuf = {0};
     int status;
 
-    snprintf(path, sizeof(path), NUMA_ROOT_DIR "/node%i", max_node + 1);
+    snprintf(path, sizeof(path), "%s/devices/system/node/node%i", sys_dir(),
+             max_node + 1);
 
     status = stat(path, &statbuf);
     if (status == 0) {

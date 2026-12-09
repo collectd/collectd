@@ -52,27 +52,40 @@ static ignorelist_t *ignorelist;
 /* Listing ports *************************************************************/
 
 static int ib_glob_ports(glob_t *g) {
-  return glob("/sys/class/infiniband/*/ports/*/state", GLOB_NOSORT, NULL, g);
+  char pattern[PATH_MAX] = {0};
+  ssnprintf(pattern, sizeof(pattern), "%s/class/infiniband/*/ports/*/state",
+            sys_dir());
+  return glob(pattern, GLOB_NOSORT, NULL, g);
 }
 
-static const int device_tok_idx = 3, port_tok_idx = 5;
+/* Token indexes relative to "<SysDir>/class/infiniband/", i.e. in
+ * "<device>/ports/<port>/state". */
+static const int device_tok_idx = 0, port_tok_idx = 2;
 
 static int ib_parse_glob_port(char *path, char **device, char **port) {
-  char *tok, *saveptr = NULL;
-  int j = 0;
   *device = NULL;
   *port = NULL;
-  tok = strtok_r(path, "/", &saveptr);
+
+  char prefix[PATH_MAX] = {0};
+  ssnprintf(prefix, sizeof(prefix), "%s/class/infiniband/", sys_dir());
+  size_t prefix_len = strlen(prefix);
+  if (strncmp(path, prefix, prefix_len) != 0)
+    return 1;
+
+  int j = 0;
+  char *saveptr = NULL;
+  char *tok = strtok_r(path + prefix_len, "/", &saveptr);
   while (tok != NULL) {
-    if (j == device_tok_idx)
+    if (j == device_tok_idx) {
       *device = tok;
-    else if (j == port_tok_idx) {
+    } else if (j == port_tok_idx) {
       *port = tok;
       break;
     }
     j++;
     tok = strtok_r(NULL, "/", &saveptr);
   }
+
   return (*device != NULL && *port != NULL) ? 0 : 1;
 }
 
@@ -81,8 +94,8 @@ static int ib_parse_glob_port(char *path, char **device, char **port) {
 static int ib_read_value_file(const char *device, const char *port,
                               const char *filename, int ds_type, value_t *dst) {
   char path[PATH_MAX];
-  if (snprintf(path, PATH_MAX, "/sys/class/infiniband/%s/ports/%s/%s", device,
-               port, filename) < 0)
+  if (snprintf(path, PATH_MAX, "%s/class/infiniband/%s/ports/%s/%s", sys_dir(),
+               device, port, filename) < 0)
     return 1;
   if (parse_value_file(path, dst, ds_type) != 0)
     return 1;
@@ -102,8 +115,8 @@ static int ib_read_value_file_num_only(const char *device, const char *port,
   FILE *fh;
   char buffer[256];
 
-  if (snprintf(path, PATH_MAX, "/sys/class/infiniband/%s/ports/%s/%s", device,
-               port, filename) < 0)
+  if (snprintf(path, PATH_MAX, "%s/class/infiniband/%s/ports/%s/%s", sys_dir(),
+               device, port, filename) < 0)
     return 1;
 
   // copied from parse_value_file()

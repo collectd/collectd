@@ -39,7 +39,6 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 
-static const char *drbd_stats = "/proc/drbd";
 static const char *drbd_names[] = {
     "network_send",   /* ns (network send) */
     "network_recv",   /* nr (network receive) */
@@ -114,9 +113,12 @@ static int drbd_read(void) {
   char *fields[16];
   int fields_num = 0;
 
-  fh = fopen(drbd_stats, "r");
+  char proc_drbd[PATH_MAX] = {0};
+  ssnprintf(proc_drbd, sizeof(proc_drbd), "%s/drbd", proc_dir());
+
+  fh = fopen(proc_drbd, "r");
   if (fh == NULL) {
-    WARNING("drbd plugin: Unable to open %s", drbd_stats);
+    WARNING("drbd plugin: Unable to open %s", proc_drbd);
     return EINVAL;
   }
 

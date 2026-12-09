@@ -931,6 +931,8 @@ int uc_get_rate(__attribute__((unused)) metric_t const *m,
   return ENOTSUP;
 }
 
+char const *sys_dir(void) { return DEFAULT_SYS_DIR; }
+
 /* ------------------------------------------------------------------------- */
 /* TEST: plugin setup & teardown */
 

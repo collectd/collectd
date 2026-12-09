@@ -50,9 +50,16 @@ static int serial_read(void) {
   FILE *fh;
   char buffer[1024];
 
+  char proc_tty_driver_serial[PATH_MAX] = {0};
+  ssnprintf(proc_tty_driver_serial, sizeof(proc_tty_driver_serial),
+            "%s/tty/driver/serial", proc_dir());
+  char proc_tty_driver_ttys[PATH_MAX] = {0};
+  ssnprintf(proc_tty_driver_ttys, sizeof(proc_tty_driver_ttys),
+            "%s/tty/driver/ttyS", proc_dir());
+
   /* there are a variety of names for the serial device */
-  if ((fh = fopen("/proc/tty/driver/serial", "r")) == NULL &&
-      (fh = fopen("/proc/tty/driver/ttyS", "r")) == NULL) {
+  if ((fh = fopen(proc_tty_driver_serial, "r")) == NULL &&
+      (fh = fopen(proc_tty_driver_ttys, "r")) == NULL) {
     WARNING("serial: fopen: %s", STRERRNO);
     return -1;
   }

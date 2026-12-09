@@ -682,8 +682,9 @@ static bool add_gpu_labels(gpu_device_t *gpu, zes_device_handle_t dev) {
       continue;
     }
 
-    char path[64], buf[1024];
-    snprintf(path, sizeof(path), "/sys/class/drm/%s/device/uevent", dev_file);
+    char path[PATH_MAX], buf[1024];
+    snprintf(path, sizeof(path), "%s/class/drm/%s/device/uevent", sys_dir(),
+             dev_file);
     if (read_text_file_contents(path, buf, sizeof(buf)) <= 0) {
       INFO(PLUGIN_NAME ": device <-> BDF mapping file missing: %s", path);
       continue;
@@ -710,7 +711,7 @@ static bool add_gpu_labels(gpu_device_t *gpu, zes_device_handle_t dev) {
     gpu->dev_file = sstrdup(dev_file);
 
     /* get also its PCI ID */
-    snprintf(path, sizeof(path), "/sys/class/drm/%s/device/device",
+    snprintf(path, sizeof(path), "%s/class/drm/%s/device/device", sys_dir(),
              gpu->dev_file);
     if (read_text_file_contents(path, buf, sizeof(buf)) > 0) {
       strstripnewline(buf);
