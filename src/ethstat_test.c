@@ -30,102 +30,145 @@
 #include "ethstat.c"
 #include "testing.h"
 
-#define NPROCS 2
-#define MAX_SAVE_DATA_SUBMIT 4
+/* mock ioctl(2): the driver reports two counters. */
+#define MOCK_ETHTOOL_STATS_NUM 2
+static char const *mock_ethtool_names[MOCK_ETHTOOL_STATS_NUM] = {"rx_bytes",
+                                                                 "tx_bytes"};
+static uint64_t mock_ethtool_values[MOCK_ETHTOOL_STATS_NUM] = {1234, 5678};
 
-// mock
-
-uint64_t matric_in_ethtool = 0;
 int ioctl(int __fd, unsigned long int __request, ...) {
   va_list valist;
   va_start(valist, __request);
   struct ifreq *ifr = va_arg(valist, struct ifreq *);
   va_end(valist);
 
-  uint32_t ethcmd = (uint32_t)*ifr->ifr_data;
-  void *addr = (void *)ifr->ifr_data;
-
-  // prepare struct to resposne
-  struct ethtool_drvinfo *drvinfo =
-      (struct ethtool_drvinfo *)addr; // ETHTOOL_GDRVINFO
-  struct ethtool_gstrings *strings =
-      (struct ethtool_gstrings *)addr; // ETHTOOL_GSTRINGS
-  struct ethtool_stats *stats = (struct ethtool_stats *)addr; // ETHTOOL_GSTATS
+  uint32_t ethcmd = 0;
+  memcpy(&ethcmd, ifr->ifr_data, sizeof(ethcmd));
 
   switch (ethcmd) {
   case ETHTOOL_GDRVINFO: {
-    drvinfo->n_stats = 1;
-    return 1; // OK
+    struct ethtool_drvinfo *drvinfo = (void *)ifr->ifr_data;
+    drvinfo->n_stats = MOCK_ETHTOOL_STATS_NUM;
+    return 0;
   }
-
   case ETHTOOL_GSTRINGS: {
-    memcpy(strings->data, "rx_bytes", 9);
-    return 2; // OK
+    struct ethtool_gstrings *strings = (void *)ifr->ifr_data;
+    for (size_t i = 0; i < MOCK_ETHTOOL_STATS_NUM; i++) {
+      strncpy((char *)&strings->data[i * ETH_GSTRING_LEN],
+              mock_ethtool_names[i], ETH_GSTRING_LEN);
+    }
+    return 0;
   }
-
   case ETHTOOL_GSTATS: {
-    memcpy(stats->data, &matric_in_ethtool, 8);
-    return 3; // OK
+    struct ethtool_stats *stats = (void *)ifr->ifr_data;
+    memcpy(stats->data, mock_ethtool_values, sizeof(mock_ethtool_values));
+    return 0;
+  }
   }
 
-  default:
-    return -1; // no mock feature
-  }
-  return -2; // something wrong
-};
-
-FILE *fopen(__attribute__((unused)) const char *path,
-            __attribute__((unused)) const char *mode) {
-  static FILE f;
-  return &f;
-}
-int fclose(FILE *__stream) { return 0; }
-
-// this varable can be changed between tests. The value given here will pretend
-// to be the value read from the file
-uint64_t matric_in_file = 0;
-
-int fscanf(FILE *stream, const char *format, ...) {
-  va_list arg;
-  va_start(arg, format);
-  uint64_t *pointer;
-  pointer = va_arg(arg, uint64_t *);
-  *pointer = matric_in_file;
-  va_end(arg);
-  return 1;
+  errno = EOPNOTSUPP;
+  return -1;
 }
 
-int data_submit_iterator = MAX_SAVE_DATA_SUBMIT - 1;
-counter_t data_submit[MAX_SAVE_DATA_SUBMIT];
+/* mock plugin_dispatch_metric_family: records the submitted metrics. */
+typedef struct {
+  char name[64];
+  char source[16];
+  counter_t value;
+} submission_t;
+
+static submission_t submissions[16];
+static size_t submissions_num;
 
 int plugin_dispatch_metric_family_ethstat_test(metric_family_t const *fam) {
-
-  data_submit_iterator++;
-  if (data_submit_iterator >= MAX_SAVE_DATA_SUBMIT - 1) {
-    data_submit_iterator = 0;
+  if (submissions_num >= STATIC_ARRAY_SIZE(submissions)) {
+    return ENOMEM;
   }
 
-  data_submit[data_submit_iterator] = fam->metric.ptr->value.counter;
+  metric_t const *m = fam->metric.ptr;
+  char const *source = metric_label_get(m, "source");
+
+  submission_t *s = submissions + submissions_num;
+  sstrncpy(s->name, fam->name, sizeof(s->name));
+  sstrncpy(s->source, (source != NULL) ? source : "", sizeof(s->source));
+  s->value = m->value.counter;
+  submissions_num++;
 
   return 0;
 }
-// END mock
 
-DEF_TEST(getNewNode) {
-  node_t *n_ret;
-  n_ret = getNewNode(1);
-  CHECK_NOT_NULL(n_ret);
-  EXPECT_EQ_UINT64(n_ret->val, 1);
-  OK1(n_ret->next == NULL, "expect NULL");
-  sfree(n_ret);
-
-  n_ret = getNewNode(0);
-  CHECK_NOT_NULL(n_ret);
-  EXPECT_EQ_UINT64(n_ret->val, 0);
-  OK1(n_ret->next == NULL, "expect NULL");
-  sfree(n_ret);
-  return 0;
+static submission_t const *find_submission(char const *name) {
+  for (size_t i = 0; i < submissions_num; i++) {
+    if (strcmp(name, submissions[i].name) == 0) {
+      return submissions + i;
+    }
+  }
+  return NULL;
 }
+
+static void reset_submissions(void) { submissions_num = 0; }
+
+/* fake sysfs: <sysfs_root>/class/net/eth0/statistics/{rx_bytes,rx_errors} */
+static char sysfs_root[] = "/tmp/ethstat_test.XXXXXX";
+
+static char const *sysfs_dirs[] = {
+    "class",
+    "class/net",
+    "class/net/eth0",
+    "class/net/eth0/statistics",
+};
+
+static struct {
+  char const *name;
+  char const *content;
+} sysfs_files[] = {
+    {"class/net/eth0/statistics/rx_bytes", "999\n"},
+    {"class/net/eth0/statistics/rx_errors", "7\n"},
+};
+
+static int setup_sysfs(void) {
+  if (mkdtemp(sysfs_root) == NULL) {
+    return errno;
+  }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(sysfs_dirs); i++) {
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s/%s", sysfs_root, sysfs_dirs[i]);
+    if (mkdir(path, 0700) != 0) {
+      return errno;
+    }
+  }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(sysfs_files); i++) {
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s/%s", sysfs_root, sysfs_files[i].name);
+    FILE *fh = fopen(path, "w");
+    if (fh == NULL) {
+      return errno;
+    }
+    fputs(sysfs_files[i].content, fh);
+    fclose(fh);
+  }
+
+  return global_option_set("SysDir", sysfs_root, /* from_cli = */ false);
+}
+
+static void teardown_sysfs(void) {
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(sysfs_files); i++) {
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s/%s", sysfs_root, sysfs_files[i].name);
+    unlink(path);
+  }
+
+  for (size_t i = STATIC_ARRAY_SIZE(sysfs_dirs); i > 0; i--) {
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s/%s", sysfs_root, sysfs_dirs[i - 1]);
+    rmdir(path);
+  }
+
+  rmdir(sysfs_root);
+}
+/* END mock */
 
 DEF_TEST(check_name) {
   bool b_ret;
@@ -146,112 +189,31 @@ DEF_TEST(check_name) {
   return 0;
 }
 
-DEF_TEST(add_sysfs_metric_to_readable) {
-  int i_ret;
-  interface_metrics_t *interface_group;
-
-  interface_group =
-      (interface_metrics_t *)calloc(1, sizeof(interface_metrics_t));
-
-  i_ret = add_sysfs_metric_to_readable(interface_group, "rx_bytes_123");
-
-  EXPECT_EQ_INT(i_ret, 0);
-  EXPECT_EQ_STR(interface_group->sysfs_metrics[0], "rx_bytes_123");
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_num, 1);
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_size, 2);
-
-  i_ret = add_sysfs_metric_to_readable(interface_group, NULL);
-  EXPECT_EQ_INT(i_ret, -1);
-  EXPECT_EQ_STR(interface_group->sysfs_metrics[0], "rx_bytes_123");
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_num, 1);
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_size, 2);
-
-  i_ret = add_sysfs_metric_to_readable(interface_group, "");
-  EXPECT_EQ_INT(-1, i_ret);
-  EXPECT_EQ_STR(interface_group->sysfs_metrics[0], "rx_bytes_123");
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_num, 1);
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_size, 2);
-
-  i_ret =
-      add_sysfs_metric_to_readable(interface_group, "../statistic/rx_bytes");
-  EXPECT_EQ_INT(-1, i_ret);
-  EXPECT_EQ_STR(interface_group->sysfs_metrics[0], "rx_bytes_123");
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_num, 1);
-  EXPECT_EQ_INT(interface_group->sysfs_metrics_size, 2);
-
-  sfree(interface_group->sysfs_metrics[0]);
-  sfree(interface_group->sysfs_metrics);
-  sfree(interface_group);
-  return 0;
-}
-
-DEF_TEST(add_readable_sysfs_metrics_to_ethtool_ignore_list) {
-  interface_metrics_t *interface_group;
-  int i_ret;
-  interface_group =
-      (interface_metrics_t *)calloc(1, sizeof(interface_metrics_t));
-
-  i_ret = add_sysfs_metric_to_readable(interface_group, "rx_bytes_123");
-  EXPECT_EQ_INT(i_ret, 0);
-  EXPECT_EQ_INT(
-      0, ignorelist_match(interface_group->ignorelist_ethtool, "rx_bytes_123"));
-  add_readable_sysfs_metrics_to_ethtool_ignore_list(interface_group);
-  EXPECT_EQ_INT(
-      1, ignorelist_match(interface_group->ignorelist_ethtool, "rx_bytes_123"));
-  EXPECT_EQ_INT(
-      0, ignorelist_match(interface_group->ignorelist_ethtool, "*x_bytes_123"));
-  EXPECT_EQ_INT(0,
-                ignorelist_match(interface_group->ignorelist_ethtool, "[.]*"));
-
-  sfree(interface_group->sysfs_metrics[0]);
-  sfree(interface_group->sysfs_metrics);
-  ignorelist_free(interface_group->ignorelist_ethtool);
-  sfree(interface_group);
-  return 0;
-}
-
 DEF_TEST(create_new_interfaces_group) {
-  oconfig_item_t *conf;
-  conf = (oconfig_item_t *)calloc(1, sizeof(oconfig_item_t));
-  conf->values_num = 1;
-  conf->values = (oconfig_value_t *)calloc(1, sizeof(oconfig_value_t));
-  conf->values[0].value.string = strdup("eth");
-  interface_metrics_t *interface_group;
-  interface_group =
-      (interface_metrics_t *)calloc(2, sizeof(interface_metrics_t));
-  create_new_interfaces_group(conf, interface_group);
+  char eth0[] = "eth0", eth1[] = "eth1";
+  oconfig_value_t values[] = {
+      {.value.string = eth0, .type = OCONFIG_TYPE_STRING},
+      {.value.string = eth1, .type = OCONFIG_TYPE_STRING},
+  };
+  oconfig_item_t conf = {
+      .values = values,
+      .values_num = STATIC_ARRAY_SIZE(values),
+  };
 
-  EXPECT_EQ_INT(conf->values_num, interface_group->interfaces_num);
-  OK1(interface_group->use_sys_class_net == false, "");
-  CHECK_NOT_NULL(interface_group->ignorelist_ethtool);
-  CHECK_NOT_NULL(interface_group->ignorelist_sysfs);
-  EXPECT_EQ_INT(24, interface_group->sysfs_metrics_size);
-  CHECK_NOT_NULL(interface_group->sysfs_metrics);
-  CHECK_NOT_NULL(interface_group->ethtool_metrics);
+  interface_metrics_t group = {0};
+  CHECK_ZERO(create_new_interfaces_group(&conf, &group));
 
-  CHECK_NOT_NULL(interface_group->interfaces);
-  for (int i = 0; i < conf->values_num; i++) {
-    EXPECT_EQ_STR(conf->values[i].value.string, interface_group->interfaces[i]);
-  }
+  EXPECT_EQ_INT(2, group.interfaces_num);
+  EXPECT_EQ_STR("eth0", group.interfaces[0]);
+  EXPECT_EQ_STR("eth1", group.interfaces[1]);
+  OK(group.use_sys_class_net == false);
+  CHECK_NOT_NULL(group.ignorelist_ethtool);
+  CHECK_NOT_NULL(group.ignorelist_sysfs);
   EXPECT_EQ_INT(1, interfaces_group_num);
-  EXPECT_EQ_INT(
-      0, ignorelist_match(interface_group->ignorelist_ethtool, "rx_bytes"));
-  EXPECT_EQ_INT(
-      0, ignorelist_match(interface_group->ignorelist_ethtool, "*x_bytes"));
-  EXPECT_EQ_INT(0,
-                ignorelist_match(interface_group->ignorelist_ethtool, "[.]*"));
+  EXPECT_EQ_INT(0, ignorelist_match(group.ignorelist_ethtool, "rx_bytes"));
 
-  sfree(interface_group->ignorelist_ethtool);
-  sfree(interface_group->ignorelist_sysfs);
-  sfree(interface_group->interfaces[0]);
-  sfree(interface_group->interfaces);
-  sfree(interface_group->sysfs_metrics);
-  sfree(interface_group->ethtool_metrics);
-  sfree(interface_group);
-
-  sfree(conf->values[0].value.string);
-  sfree(conf->values);
-  sfree(conf);
+  free_interfaces_group(&group);
+  interfaces_group_num = 0;
   return 0;
 }
 
@@ -301,164 +263,129 @@ DEF_TEST(ethstat_add_map) {
 }
 
 DEF_TEST(read_sysfs_metrics) {
+  ignorelist_t *il = ignorelist_create(/* invert = */ 0);
+  ignorelist_add(il, "rx_errors");
 
-  int i_ret = 0;
-  interface_metrics_t *interface_group;
+  char **names = NULL;
+  size_t names_num = 0;
+  reset_submissions();
+  CHECK_ZERO(read_sysfs_metrics("eth0", il, &names, &names_num));
 
-  interface_group =
-      (interface_metrics_t *)calloc(1, sizeof(interface_metrics_t));
-  oconfig_item_t *conf;
-  conf = (oconfig_item_t *)calloc(1, sizeof(oconfig_item_t));
-  conf->values_num = 1;
-  conf->values = (oconfig_value_t *)calloc(1, sizeof(oconfig_value_t));
-  conf->values[0].value.string = strdup("eno112");
-  create_new_interfaces_group(conf, interface_group);
-  interface_group->sysfs_metrics_num = 1;
-  interface_group->sysfs_metrics[0] = strdup("rx_bytes");
+  /* rx_errors is excluded. */
+  EXPECT_EQ_INT(1, submissions_num);
+  submission_t const *s = find_submission("rx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_SYSFS, s->source);
+  EXPECT_EQ_UINT64(999, s->value);
+  OK(find_submission("rx_errors") == NULL);
 
-  matric_in_file = 0;
-  i_ret = read_sysfs_metrics(interface_group->interfaces[0],
-                             interface_group->sysfs_metrics,
-                             interface_group->sysfs_metrics_num);
-  EXPECT_EQ_INT(0, i_ret);
-  EXPECT_EQ_INT(0, data_submit[data_submit_iterator]);
+  EXPECT_EQ_INT(1, names_num);
+  EXPECT_EQ_STR("rx_bytes", names[0]);
+  strarray_free(names, names_num);
 
-  matric_in_file = 999;
-  i_ret = read_sysfs_metrics(interface_group->interfaces[0],
-                             interface_group->sysfs_metrics,
-                             interface_group->sysfs_metrics_num);
-  EXPECT_EQ_INT(0, i_ret);
-  EXPECT_EQ_INT(999, data_submit[data_submit_iterator]);
+  /* An interface that does not exist is an error. */
+  names = NULL;
+  names_num = 0;
+  OK(read_sysfs_metrics("eth1", il, &names, &names_num) != 0);
+  EXPECT_EQ_INT(0, names_num);
 
-  matric_in_file = 0xFFFFFFFFFFFFFFFF;
-  i_ret = read_sysfs_metrics(interface_group->interfaces[0],
-                             interface_group->sysfs_metrics,
-                             interface_group->sysfs_metrics_num);
-  EXPECT_EQ_INT(0, i_ret);
-  EXPECT_EQ_UINT64(0xFFFFFFFFFFFFFFFF, data_submit[data_submit_iterator]);
+  /* The interface name must not be used to escape the sysfs directory. */
+  EXPECT_EQ_INT(EINVAL,
+                read_sysfs_metrics("../net/eth0", il, &names, &names_num));
 
-  matric_in_file = 0xFFFFFFFFFFFFFFFF;
-  matric_in_file++;
-  i_ret = read_sysfs_metrics(interface_group->interfaces[0],
-                             interface_group->sysfs_metrics,
-                             interface_group->sysfs_metrics_num);
-  EXPECT_EQ_INT(0, i_ret);
-  EXPECT_EQ_UINT64(0, data_submit[data_submit_iterator]);
-
-  sfree(interface_group->sysfs_metrics[0]);
-  sfree(interface_group->sysfs_metrics);
-
-  sfree(conf->values[0].value.string);
-  sfree(conf->values);
-  sfree(conf);
-  sfree(interface_group->ignorelist_ethtool);
-  sfree(interface_group->ethtool_metrics);
-  sfree(interface_group->ignorelist_sysfs);
-  sfree(interface_group->interfaces[0]);
-  sfree(interface_group->interfaces);
-  sfree(interface_group);
-
+  ignorelist_free(il);
   return 0;
 }
 
-DEF_TEST(complete_list_of_metrics_read_by_ethtool) {
-  int i_ret;
+DEF_TEST(read_ethtool_metrics) {
+  ignorelist_t *il = ignorelist_create(/* invert = */ 0);
 
-  interface_metrics_t *interface_group;
+  /* Counters in "exclude" are skipped. */
+  char rx_bytes[] = "rx_bytes";
+  char *exclude[] = {rx_bytes};
+  reset_submissions();
+  CHECK_ZERO(
+      read_ethtool_metrics("eth0", il, exclude, STATIC_ARRAY_SIZE(exclude)));
+  EXPECT_EQ_INT(1, submissions_num);
+  submission_t const *s = find_submission("tx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_ETH, s->source);
+  EXPECT_EQ_UINT64(5678, s->value);
 
-  interface_group =
-      (interface_metrics_t *)calloc(1, sizeof(interface_metrics_t));
-  oconfig_item_t *conf;
-  conf = (oconfig_item_t *)calloc(1, sizeof(oconfig_item_t));
-  conf->values_num = 1;
-  conf->values = (oconfig_value_t *)calloc(1, sizeof(oconfig_value_t));
-  conf->values[0].value.string = strdup("eno112");
-  create_new_interfaces_group(conf, interface_group);
+  /* Counters on the ignorelist are skipped. */
+  ignorelist_add(il, "tx_bytes");
+  reset_submissions();
+  CHECK_ZERO(read_ethtool_metrics("eth0", il, NULL, 0));
+  EXPECT_EQ_INT(1, submissions_num);
+  s = find_submission("rx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_ETH, s->source);
+  EXPECT_EQ_UINT64(1234, s->value);
 
-  i_ret = complete_list_of_metrics_read_by_ethtool(
-      interface_group->interfaces[0], interface_group->ignorelist_ethtool,
-      &interface_group->ethtool_metrics[0]);
-  EXPECT_EQ_INT(0, i_ret);
-
-  ignorelist_free(interface_group->ignorelist_ethtool);
-  node_t *current = interface_group->ethtool_metrics[0];
-  while (current != NULL) {
-    node_t *to_remove = current;
-    current = current->next;
-    sfree(to_remove);
-  }
-  sfree(interface_group->ethtool_metrics);
-
-  sfree(interface_group->sysfs_metrics[0]);
-  sfree(interface_group->sysfs_metrics);
-
-  sfree(conf->values[0].value.string);
-  sfree(conf->values);
-  sfree(conf);
-  sfree(interface_group->ignorelist_sysfs);
-  sfree(interface_group->interfaces[0]);
-  sfree(interface_group->interfaces);
-  sfree(interface_group);
-
+  ignorelist_free(il);
   return 0;
 }
 
 DEF_TEST(ethstat_read_interface) {
-  int i_ret;
+  interface_metrics_t group = {
+      .ignorelist_ethtool = ignorelist_create(/* invert = */ 0),
+      .ignorelist_sysfs = ignorelist_create(/* invert = */ 0),
+      .use_sys_class_net = true,
+  };
 
-  interface_metrics_t *interface_group;
+  /* rx_bytes is available from both sources and only submitted from sysfs. */
+  reset_submissions();
+  ethstat_read_interface(&group, "eth0");
+  EXPECT_EQ_INT(3, submissions_num);
 
-  interface_group =
-      (interface_metrics_t *)calloc(1, sizeof(interface_metrics_t));
-  oconfig_item_t *conf;
-  conf = (oconfig_item_t *)calloc(1, sizeof(oconfig_item_t));
-  conf->values_num = 1;
-  conf->values = (oconfig_value_t *)calloc(1, sizeof(oconfig_value_t));
-  conf->values[0].value.string = strdup("eno112");
-  create_new_interfaces_group(conf, interface_group);
+  submission_t const *s = find_submission("rx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_SYSFS, s->source);
+  EXPECT_EQ_UINT64(999, s->value);
 
-  i_ret = complete_list_of_metrics_read_by_ethtool(
-      interface_group->interfaces[0], interface_group->ignorelist_ethtool,
-      &interface_group->ethtool_metrics[0]);
-  EXPECT_EQ_INT(0, i_ret);
-  matric_in_ethtool = 1234;
-  i_ret = ethstat_read_interface(interface_group->interfaces[0],
-                                 interface_group->ethtool_metrics[0]);
-  EXPECT_EQ_INT(0, i_ret);
-  EXPECT_EQ_UINT64(1234, data_submit[data_submit_iterator]);
+  s = find_submission("rx_errors");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_SYSFS, s->source);
 
-  ignorelist_free(interface_group->ignorelist_ethtool);
-  node_t *current = interface_group->ethtool_metrics[0];
-  while (current != NULL) {
-    node_t *to_remove = current;
-    current = current->next;
-    sfree(to_remove);
-  }
-  sfree(interface_group->ethtool_metrics);
+  s = find_submission("tx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_ETH, s->source);
 
-  sfree(interface_group->sysfs_metrics[0]);
-  sfree(interface_group->sysfs_metrics);
+  /* A counter excluded from sysfs is submitted from ethtool instead. */
+  ignorelist_add(group.ignorelist_sysfs, "rx_bytes");
+  reset_submissions();
+  ethstat_read_interface(&group, "eth0");
+  EXPECT_EQ_INT(3, submissions_num);
+  s = find_submission("rx_bytes");
+  CHECK_NOT_NULL(s);
+  EXPECT_EQ_STR(SOURCE_ETH, s->source);
+  EXPECT_EQ_UINT64(1234, s->value);
 
-  sfree(conf->values[0].value.string);
-  sfree(conf->values);
-  sfree(conf);
-  sfree(interface_group->ignorelist_sysfs);
-  sfree(interface_group->interfaces[0]);
-  sfree(interface_group->interfaces);
-  sfree(interface_group);
+  /* Without UseSysClassNet, all counters come from ethtool. */
+  group.use_sys_class_net = false;
+  reset_submissions();
+  ethstat_read_interface(&group, "eth0");
+  EXPECT_EQ_INT(2, submissions_num);
+  OK(find_submission("rx_errors") == NULL);
 
+  free_interfaces_group(&group);
   return 0;
 }
 
 int main(void) {
-  RUN_TEST(getNewNode);
+  if (setup_sysfs() != 0) {
+    fprintf(stderr, "Setting up the fake sysfs in %s failed.\n", sysfs_root);
+    teardown_sysfs();
+    return 1;
+  }
+
   RUN_TEST(check_name);
-  RUN_TEST(add_readable_sysfs_metrics_to_ethtool_ignore_list);
   RUN_TEST(create_new_interfaces_group);
   RUN_TEST(ethstat_add_map);
-  RUN_TEST(add_sysfs_metric_to_readable);
   RUN_TEST(read_sysfs_metrics);
-  RUN_TEST(complete_list_of_metrics_read_by_ethtool);
+  RUN_TEST(read_ethtool_metrics);
   RUN_TEST(ethstat_read_interface);
+
+  teardown_sysfs();
   END_TEST;
 }

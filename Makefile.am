@@ -1144,6 +1144,7 @@ test_plugin_ethstat_SOURCES = src/ethstat_test.c
 test_plugin_ethstat_LDFLAGS = $(PLUGIN_LDFLAGS)
 test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la
 check_PROGRAMS += test_plugin_ethstat
+TESTS += test_plugin_ethstat
 endif
 
 if BUILD_PLUGIN_FHCOUNT
