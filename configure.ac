@@ -7378,7 +7378,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_bind="no (requires v5 compatibility mode)"
 	plugin_capabilities="no (requires v5 compatibility mode)"
 	plugin_ceph="no (requires v5 compatibility mode)"
-	plugin_cgroups="no (requires v5 compatibility mode)"
 	plugin_connectivity="no (requires v5 compatibility mode)"
 	plugin_conntrack="no (requires v5 compatibility mode)"
 	plugin_cpufreq="no (requires v5 compatibility mode)"
