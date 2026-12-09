@@ -70,16 +70,17 @@ static int check_count__;
 
 #define EXPECT_EQ_STR(expect, actual)                                          \
   do {                                                                         \
-    /* Evaluate 'actual' only once. */                                         \
-    const char *got__ = actual;                                                \
-    if ((expect == NULL) != (got__ == NULL)) {                                 \
+    /* Evaluate 'expect' and 'actual' only once. */                            \
+    const char *want__ = (expect);                                             \
+    const char *got__ = (actual);                                              \
+    if ((want__ == NULL) != (got__ == NULL)) {                                 \
       printf("not ok %i - %s = \"%s\", want \"%s\"\n", ++check_count__,        \
-             #actual, got__ ? got__ : "(null)", expect ? expect : "(null)");   \
+             #actual, got__ ? got__ : "(null)", want__ ? want__ : "(null)");   \
       return -1;                                                               \
     }                                                                          \
-    if ((expect != NULL) && (strcmp(expect, got__) != 0)) {                    \
+    if ((want__ != NULL) && (strcmp(want__, got__) != 0)) {                    \
       printf("not ok %i - %s = \"%s\", want \"%s\"\n", ++check_count__,        \
-             #actual, got__, expect);                                          \
+             #actual, got__, want__);                                          \
       return -1;                                                               \
     }                                                                          \
     printf("ok %i - %s = \"%s\"\n", ++check_count__, #actual,                  \
