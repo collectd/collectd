@@ -174,6 +174,21 @@ typedef struct {
   metric_family_t *fam_mem_usage;
 } cgroups_v2_ctx_t;
 
+/* Bits of cgroups_v2_values_t.set, one per value. */
+#define CGROUPS_V2_CPU_USER (1U << 0)
+#define CGROUPS_V2_CPU_SYSTEM (1U << 1)
+#define CGROUPS_V2_MEMORY_USAGE (1U << 2)
+
+/* cgroups_v2_values_t holds the values reported for a single cgroup. A value
+ * is only valid if its bit is set in "set". */
+typedef struct {
+  unsigned int set;
+
+  value_t cpu_user;
+  value_t cpu_system;
+  value_t memory_usage;
+} cgroups_v2_values_t;
+
 static char const *cgroups_v2_name(char const *cgroup_path) {
   char const *name = strrchr(cgroup_path, '/');
   if (name == NULL) {
@@ -183,28 +198,15 @@ static char const *cgroups_v2_name(char const *cgroup_path) {
   return name + 1;
 }
 
-static int cgroups_v2_memory(cgroups_v2_ctx_t *ctx, char const *cgroup_path,
-                             char const *path) {
-  metric_t m = {0};
-
-  int status = parse_value_file(path, &m.value, ctx->fam_mem_usage->type);
-  if (status != 0) {
-    DEBUG("cgroups plugin: Failed to parse \"%s\": %s", path, STRERROR(status));
-    return status;
+/* cgroups_v2_read_cpu parses "cpu.stat" in the cgroup directory "dir". */
+static int cgroups_v2_read_cpu(char const *dir, cgroups_v2_values_t *values) {
+  char path[PATH_MAX];
+  int status = ssnprintf(path, sizeof(path), "%s/cpu.stat", dir);
+  if (status < 0 || (size_t)status >= sizeof(path)) {
+    ERROR("cgroups plugin: Constructing path failed: %d", status);
+    return ENAMETOOLONG;
   }
 
-  metric_label_set(&m, "cgroup.path", cgroup_path);
-  metric_label_set(&m, "cgroup.name", cgroups_v2_name(cgroup_path));
-
-  metric_family_metric_append(ctx->fam_mem_usage, m);
-
-  metric_reset(&m);
-
-  return 0;
-}
-
-static int cgroups_v2_cpu_stat(cgroups_v2_ctx_t *ctx, char const *cgroup_path,
-                               char const *path) {
   FILE *fh = fopen(path, "r");
   if (fh == NULL) {
     int status = errno;
@@ -232,13 +234,19 @@ static int cgroups_v2_cpu_stat(cgroups_v2_ctx_t *ctx, char const *cgroup_path,
 
     /* "cpu.stat" includes lines that are not actually "used" CPU, such as
      * "throttled_usec". Only report "user" and "system". */
-    if (strcmp(cpu_mode, "user") != 0 && strcmp(cpu_mode, "system") != 0) {
+    value_t *v = NULL;
+    unsigned int bit = 0;
+    if (strcmp(cpu_mode, "user") == 0) {
+      v = &values->cpu_user;
+      bit = CGROUPS_V2_CPU_USER;
+    } else if (strcmp(cpu_mode, "system") == 0) {
+      v = &values->cpu_system;
+      bit = CGROUPS_V2_CPU_SYSTEM;
+    } else {
       continue;
     }
 
-    metric_t m = {0};
-
-    int status = parse_value(fields[1], &m.value, ctx->fam_cpu->type);
+    int status = parse_value(fields[1], v, METRIC_TYPE_COUNTER_FP);
     if (status != 0) {
       DEBUG("cgroups plugin: Failed to parse \"%s\": %s", fields[1],
             STRERROR(status));
@@ -246,21 +254,80 @@ static int cgroups_v2_cpu_stat(cgroups_v2_ctx_t *ctx, char const *cgroup_path,
     }
 
     /* Convert usec to s. */
-    m.value.counter_fp = m.value.counter_fp / 1e6;
-
-    metric_label_set(&m, "cgroup.path", cgroup_path);
-    metric_label_set(&m, "cgroup.name", cgroups_v2_name(cgroup_path));
-    metric_label_set(&m, "cpu.mode", cpu_mode);
-
-    metric_family_metric_append(ctx->fam_cpu, m);
-
-    metric_reset(&m);
+    v->counter_fp = v->counter_fp / 1e6;
+    values->set |= bit;
   }
 
   fclose(fh);
   return 0;
 }
 
+/* cgroups_v2_read_memory parses "memory.current" in the cgroup directory
+ * "dir". The file only exists if the memory controller is enabled for the
+ * cgroup. */
+static int cgroups_v2_read_memory(char const *dir,
+                                  cgroups_v2_values_t *values) {
+  char path[PATH_MAX];
+  int status = ssnprintf(path, sizeof(path), "%s/memory.current", dir);
+  if (status < 0 || (size_t)status >= sizeof(path)) {
+    ERROR("cgroups plugin: Constructing path failed: %d", status);
+    return ENAMETOOLONG;
+  }
+
+  status = parse_value_file(path, &values->memory_usage, METRIC_TYPE_UP_DOWN);
+  if (status == ENOENT) {
+    return 0;
+  } else if (status != 0) {
+    DEBUG("cgroups plugin: Failed to parse \"%s\": %s", path, STRERROR(status));
+    return status;
+  }
+
+  values->set |= CGROUPS_V2_MEMORY_USAGE;
+  return 0;
+}
+
+/* cgroups_v2_append appends a metric with the cgroup's labels and an optional
+ * extra label to "fam". */
+static void cgroups_v2_append(metric_family_t *fam, char const *cgroup_path,
+                              char const *lname, char const *lvalue,
+                              value_t v) {
+  metric_t m = {
+      .value = v,
+  };
+
+  metric_label_set(&m, "cgroup.path", cgroup_path);
+  metric_label_set(&m, "cgroup.name", cgroups_v2_name(cgroup_path));
+  if (lname != NULL) {
+    metric_label_set(&m, lname, lvalue);
+  }
+
+  metric_family_metric_append(fam, m);
+
+  metric_reset(&m);
+}
+
+/* cgroups_v2_append_metrics appends all values that are set to the metric
+ * families. */
+static void cgroups_v2_append_metrics(cgroups_v2_ctx_t *ctx,
+                                      char const *cgroup_path,
+                                      cgroups_v2_values_t const *values) {
+  if (values->set & CGROUPS_V2_CPU_USER) {
+    cgroups_v2_append(ctx->fam_cpu, cgroup_path, "cpu.mode", "user",
+                      values->cpu_user);
+  }
+  if (values->set & CGROUPS_V2_CPU_SYSTEM) {
+    cgroups_v2_append(ctx->fam_cpu, cgroup_path, "cpu.mode", "system",
+                      values->cpu_system);
+  }
+  if (values->set & CGROUPS_V2_MEMORY_USAGE) {
+    cgroups_v2_append(ctx->fam_mem_usage, cgroup_path, NULL, NULL,
+                      values->memory_usage);
+  }
+}
+
+/* cgroups_v2_callback is called for each directory, i.e. each cgroup, below
+ * the cgroup v2 mount point. The root cgroup is never passed to the
+ * callback. */
 static int cgroups_v2_callback(const char *dirname, const char *filename,
                                void *user_data) {
   cgroups_v2_ctx_t *ctx = user_data;
@@ -268,21 +335,16 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
     return EINVAL;
   }
 
-  /* Calling `ignorelist_match` per file can be expensive.
-   * Do the cheaper file name checks first. */
-  if (strcmp(filename, "cpu.stat") != 0 &&
-      strcmp(filename, "memory.current") != 0) {
-    return 0;
+  char dir[PATH_MAX];
+  int status = ssnprintf(dir, sizeof(dir), "%s/%s", dirname, filename);
+  if (status < 0 || (size_t)status >= sizeof(dir)) {
+    ERROR("cgroups plugin: Constructing path failed: %d", status);
+    return ENAMETOOLONG;
   }
 
-  char const *cgroup_path = string_trim_prefix(dirname, ctx->path_prefix);
-  if (cgroup_path == dirname) {
-    /* dirname doesn't have the prefix. */
-    return 0;
-  }
-
-  if (strcmp(cgroup_path, "") == 0) {
-    /* Skip the root cgroup. */
+  char const *cgroup_path = string_trim_prefix(dir, ctx->path_prefix);
+  if (cgroup_path == dir) {
+    /* dir doesn't have the prefix. */
     return 0;
   }
 
@@ -290,25 +352,26 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
     return 0;
   }
 
-  char path[PATH_MAX];
-  int status = ssnprintf(path, sizeof(path), "%s/%s", dirname, filename);
-  if (status < 0 || (size_t)status >= sizeof(path)) {
-    ERROR("cgroups plugin: Constructing path failed: %d", status);
-    return ENAMETOOLONG;
+  cgroups_v2_values_t values = {0};
+  int ret = 0;
+
+  status = cgroups_v2_read_cpu(dir, &values);
+  if (status != 0) {
+    ret = status;
   }
 
-  if (strcmp(filename, "cpu.stat") == 0) {
-    return cgroups_v2_cpu_stat(ctx, cgroup_path, path);
-  } else if (strcmp(filename, "memory.current") == 0) {
-    return cgroups_v2_memory(ctx, cgroup_path, path);
+  status = cgroups_v2_read_memory(dir, &values);
+  if (status != 0) {
+    ret = status;
   }
 
-  return 0;
+  cgroups_v2_append_metrics(ctx, cgroup_path, &values);
+  return ret;
 }
 
 static int cgroups_read_v2(cgroups_v2_ctx_t *ctx, char const *mnt) {
   int status = walk_directory(mnt, cgroups_v2_callback, ctx,
-                              /* opts = */ WALK_DIR_RECURSIVELY);
+                              WALK_DIR_RECURSIVELY | WALK_DIR_ONLY_DIRECTORIES);
   if (status != 0) {
     ERROR("cgroups plugin: walk_directory(\"%s\") failed", mnt);
     return status;
