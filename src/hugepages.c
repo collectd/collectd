@@ -207,7 +207,7 @@ static int read_syshugepages(const char *path, const char *node) {
                        .node = node,
                        .page_size_kb = (size_t)page_size,
                    },
-                   /* hidden = */ 0);
+                   /* opts = */ 0);
     errno = 0;
   }
 

@@ -1111,25 +1111,104 @@ int notification_init_metric(notification_t *n, int severity,
   return 0;
 }
 
-int walk_directory(const char *dir, dirwalk_callback_f callback,
-                   void *user_data, int include_hidden) {
-  struct dirent *ent;
-  DIR *dh;
-  int success;
-  int failure;
+typedef struct {
+  bool value;
+  int err;
+} bool_with_err_t;
 
-  success = 0;
-  failure = 0;
+/* is_directory implements a portable way to determine whether a directory entry
+ * is a directory. It uses the very cheap "d_type" check if available, and falls
+ * back to "lstat" if necessary. */
+static bool_with_err_t is_directory(struct dirent const *ent,
+                                    char const *parent) {
+#if HAVE_STRUCT_DIRENT_D_TYPE
+  if (ent->d_type == DT_DIR) {
+    return (bool_with_err_t){.value = true};
+  } else if (ent->d_type != DT_UNKNOWN) {
+    return (bool_with_err_t){.value = false};
+  }
+#endif
 
-  if ((dh = opendir(dir)) == NULL) {
-    P_ERROR("walk_directory: Cannot open '%s': %s", dir, STRERRNO);
-    return -1;
+  /* If "struct dirent" has no "d_type" member, or it is set to "DT_UNKNOWN",
+   * use lstat(2) to determine whether the entry is a directory. */
+  char path[PATH_MAX];
+  int status = ssnprintf(path, sizeof(path), "%s/%s", parent, ent->d_name);
+  if (status < 0) {
+    return (bool_with_err_t){.err = EINVAL};
+  }
+  if ((size_t)status >= sizeof(path)) {
+    return (bool_with_err_t){.err = ENAMETOOLONG};
   }
 
-  while ((ent = readdir(dh)) != NULL) {
-    int status;
+  struct stat sb = {0};
+  status = lstat(path, &sb);
+  if (status != 0) {
+    return (bool_with_err_t){.err = errno};
+  }
 
-    if (include_hidden) {
+  return (bool_with_err_t){
+      .value = S_ISDIR(sb.st_mode),
+  };
+}
+
+#define WALK_DIR_IS_RECURSIVE_CALL (1U << 31)
+
+/* walk_directory_recurse recurses into subdirectories. Returns true if handled,
+ * false if not handled. */
+static bool_with_err_t walk_directory_recurse(char const *dir,
+                                              dirwalk_callback_f callback,
+                                              void *user_data,
+                                              unsigned int opts,
+                                              struct dirent const *ent) {
+  if ((opts & WALK_DIR_RECURSIVELY) == 0) {
+    return (bool_with_err_t){.value = false};
+  }
+
+  bool_with_err_t is_dir = is_directory(ent, dir);
+  if (!is_dir.value) {
+    return is_dir;
+  }
+
+  char subdir[PATH_MAX] = {0};
+  int status = ssnprintf(subdir, sizeof(subdir), "%s/%s", dir, ent->d_name);
+  if (status < 0) {
+    return (bool_with_err_t){.err = EINVAL};
+  }
+  if ((size_t)status >= sizeof(subdir)) {
+    return (bool_with_err_t){.err = ENAMETOOLONG};
+  }
+
+  status = walk_directory(subdir, callback, user_data,
+                          opts | WALK_DIR_IS_RECURSIVE_CALL);
+  return (bool_with_err_t){
+      .value = true,
+      .err = status,
+  };
+}
+
+int walk_directory(const char *dir, dirwalk_callback_f callback,
+                   void *user_data, unsigned int opts) {
+  int success = 0;
+  int failure = 0;
+
+  DIR *dh = opendir(dir);
+  if (dh == NULL) {
+    int status = errno;
+
+    /* Many file systems that collectd walks have short lived files and
+     * directories, e.g. /proc/<num> disappears when the process exits.
+     * Don't print an error in that case and return ENOENT silently instead. */
+    if (status == ENOENT && (opts & WALK_DIR_IS_RECURSIVE_CALL)) {
+      return ENOENT;
+    }
+
+    P_ERROR("walk_directory: Cannot open '%s': %s", dir, STRERROR(status));
+    return status;
+  }
+
+  struct dirent *ent;
+  while ((ent = readdir(dh)) != NULL) {
+    if (opts & WALK_DIR_INCLUDE_HIDDEN) {
       if ((strcmp(".", ent->d_name) == 0) || (strcmp("..", ent->d_name) == 0))
         continue;
     } else /* if (!include_hidden) */
@@ -1138,7 +1217,33 @@ int walk_directory(const char *dir, dirwalk_callback_f callback,
         continue;
     }
 
-    status = (*callback)(dir, ent->d_name, user_data);
+    bool_with_err_t handled =
+        walk_directory_recurse(dir, callback, user_data, opts, ent);
+    /* Ignore errors when recursing into directories that no longer exist. */
+    if (handled.err == ENOENT) {
+      continue;
+    }
+
+    if (handled.value) {
+      /* value = true, err != 0 means the recursive "walk_directory" call
+       * returned a non-zero status code. */
+      if (handled.err != 0) {
+        failure++;
+      } else {
+        success++;
+      }
+      continue;
+    }
+
+    if (handled.err != 0) {
+      P_ERROR(
+          "walk_directory(\"%s\"): recursively walking into \"%s\" failed: %s",
+          dir, ent->d_name, STRERROR(handled.err));
+      failure++;
+      continue;
+    }
+
+    int status = (*callback)(dir, ent->d_name, user_data);
     if (status != 0)
       failure++;
     else
