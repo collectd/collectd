@@ -353,7 +353,7 @@ static int cgroups_config(const char *key, const char *value) {
 
 static int cgroups_read(void) {
   metric_family_t fam_cpu = {
-      .name = "container.cpu.time",
+      .name = "cgroup.cpu.time",
       .help =
           "Total CPU time consumed by the tasks in a cgroup, broken down by "
           "user and system time.",
@@ -362,7 +362,7 @@ static int cgroups_read(void) {
   };
 
   metric_family_t fam_mem_usage = {
-      .name = "container.memory.usage",
+      .name = "cgroup.memory.usage",
       .help = "Current memory usage of the cgroup, including all memory "
               "regardless of when it was accessed.",
       .unit = "By",

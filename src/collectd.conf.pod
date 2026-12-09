@@ -1665,12 +1665,12 @@ The following metrics are reported:
 
 =over 4
 
-=item C<container.cpu.time>
+=item C<cgroup.cpu.time>
 
 Counter of the CPU time used by the tasks in a cgroup, in seconds. The
 C<cpu.mode> label is either C<user> or C<system>.
 
-=item C<container.memory.usage>
+=item C<cgroup.memory.usage>
 
 Current memory usage of a cgroup in bytes, including the page cache. Only
 reported for cgroup v2.
