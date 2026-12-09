@@ -49,10 +49,6 @@
 #define SOURCE_ETH "ethtool"
 #define SOURCE_SYSFS "sysfs"
 
-#define STAT "/statistics/"
-#define MAX_SIZE_METRIC_NAME 256
-#define MAX_SIZE_PATH_TO_STAT PATH_MAX
-
 #define INVALID_NAME false
 #define VALID_NAME true
 
@@ -195,6 +191,21 @@ static int add_sysfs_metric_to_readable(interface_metrics_t *interface_group,
   return 0;
 } /* }}} int ethstat_add_sysfs_metric */
 
+/* statistics_dir builds the path to the statistics directory of the interface.
+ */
+static int statistics_dir(char *buffer, size_t buffer_size,
+                          char const *interface) {
+  int status = ssnprintf(buffer, buffer_size, "%s/class/net/%s/statistics",
+                         sys_dir(), interface);
+  if (status < 0) {
+    return EINVAL;
+  } else if ((size_t)status >= buffer_size) {
+    return ENOMEM;
+  }
+
+  return 0;
+}
+
 static int
 create_arrary_of_sysfs_readable_metrics(const oconfig_item_t *ci,
                                         interface_metrics_t *interface_group) {
@@ -206,48 +217,53 @@ create_arrary_of_sysfs_readable_metrics(const oconfig_item_t *ci,
   }
 
   int status;
-  DIR *d;
-  struct dirent *dir;
-  char path[MAX_SIZE_PATH_TO_STAT + MAX_SIZE_METRIC_NAME];
 
   for (int i = 0; i < interface_group->interfaces_num; i++) {
     if (check_name(interface_group->interfaces[i],
                    strlen(interface_group->interfaces[i])) != VALID_NAME) {
       ERROR("ethstat plugin: Invalid interface name %s",
             interface_group->interfaces[i]);
-      break;
+      return EINVAL;
     }
 
-    status = ssnprintf(path, sizeof(path), "%s/class/net/%s%s", sys_dir(),
-                       interface_group->interfaces[i], STAT);
-    if ((status < 0) || (status >= sizeof(path))) {
-      ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
-            "long",
+    char path[PATH_MAX] = {0};
+    status = statistics_dir(path, sizeof(path), interface_group->interfaces[i]);
+    if (status != 0) {
+      ERROR("ethstat plugin: Building the path to the statistics directory of "
+            "the interface %s failed",
             interface_group->interfaces[i]);
-      break;
+      return status;
     }
 
-    d = opendir(path);
-    if (d != NULL) {
-      while ((dir = readdir(d)) != NULL) {
-        if (dir->d_type == DT_REG) {
-          if (ignorelist_match(interface_group->ignorelist_sysfs,
-                               dir->d_name) == 0) {
-            status = add_sysfs_metric_to_readable(interface_group, dir->d_name);
-            if (status != 0) {
-              return -1;
-            }
-            ignorelist_add(interface_group->ignorelist_sysfs, dir->d_name);
-          }
-        }
+    DIR *d = opendir(path);
+    if (d == NULL) {
+      status = errno;
+      ERROR("ethstat plugin: opendir(\"%s\") failed: %s", path, STRERRNO);
+      return status;
+    }
+
+    struct dirent *dir = NULL;
+    while ((dir = readdir(d)) != NULL) {
+      if (dir->d_type != DT_REG) {
+        continue;
       }
-      closedir(d);
-    } else {
-      ERROR("ethstat plugin: Can't read sysfs metrics for interface %s",
-            interface_group->interfaces[i]);
-      return -1;
+
+      if (ignorelist_match(interface_group->ignorelist_sysfs, dir->d_name)) {
+        continue;
+      }
+
+      status = add_sysfs_metric_to_readable(interface_group, dir->d_name);
+      if (status != 0) {
+        closedir(d);
+        return status;
+      }
+
+      ignorelist_add(interface_group->ignorelist_sysfs, dir->d_name);
     }
+
+    closedir(d);
   }
+
   return 0;
 }
 /* function that adds to the ignorelist_ethtool all metrics that are read from
@@ -674,48 +690,41 @@ static int read_sysfs_metrics(char *device, char **sysfs_metrics,
     return 1;
   }
 
-  FILE *fp;
-  int status;
-  char path_base[MAX_SIZE_PATH_TO_STAT];
-  char path_metric[MAX_SIZE_PATH_TO_STAT + MAX_SIZE_METRIC_NAME];
   if (check_name(device, strlen(device)) != VALID_NAME) {
     ERROR("ethstat plugin: Invalid interface name %s", device);
     return 1;
   };
-  status = ssnprintf(path_base, sizeof(path_base), "%s/class/net/%s%s",
-                     sys_dir(), device, STAT);
-  if ((status < 0) || (status >= sizeof(path_base))) {
-    ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
-          "long",
-          device);
-    return ENOMEM;
-  }
 
-  uint64_t buff;
+  char path_base[PATH_MAX] = {0};
+  int status = statistics_dir(path_base, sizeof(path_base), device);
+  if (status != 0) {
+    ERROR("ethstat plugin: Building the path to the statistics directory of "
+          "the interface %s failed",
+          device);
+    return status;
+  }
 
   for (int i = 0; i < sysfs_metrics_num; i++) {
-    status = ssnprintf(path_metric, sizeof(path_metric), "%s%s", path_base,
+    char path_metric[PATH_MAX] = {0};
+    status = ssnprintf(path_metric, sizeof(path_metric), "%s/%s", path_base,
                        sysfs_metrics[i]);
-    if ((status < 0) || (status >= sizeof(path_metric))) {
-      ERROR(
-          "ethstat plugin: The metric name %s is illegal. Probably is too long",
-          sysfs_metrics[i]);
-      return ENOMEM;
+    if ((status < 0) || (((size_t)status) >= sizeof(path_metric))) {
+      WARNING("ethstat plugin: Building the path to the \"%s\" metric failed.",
+              sysfs_metrics[i]);
+      continue;
     }
 
-    fp = fopen(path_metric, "r");
-    if (fp == NULL) {
-      ERROR("ethstat plugin: Can't open file %s", path_metric);
-    } else {
-      if (fscanf(fp, "%" PRIu64, &buff) != 0) {
-        ethstat_submit_value(device, sysfs_metrics[i], (counter_t)buff,
-                             SOURCE_SYSFS);
-      } else {
-        ERROR("ethstat plugin: Can't read metric from %s", path_metric);
-      };
-      fclose(fp);
+    value_t v = {.counter = 0};
+    status = parse_value_file(path_metric, &v, METRIC_TYPE_COUNTER);
+    if (status != 0) {
+      WARNING("ethstat plugin: Reading metric %s for interface %s failed",
+              sysfs_metrics[i], device);
+      continue;
     }
+
+    ethstat_submit_value(device, sysfs_metrics[i], v.counter, SOURCE_SYSFS);
   }
+
   return 0;
 }
 
