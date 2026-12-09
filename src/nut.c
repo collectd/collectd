@@ -202,6 +202,42 @@ static void nut_submit(nut_ups_t *ups, const char *type,
   plugin_dispatch_values(&vl);
 } /* void nut_submit */
 
+/* The words which "ups.status" is made of, e.g. "OL CHRG". Each of them is
+ * dispatched as a value which is one if the word is present, and zero if not,
+ * so that there is a value for a flag which is not set as well. */
+static const struct {
+  const char *flag;
+  const char *type_instance;
+} nut_status_flags[] = {
+    {"OL", "online"},           {"OB", "on_battery"},
+    {"LB", "low_battery"},      {"HB", "high_battery"},
+    {"RB", "replace_battery"},  {"CHRG", "charging"},
+    {"DISCHRG", "discharging"}, {"BYPASS", "bypass"},
+    {"CAL", "calibrating"},     {"OFF", "off"},
+    {"OVER", "overload"},       {"TRIM", "trim"},
+    {"BOOST", "boost"},         {"FSD", "forced_shutdown"},
+    {"ALARM", "alarm"},
+};
+
+static void nut_submit_status(nut_ups_t *ups, const char *status) {
+  bool set[STATIC_ARRAY_SIZE(nut_status_flags)] = {false};
+  char buffer[256];
+  char *saveptr = NULL;
+
+  sstrncpy(buffer, status, sizeof(buffer));
+  for (char *word = strtok_r(buffer, " ", &saveptr); word != NULL;
+       word = strtok_r(NULL, " ", &saveptr)) {
+    for (size_t i = 0; i < STATIC_ARRAY_SIZE(nut_status_flags); i++) {
+      if (strcmp(nut_status_flags[i].flag, word) == 0)
+        set[i] = true;
+    }
+  }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(nut_status_flags); i++)
+    nut_submit(ups, "bool", nut_status_flags[i].type_instance,
+               set[i] ? 1.0 : 0.0);
+} /* void nut_submit_status */
+
 static int nut_connect(nut_ups_t *ups) {
   int status, ssl_status;
 
@@ -306,7 +342,9 @@ static int nut_read(user_data_t *user_data) {
       else if (strcmp("battery.voltage", key) == 0)
         nut_submit(ups, "voltage", "battery", value);
     } else if (strncmp("input.", key, 6) == 0) {
-      if (strcmp("input.frequency", key) == 0)
+      if (strcmp("input.current", key) == 0)
+        nut_submit(ups, "current", "input", value);
+      else if (strcmp("input.frequency", key) == 0)
         nut_submit(ups, "frequency", "input", value);
       else if (strcmp("input.voltage", key) == 0)
         nut_submit(ups, "voltage", "input", value);
@@ -328,6 +366,8 @@ static int nut_read(user_data_t *user_data) {
         nut_submit(ups, "power", "ups", value);
       else if (strcmp("ups.temperature", key) == 0)
         nut_submit(ups, "temperature", "ups", value);
+      else if (strcmp("ups.status", key) == 0)
+        nut_submit_status(ups, answer[3]);
     }
   } /* while (upscli_list_next) */
 
