@@ -507,7 +507,7 @@ static int read_sysfs(void) /* {{{ */
 
   status = walk_directory(sys_class_power_supply, read_sysfs_callback,
                           /* user_data = */ &battery_counter,
-                          /* include hidden */ 0);
+                          /* opts = */ 0);
   return status;
 } /* }}} int read_sysfs */
 
@@ -668,7 +668,7 @@ static int read_acpi(void) /* {{{ */
 
   status = walk_directory(proc_acpi_battery, read_acpi_callback,
                           /* user_data = */ &battery_counter,
-                          /* include hidden */ 0);
+                          /* opts = */ 0);
   return status;
 } /* }}} int read_acpi */
 

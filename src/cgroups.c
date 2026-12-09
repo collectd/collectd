@@ -141,8 +141,8 @@ static int read_cpuacct_root(const char *dirname, const char *filename,
   }
 
   if (S_ISDIR(statbuf.st_mode)) {
-    status = walk_directory(abs_path, read_cpuacct_procs, user_data,
-                            /* include_hidden = */ 0);
+    status =
+        walk_directory(abs_path, read_cpuacct_procs, user_data, /* opts = */ 0);
     return status;
   }
 
@@ -208,8 +208,7 @@ static int cgroups_read(void) {
         !cu_mount_checkoption(mnt_ptr->options, "cpuacct", /* full = */ 1))
       continue;
 
-    walk_directory(mnt_ptr->dir, read_cpuacct_root, &fam,
-                   /* include_hidden = */ 0);
+    walk_directory(mnt_ptr->dir, read_cpuacct_root, &fam, /* opts = */ 0);
     cgroup_found = true;
     /* It doesn't make sense to check other cpuacct mount-points
      * (if any), they contain the same data. */

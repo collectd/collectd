@@ -366,10 +366,25 @@ int notification_init(notification_t *n, int severity, const char *message,
   notification_init(n, NOTIF_FAILURE, NULL, (vl)->host, (vl)->plugin,          \
                     (vl)->plugin_instance, (vl)->type, (vl)->type_instance)
 
+/* WALK_DIR_INCLUDE_HIDDEN includes entries whose name starts with a dot. */
+#define WALK_DIR_INCLUDE_HIDDEN (1U << 0)
+/* WALK_DIR_RECURSIVELY descends into subdirectories instead of passing them to
+ * the callback. */
+#define WALK_DIR_RECURSIVELY (1U << 1)
+
+/* dirwalk_callback_f receives the containing directory and the entry's name;
+ * returning non-zero marks the entry as failed. */
 typedef int (*dirwalk_callback_f)(const char *dirname, const char *filename,
                                   void *user_data);
+/* walk_directory calls "callback" for each entry in "dir", except "." and "..".
+ * Entries whose name starts with a dot are skipped unless "opts" includes
+ * WALK_DIR_INCLUDE_HIDDEN. With WALK_DIR_RECURSIVELY, subdirectories are walked
+ * instead of being passed to the callback; symbolic links are not followed and
+ * subdirectories that disappear during the walk are skipped silently.
+ * Returns zero on success, an errno value if "dir" cannot be opened, and -1 if
+ * no entry succeeded and at least one failed. */
 int walk_directory(const char *dir, dirwalk_callback_f callback,
-                   void *user_data, int hidden);
+                   void *user_data, unsigned int opts);
 /* Returns the number of bytes read or negative on error. */
 ssize_t read_file_contents(char const *filename, void *buf, size_t bufsize);
 /* Writes the contents of the file into the buffer with a trailing NUL.

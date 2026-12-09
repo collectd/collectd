@@ -647,6 +647,201 @@ DEF_TEST(string_has_suffix) {
   return 0;
 }
 
+typedef struct {
+  char const *root;
+  char *paths[16];
+  size_t paths_num;
+  int callback_status;
+} walk_result_t;
+
+/* walk_collect records the path of each entry relative to the walked root. */
+static int walk_collect(const char *dirname, const char *filename,
+                        void *user_data) {
+  walk_result_t *res = user_data;
+
+  if (res->paths_num >= STATIC_ARRAY_SIZE(res->paths)) {
+    return -1;
+  }
+
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/%s", dirname, filename);
+
+  size_t root_len = strlen(res->root);
+  char const *rel = path;
+  if (strncmp(path, res->root, root_len) == 0 && path[root_len] == '/') {
+    rel = path + root_len + 1;
+  }
+
+  res->paths[res->paths_num] = strdup(rel);
+  res->paths_num++;
+  return res->callback_status;
+}
+
+static int compare_strings(void const *a, void const *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* walk_result_join sorts the collected paths and joins them with commas. */
+static char *walk_result_join(walk_result_t *res, char *buf, size_t buf_size) {
+  qsort(res->paths, res->paths_num, sizeof(res->paths[0]), compare_strings);
+  buf[0] = 0;
+  strjoin(buf, buf_size, res->paths, res->paths_num, ",");
+  return buf;
+}
+
+static void walk_result_reset(walk_result_t *res) {
+  for (size_t i = 0; i < res->paths_num; i++) {
+    sfree(res->paths[i]);
+  }
+  res->paths_num = 0;
+}
+
+/* The test tree, in creation order. Directories end in a slash.
+ * walk_tree_create also adds "link", a symbolic link to "sub". */
+static char const *walk_tree[] = {
+    "a", ".hidden", "sub/", "sub/b", "sub/.hidsub/", "sub/.hidsub/c",
+};
+
+static int walk_tree_create(char const *root) {
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(walk_tree); i++) {
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s/%s", root, walk_tree[i]);
+
+    size_t len = strlen(path);
+    if (path[len - 1] == '/') {
+      path[len - 1] = 0;
+      if (mkdir(path, 0700) != 0) {
+        return errno;
+      }
+      continue;
+    }
+
+    FILE *fh = fopen(path, "w");
+    if (fh == NULL) {
+      return errno;
+    }
+    fclose(fh);
+  }
+
+  char link[PATH_MAX];
+  ssnprintf(link, sizeof(link), "%s/link", root);
+  if (symlink("sub", link) != 0) {
+    return errno;
+  }
+
+  return 0;
+}
+
+static void walk_tree_remove(char const *root) {
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/link", root);
+  unlink(path);
+
+  /* Remove in reverse creation order so that directories are empty. */
+  for (size_t i = STATIC_ARRAY_SIZE(walk_tree); i > 0; i--) {
+    ssnprintf(path, sizeof(path), "%s/%s", root, walk_tree[i - 1]);
+
+    size_t len = strlen(path);
+    if (path[len - 1] == '/') {
+      path[len - 1] = 0;
+      rmdir(path);
+    } else {
+      unlink(path);
+    }
+  }
+
+  rmdir(root);
+}
+
+DEF_TEST(walk_directory) {
+  char root[] = "/tmp/collectd_walk_directory.XXXXXX";
+  CHECK_NOT_NULL(mkdtemp(root));
+  CHECK_ZERO(walk_tree_create(root));
+
+  struct {
+    char const *name;
+    unsigned int opts;
+    char const *want;
+  } cases[] = {
+      {
+          .name = "default",
+          .opts = 0,
+          .want = "a,link,sub",
+      },
+      {
+          .name = "include hidden",
+          .opts = WALK_DIR_INCLUDE_HIDDEN,
+          .want = ".hidden,a,link,sub",
+      },
+      {
+          .name = "recursively",
+          .opts = WALK_DIR_RECURSIVELY,
+          .want = "a,link,sub/b",
+      },
+      {
+          .name = "recursively, include hidden",
+          .opts = WALK_DIR_RECURSIVELY | WALK_DIR_INCLUDE_HIDDEN,
+          .want = ".hidden,a,link,sub/.hidsub/c,sub/b",
+      },
+  };
+
+  int ret = 0;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].name);
+
+    walk_result_t res = {.root = root};
+    int status = walk_directory(root, walk_collect, &res, cases[i].opts);
+
+    char got[1024];
+    walk_result_join(&res, got, sizeof(got));
+    walk_result_reset(&res);
+
+    if (status != 0) {
+      printf("not ok %i - walk_directory() = %d, want 0\n", ++check_count__,
+             status);
+      ret = -1;
+      continue;
+    }
+    if (strcmp(cases[i].want, got) != 0) {
+      printf("not ok %i - entries = \"%s\", want \"%s\"\n", ++check_count__,
+             got, cases[i].want);
+      ret = -1;
+      continue;
+    }
+    printf("ok %i - entries = \"%s\"\n", ++check_count__, got);
+  }
+
+  /* A failing callback for every entry makes walk_directory fail, including
+   * entries in subdirectories. */
+  walk_result_t res = {.root = root, .callback_status = -1};
+  int status = walk_directory(root, walk_collect, &res, WALK_DIR_RECURSIVELY);
+  walk_result_reset(&res);
+  if (status != -1) {
+    printf("not ok %i - walk_directory() with failing callback = %d, want -1\n",
+           ++check_count__, status);
+    ret = -1;
+  } else {
+    printf("ok %i - walk_directory() with failing callback = -1\n",
+           ++check_count__);
+  }
+
+  /* A missing root directory is an error, even when walking recursively. */
+  char missing[PATH_MAX];
+  ssnprintf(missing, sizeof(missing), "%s/does-not-exist", root);
+  status = walk_directory(missing, walk_collect, &res, WALK_DIR_RECURSIVELY);
+  walk_result_reset(&res);
+  if (status != ENOENT) {
+    printf("not ok %i - walk_directory(missing) = %d, want ENOENT\n",
+           ++check_count__, status);
+    ret = -1;
+  } else {
+    printf("ok %i - walk_directory(missing) = ENOENT\n", ++check_count__);
+  }
+
+  walk_tree_remove(root);
+  return ret;
+}
+
 int main(void) {
   RUN_TEST(sstrncpy);
   RUN_TEST(sstrdup);
@@ -659,6 +854,7 @@ int main(void) {
   RUN_TEST(value_to_rate);
   RUN_TEST(format_values);
   RUN_TEST(string_has_suffix);
+  RUN_TEST(walk_directory);
 
   END_TEST;
 }

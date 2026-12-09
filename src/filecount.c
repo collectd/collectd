@@ -449,6 +449,16 @@ static int fc_init(void) {
   return 0;
 } /* int fc_init */
 
+static unsigned int fc_walk_opts(fc_directory_conf_t const *dir) {
+  unsigned int opts = 0;
+
+  if (dir->options & FC_HIDDEN) {
+    opts |= WALK_DIR_INCLUDE_HIDDEN;
+  }
+
+  return opts;
+}
+
 static int fc_read_dir_callback(const char *dirname, const char *filename,
                                 void *user_data) {
   fc_directory_conf_t *dir = user_data;
@@ -467,9 +477,8 @@ static int fc_read_dir_callback(const char *dirname, const char *filename,
   }
 
   if (S_ISDIR(statbuf.st_mode) && (dir->options & FC_RECURSIVE)) {
-    status = walk_directory(
-        abs_path, fc_read_dir_callback, dir,
-        /* include hidden = */ (dir->options & FC_HIDDEN) ? 1 : 0);
+    status =
+        walk_directory(abs_path, fc_read_dir_callback, dir, fc_walk_opts(dir));
     return status;
   } else if ((dir->options & FC_REGULAR) && !S_ISREG(statbuf.st_mode)) {
     return 0;
@@ -529,8 +538,7 @@ static int fc_read_dir(fc_directory_conf_t *dir) {
     dir->now = time(NULL);
 
   int status =
-      walk_directory(dir->path, fc_read_dir_callback, dir,
-                     /* include hidden */ (dir->options & FC_HIDDEN) ? 1 : 0);
+      walk_directory(dir->path, fc_read_dir_callback, dir, fc_walk_opts(dir));
   if (status != 0) {
     WARNING("filecount plugin: walk_directory (%s) failed.", dir->path);
     return -1;

@@ -157,6 +157,10 @@ AC_SUBST([pkgconfigdir])
 AC_HEADER_SYS_WAIT
 AC_HEADER_DIRENT
 
+# Check whether "struct dirent" has a "d_type" member.
+# Very common (Linux, BSD, MacOS) but not part of POSIX.
+AC_CHECK_MEMBERS([struct dirent.d_type], [], [], [[#include <dirent.h>]])
+
 AC_CHECK_HEADERS_ONCE([ \
   arpa/inet.h \
   endian.h \
