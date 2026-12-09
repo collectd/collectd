@@ -172,12 +172,21 @@ typedef struct {
   char const *path_prefix;
   metric_family_t *fam_cpu;
   metric_family_t *fam_mem_usage;
+  metric_family_t *fam_mem_rss;
+  metric_family_t *fam_mem_working_set;
+  metric_family_t *fam_mem_available;
 } cgroups_v2_ctx_t;
 
 /* Bits of cgroups_v2_values_t.set, one per value. */
 #define CGROUPS_V2_CPU_USER (1U << 0)
 #define CGROUPS_V2_CPU_SYSTEM (1U << 1)
 #define CGROUPS_V2_MEMORY_USAGE (1U << 2)
+#define CGROUPS_V2_MEMORY_RSS (1U << 3)
+#define CGROUPS_V2_MEMORY_WORKING_SET (1U << 4)
+#define CGROUPS_V2_MEMORY_AVAILABLE (1U << 5)
+/* Inputs for derived values that are not reported themselves. */
+#define CGROUPS_V2_MEMORY_INACTIVE_FILE (1U << 6)
+#define CGROUPS_V2_MEMORY_LIMIT (1U << 7)
 
 /* cgroups_v2_values_t holds the values reported for a single cgroup. A value
  * is only valid if its bit is set in "set". */
@@ -187,6 +196,12 @@ typedef struct {
   value_t cpu_user;
   value_t cpu_system;
   value_t memory_usage;
+  value_t memory_rss;
+  value_t memory_working_set;
+  value_t memory_available;
+
+  value_t memory_inactive_file;
+  value_t memory_limit;
 } cgroups_v2_values_t;
 
 static char const *cgroups_v2_name(char const *cgroup_path) {
@@ -286,6 +301,129 @@ static int cgroups_v2_read_memory(char const *dir,
   return 0;
 }
 
+/* cgroups_v2_read_memory_stat parses "anon" and "inactive_file" from
+ * "memory.stat" in the cgroup directory "dir". */
+static int cgroups_v2_read_memory_stat(char const *dir,
+                                       cgroups_v2_values_t *values) {
+  char path[PATH_MAX];
+  int status = ssnprintf(path, sizeof(path), "%s/memory.stat", dir);
+  if (status < 0 || (size_t)status >= sizeof(path)) {
+    ERROR("cgroups plugin: Constructing path failed: %d", status);
+    return ENAMETOOLONG;
+  }
+
+  FILE *fh = fopen(path, "r");
+  if (fh == NULL) {
+    int status = errno;
+    if (status == ENOENT) {
+      return 0;
+    }
+
+    ERROR("cgroups plugin: fopen(\"%s\") failed: %s", path, STRERROR(status));
+    return status;
+  }
+
+  char buf[1024];
+  while (fgets(buf, sizeof(buf), fh) != NULL) {
+    strstripnewline(buf);
+
+    char *fields[4] = {0};
+    int numfields = strsplit(buf, fields, STATIC_ARRAY_SIZE(fields));
+    if (numfields != 2)
+      continue;
+
+    value_t *v = NULL;
+    unsigned int bit = 0;
+    if (strcmp(fields[0], "anon") == 0) {
+      v = &values->memory_rss;
+      bit = CGROUPS_V2_MEMORY_RSS;
+    } else if (strcmp(fields[0], "inactive_file") == 0) {
+      v = &values->memory_inactive_file;
+      bit = CGROUPS_V2_MEMORY_INACTIVE_FILE;
+    } else {
+      continue;
+    }
+
+    int status = parse_value(fields[1], v, METRIC_TYPE_UP_DOWN);
+    if (status != 0) {
+      DEBUG("cgroups plugin: Failed to parse \"%s\": %s", fields[1],
+            STRERROR(status));
+      continue;
+    }
+
+    values->set |= bit;
+  }
+
+  fclose(fh);
+  return 0;
+}
+
+/* cgroups_v2_read_memory_max parses "memory.max" in the cgroup directory
+ * "dir". The file contains "max" if the cgroup has no memory limit, in which
+ * case no limit is set. */
+static int cgroups_v2_read_memory_max(char const *dir,
+                                      cgroups_v2_values_t *values) {
+  char path[PATH_MAX];
+  int status = ssnprintf(path, sizeof(path), "%s/memory.max", dir);
+  if (status < 0 || (size_t)status >= sizeof(path)) {
+    ERROR("cgroups plugin: Constructing path failed: %d", status);
+    return ENAMETOOLONG;
+  }
+
+  char buf[64];
+  errno = 0;
+  if (read_text_file_contents(path, buf, sizeof(buf)) < 0) {
+    int status = errno;
+    if (status == ENOENT) {
+      return 0;
+    }
+
+    DEBUG("cgroups plugin: Reading \"%s\" failed: %s", path, STRERROR(status));
+    return (status != 0) ? status : EIO;
+  }
+  strstripnewline(buf);
+
+  if (strcmp(buf, "max") == 0) {
+    return 0;
+  }
+
+  status = parse_value(buf, &values->memory_limit, METRIC_TYPE_UP_DOWN);
+  if (status != 0) {
+    DEBUG("cgroups plugin: Failed to parse \"%s\": %s", path, STRERROR(status));
+    return status;
+  }
+
+  values->set |= CGROUPS_V2_MEMORY_LIMIT;
+  return 0;
+}
+
+/* cgroups_v2_derive calculates the working set and the available memory from
+ * the values read from the cgroup's files. Like cAdvisor, results are clamped
+ * at zero, because the files are not read atomically. */
+static void cgroups_v2_derive(cgroups_v2_values_t *values) {
+  unsigned int ws_inputs =
+      CGROUPS_V2_MEMORY_USAGE | CGROUPS_V2_MEMORY_INACTIVE_FILE;
+  if ((values->set & ws_inputs) == ws_inputs) {
+    int64_t usage = values->memory_usage.up_down;
+    int64_t inactive_file = values->memory_inactive_file.up_down;
+
+    values->memory_working_set.up_down =
+        (usage > inactive_file) ? (usage - inactive_file) : 0;
+    values->set |= CGROUPS_V2_MEMORY_WORKING_SET;
+  }
+
+  unsigned int avail_inputs =
+      CGROUPS_V2_MEMORY_WORKING_SET | CGROUPS_V2_MEMORY_LIMIT;
+  if ((values->set & avail_inputs) == avail_inputs) {
+    int64_t limit = values->memory_limit.up_down;
+    int64_t working_set = values->memory_working_set.up_down;
+
+    values->memory_available.up_down =
+        (limit > working_set) ? (limit - working_set) : 0;
+    values->set |= CGROUPS_V2_MEMORY_AVAILABLE;
+  }
+}
+
 /* cgroups_v2_append appends a metric with the cgroup's labels and an optional
  * extra label to "fam". */
 static void cgroups_v2_append(metric_family_t *fam, char const *cgroup_path,
@@ -322,6 +460,18 @@ static void cgroups_v2_append_metrics(cgroups_v2_ctx_t *ctx,
   if (values->set & CGROUPS_V2_MEMORY_USAGE) {
     cgroups_v2_append(ctx->fam_mem_usage, cgroup_path, NULL, NULL,
                       values->memory_usage);
+  }
+  if (values->set & CGROUPS_V2_MEMORY_RSS) {
+    cgroups_v2_append(ctx->fam_mem_rss, cgroup_path, NULL, NULL,
+                      values->memory_rss);
+  }
+  if (values->set & CGROUPS_V2_MEMORY_WORKING_SET) {
+    cgroups_v2_append(ctx->fam_mem_working_set, cgroup_path, NULL, NULL,
+                      values->memory_working_set);
+  }
+  if (values->set & CGROUPS_V2_MEMORY_AVAILABLE) {
+    cgroups_v2_append(ctx->fam_mem_available, cgroup_path, NULL, NULL,
+                      values->memory_available);
   }
 }
 
@@ -365,6 +515,17 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
     ret = status;
   }
 
+  status = cgroups_v2_read_memory_stat(dir, &values);
+  if (status != 0) {
+    ret = status;
+  }
+
+  status = cgroups_v2_read_memory_max(dir, &values);
+  if (status != 0) {
+    ret = status;
+  }
+
+  cgroups_v2_derive(&values);
   cgroups_v2_append_metrics(ctx, cgroup_path, &values);
   return ret;
 }
@@ -432,6 +593,35 @@ static int cgroups_read(void) {
       .type = METRIC_TYPE_UP_DOWN,
   };
 
+  metric_family_t fam_mem_rss = {
+      .name = "cgroup.memory.rss",
+      .help = "Anonymous memory used by the cgroup, such as heap and stack. "
+              "Does not include page cache and shared memory.",
+      .unit = "By",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+
+  metric_family_t fam_mem_working_set = {
+      .name = "cgroup.memory.working_set",
+      .help = "Memory usage of the cgroup excluding inactive file-backed "
+              "memory.",
+      .unit = "By",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+
+  metric_family_t fam_mem_available = {
+      .name = "cgroup.memory.available",
+      .help = "Memory available to the cgroup before it reaches its memory "
+              "limit, i.e. the limit minus the working set.",
+      .unit = "By",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
+
+  metric_family_t *fams[] = {
+      &fam_cpu,           &fam_mem_usage, &fam_mem_rss, &fam_mem_working_set,
+      &fam_mem_available,
+  };
+
   cu_mount_t *mnt_list = NULL;
   if (cu_mount_getlist(&mnt_list) == NULL) {
     ERROR("cgroups plugin: cu_mount_getlist failed.");
@@ -461,6 +651,9 @@ static int cgroups_read(void) {
           .path_prefix = mnt->dir,
           .fam_cpu = &fam_cpu,
           .fam_mem_usage = &fam_mem_usage,
+          .fam_mem_rss = &fam_mem_rss,
+          .fam_mem_working_set = &fam_mem_working_set,
+          .fam_mem_available = &fam_mem_available,
       };
 
       int status = cgroups_read_v2(&ctx, mnt->dir);
@@ -481,23 +674,16 @@ static int cgroups_read(void) {
   }
 
   int ret = 0;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(fams); i++) {
+    int status = plugin_dispatch_metric_family(fams[i]);
+    if (status != 0) {
+      ERROR("cgroups plugin: plugin_dispatch_metric_family(\"%s\") failed: %s",
+            fams[i]->name, STRERROR(status));
+      ret = status;
+    }
 
-  int status = plugin_dispatch_metric_family(&fam_cpu);
-  if (status != 0) {
-    ERROR("cgroups plugin: plugin_dispatch_metric_family failed: %s",
-          STRERROR(status));
-    ret = status;
+    metric_family_metric_reset(fams[i]);
   }
-
-  status = plugin_dispatch_metric_family(&fam_mem_usage);
-  if (status != 0) {
-    ERROR("cgroups plugin: plugin_dispatch_metric_family failed: %s",
-          STRERROR(status));
-    ret = status;
-  }
-
-  metric_family_metric_reset(&fam_cpu);
-  metric_family_metric_reset(&fam_mem_usage);
 
   return ret;
 } /* int cgroup_read */

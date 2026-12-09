@@ -1672,8 +1672,27 @@ C<cpu.mode> label is either C<user> or C<system>.
 
 =item C<cgroup.memory.usage>
 
-Current memory usage of a cgroup in bytes, including the page cache. Only
-reported for cgroup v2.
+Current memory usage of a cgroup in bytes, including the page cache, read from
+F<memory.current>. Only reported for cgroup v2.
+
+=item C<cgroup.memory.rss>
+
+Anonymous memory used by a cgroup in bytes, such as heap and stack, read from
+the C<anon> field of F<memory.stat>. Page cache and shared memory (e.g. tmpfs)
+are not included. Only reported for cgroup v2.
+
+=item C<cgroup.memory.working_set>
+
+Memory usage minus inactive file-backed memory (the C<inactive_file> field of
+F<memory.stat>), in bytes. The kernel can reclaim inactive file-backed memory
+easily. Only reported for cgroup v2.
+
+=item C<cgroup.memory.available>
+
+The cgroup's memory limit (F<memory.max>) minus its working set, in bytes. Only
+the cgroup's own limit is used; limits of parent cgroups are not taken into
+account. Not reported for cgroups without a memory limit. Only reported for
+cgroup v2.
 
 =back
 
