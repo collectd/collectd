@@ -97,6 +97,12 @@ cdtime_t global_option_get_time(char const *option, cdtime_t default_value);
 
 cdtime_t cf_get_default_interval(void);
 
+/* proc_dir returns the location of the /proc directory (Linux only). */
+char const *proc_dir(void);
+
+/* sys_dir returns the location of the /sys directory (Linux only). */
+char const *sys_dir(void);
+
 /* Assures the config option is a string, duplicates it and returns the copy in
  * "ret_string". If necessary "*ret_string" is freed first. Returns zero upon
  * success. */

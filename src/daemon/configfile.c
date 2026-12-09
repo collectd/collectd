@@ -120,7 +120,10 @@ static cf_global_option_t cf_global_options[] = {
     {"CollectInternalStats", NULL, 0, "false"},
     {"PreCacheChain", NULL, 0, "PreCache"},
     {"PostCacheChain", NULL, 0, "PostCache"},
-    {"MaxReadInterval", NULL, 0, "86400"}};
+    {"MaxReadInterval", NULL, 0, "86400"},
+    {"ProcDir", NULL, false, DEFAULT_PROC_DIR},
+    {"SysDir", NULL, false, DEFAULT_SYS_DIR},
+};
 static int cf_global_options_num = STATIC_ARRAY_SIZE(cf_global_options);
 
 static int cf_default_typesdb = 1;
@@ -996,6 +999,22 @@ cdtime_t global_option_get_time(const char *name, cdtime_t def) /* {{{ */
 cdtime_t cf_get_default_interval(void) {
   return global_option_get_time("Interval",
                                 DOUBLE_TO_CDTIME_T(COLLECTD_DEFAULT_INTERVAL));
+}
+
+char const *proc_dir(void) {
+  char const *dir = global_option_get("ProcDir");
+  if (dir == NULL)
+    return DEFAULT_PROC_DIR;
+
+  return dir;
+}
+
+char const *sys_dir(void) {
+  char const *dir = global_option_get("SysDir");
+  if (dir == NULL)
+    return DEFAULT_SYS_DIR;
+
+  return dir;
 }
 
 void cf_unregister(const char *type) {

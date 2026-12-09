@@ -390,6 +390,20 @@ Configure the name of the "pre-cache chain" and the "post-cache chain". Please
 see L</"FILTER CONFIGURATION"> below on information on chains and how these
 setting change the daemon's behavior.
 
+=item B<ProcDir> I<Directory>
+
+=item B<SysDir> I<Directory>
+
+Sets the directories where the I<proc> and I<sys> pseudo file systems are
+mounted. Plugins that read from these file systems on Linux use these
+directories instead of F</proc> and F</sys>. This is useful when collectd runs
+inside a container or Kubernetes pod and should collect metrics of the host:
+mount the host's F</proc> and F</sys>, for example at F</host/proc> and
+F</host/sys>, and point these options to them.
+
+The defaults are F</proc> and F</sys>. These options are ignored on systems
+other than Linux.
+
 =back
 
 =head1 PLUGIN OPTIONS

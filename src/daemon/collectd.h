@@ -249,6 +249,14 @@ typedef int uid_t;
 #define GAUGE_FORMAT "%.15g"
 #endif
 
+#ifndef DEFAULT_PROC_DIR
+#define DEFAULT_PROC_DIR "/proc"
+#endif
+
+#ifndef DEFAULT_SYS_DIR
+#define DEFAULT_SYS_DIR "/sys"
+#endif
+
 #include "globals.h"
 
 #endif /* COLLECTD_H */
