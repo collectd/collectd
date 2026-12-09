@@ -226,7 +226,6 @@ static int read_nodes(void) {
   static const char node_string[] = "node";
   DIR *dir;
   struct dirent *result;
-  char path[PATH_MAX];
 
   char sys_devices_system_node[PATH_MAX] = {0};
   ssnprintf(sys_devices_system_node, sizeof(sys_devices_system_node),
@@ -246,8 +245,15 @@ static int read_nodes(void) {
       continue;
     }
 
-    snprintf(path, sizeof(path), "%s/%s/hugepages", sys_devices_system_node,
-             result->d_name);
+    char path[PATH_MAX] = {0};
+    int status = ssnprintf(path, sizeof(path), "%s/%s/hugepages",
+                           sys_devices_system_node, result->d_name);
+    if (status < 0 || (size_t)status >= sizeof(path)) {
+      WARNING("%s plugin: Failed to build path to node %s", g_plugin_name,
+              result->d_name);
+      continue;
+    }
+
     read_syshugepages(path, result->d_name);
     errno = 0;
   }
