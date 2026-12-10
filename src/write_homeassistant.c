@@ -56,6 +56,7 @@
 #define WHA_DEFAULT_DISCOVERY_PREFIX "homeassistant"
 #define WHA_KEEPALIVE 60
 #define WHA_CONNECT_GRACE 10 /* seconds */
+#define WHA_CONNECT_RETRY 5  /* seconds */
 #define WHA_RATE_PRECISION 2
 #define WHA_PAYLOAD_ONLINE "online"
 #define WHA_PAYLOAD_OFFLINE "offline"
@@ -111,6 +112,7 @@ struct wha_conf_s {
   bool connected;
   bool available;            /* "online" has been published */
   cdtime_t connect_deadline; /* end of the grace period, zero once over */
+  cdtime_t connect_retry;    /* earliest time of the next attempt */
 
   char *host;
   int port;
@@ -801,12 +803,15 @@ static int wha_set_local_names(wha_conf_t *conf) {
 }
 
 /* Must hold conf->lock when calling. Creates the client and starts the network
- * thread, which then (re)connects to the broker on its own. */
+ * thread, which then reconnects to the broker on its own. */
 static int wha_connect(wha_conf_t *conf) {
   int status;
 
   if (conf->mosq != NULL)
     return 0;
+
+  if (cdtime() < conf->connect_retry)
+    return ENOTCONN;
 
   status = wha_set_local_names(conf);
   if (status != 0) {
@@ -867,13 +872,19 @@ static int wha_connect(wha_conf_t *conf) {
   }
 
   status = mosquitto_connect_async(mosq, conf->host, conf->port, WHA_KEEPALIVE);
-  /* A failure to resolve or reach the broker is retried by the network
-   * thread; anything else is a configuration problem. */
-  if ((status != MOSQ_ERR_SUCCESS) && (status != MOSQ_ERR_ERRNO) &&
-      (status != MOSQ_ERR_EAI)) {
-    ERROR("write_homeassistant plugin: mosquitto_connect_async failed: %s",
-          mosquitto_strerror(status));
-    goto fail;
+  if (status != MOSQ_ERR_SUCCESS) {
+    /* The network thread only reconnects once a first attempt got as far as
+     * the broker. If that fails right away, which it does when a broker on
+     * the local host is not listening yet, the thread would wait forever, so
+     * start again from scratch later. */
+    if (!conf->complained_connect)
+      ERROR("write_homeassistant plugin: connecting to broker \"%s:%d\" "
+            "failed: %s",
+            conf->host, conf->port, mosquitto_strerror(status));
+    conf->complained_connect = true;
+    conf->connect_retry = cdtime() + TIME_T_TO_CDTIME_T(WHA_CONNECT_RETRY);
+    mosquitto_destroy(mosq);
+    return ENOTCONN;
   }
 
   status = mosquitto_loop_start(mosq);
