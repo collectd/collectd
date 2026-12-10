@@ -108,7 +108,28 @@ This document provides instructions and conventions for automated agents and dev
 
 ---
 
-## 7. Commit Messages & ChangeLog
+## 7. Metrics (v6 API)
+
+- **Naming:** Use the [OpenTelemetry semantic conventions](https://opentelemetry.io/docs/specs/semconv/) for metric names, units, and label (attribute) names, e.g. `system.memory.usage` in `By` with the label `system.memory.state`. If no convention exists, follow its [naming rules](https://opentelemetry.io/docs/specs/semconv/general/naming/): dotted lowercase names, namespaced labels, and UCUM units (`By`, `s`, `1`, `{packet}`).
+- **Metric types:** Choose the type by what the value means, not by its v5 data source type. Ask: *is the sum across all label values meaningful?*
+
+  | Type                     | Use for                                                        | `value_t` member |
+  | ------------------------ | -------------------------------------------------------------- | ---------------- |
+  | `METRIC_TYPE_GAUGE`      | Values that cannot be summed: temperatures, load averages, ratios (`.utilization`) | `.gauge`      |
+  | `METRIC_TYPE_UP_DOWN`    | Integer amounts that go up and down and can be summed: bytes in use, process counts | `.up_down`    |
+  | `METRIC_TYPE_UP_DOWN_FP` | Like `UP_DOWN`, but fractional                                  | `.up_down_fp`    |
+  | `METRIC_TYPE_COUNTER`    | Monotonically increasing integers: bytes sent, packets, faults | `.counter`       |
+  | `METRIC_TYPE_COUNTER_FP` | Monotonically increasing fractions: CPU or I/O time in seconds | `.counter_fp`    |
+
+- **Match the union member to the type:** `value_t` is a union. Writing `.gauge` into an `UP_DOWN` or `COUNTER` family silently produces garbage. When changing a family's type, update every `value_t` appended to it, on every platform.
+- **Missing values:** For integer types, use a sentinel such as `-1` and skip it with `< 0`; reserve `NAN` / `isnan()` for floating-point types. Skip missing metrics instead of dispatching placeholders.
+- **Raw, cumulative values in base units:** Report counters rather than rates or averages, and convert to base units (bytes, seconds) before dispatching.
+- **User-visible changes:** Renaming a metric or label, or changing its type or unit, breaks dashboards and alerts. Mention old and new names in the `ChangeLog:` trailer.
+- See [`docs/migrating_plugins_to_v6.md`](docs/migrating_plugins_to_v6.md) for migrating v5 plugins.
+
+---
+
+## 8. Commit Messages & ChangeLog
 
 Follow the repository's Conventional Commits guidelines and trailer requirements:
 
@@ -158,7 +179,7 @@ Issue: https://github.com/collectd/collectd/pull/4353
 
 ---
 
-## 8. License Headers
+## 9. License Headers
 
 - All source files must begin with a copyright notice and an OSI-approved, GPLv2-compatible license header.
 - Core collectd files are licensed under **GPLv2 only**.
