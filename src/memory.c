@@ -188,7 +188,7 @@ static int memory_dispatch(int64_t values[STATE_MAX]) {
 
     if (report_usage) {
       metric_family_append(&fam_usage, label_state, memory_type_names[i],
-                           (value_t){.gauge = values[i]}, NULL);
+                           (value_t){.up_down = values[i]}, NULL);
     }
   }
 
