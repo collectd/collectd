@@ -2084,7 +2084,7 @@ AC_ARG_WITH([cuda],
       with_cuda="$withval"
     fi
   ],
-  [with_cuda="no"]
+  [with_cuda="yes"]
 )
 
 if test "x$with_cuda" = "xyes"; then
