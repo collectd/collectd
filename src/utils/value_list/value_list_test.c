@@ -78,8 +78,94 @@ DEF_TEST(parse_values) {
   return 0;
 }
 
+DEF_TEST(value_list_to_metric_family) {
+  struct {
+    char const *name;
+    char const *type;
+    char const *plugin;
+    char const *plugin_instance;
+    data_source_t ds[2];
+    size_t ds_num;
+    char const *want_name[2];
+    char const *want_direction[2];
+  } cases[] = {
+      {
+          .name = "directional rx/tx type",
+          .type = "if_octets",
+          .plugin = "interface",
+          .plugin_instance = "eth0",
+          .ds = {{.name = "rx", .type = DS_TYPE_DERIVE},
+                 {.name = "tx", .type = DS_TYPE_DERIVE}},
+          .ds_num = 2,
+          .want_name = {"collectd.v5.interface.io", "collectd.v5.interface.io"},
+          .want_direction = {"rx", "tx"},
+      },
+      {
+          .name = "directional read/write type",
+          .type = "disk_octets",
+          .plugin = "disk",
+          .plugin_instance = "sda",
+          .ds = {{.name = "read", .type = DS_TYPE_DERIVE},
+                 {.name = "write", .type = DS_TYPE_DERIVE}},
+          .ds_num = 2,
+          .want_name = {"collectd.v5.disk.io", "collectd.v5.disk.io"},
+          .want_direction = {"read", "write"},
+      },
+      {
+          .name = "multi-value type that is not directional",
+          .type = "ps_count",
+          .plugin = "processes",
+          .plugin_instance = "httpd",
+          .ds = {{.name = "processes", .type = DS_TYPE_GAUGE},
+                 {.name = "threads", .type = DS_TYPE_GAUGE}},
+          .ds_num = 2,
+          .want_name = {"collectd.v5.ps_count.processes",
+                        "collectd.v5.ps_count.threads"},
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].name);
+
+    data_set_t ds = {
+        .ds_num = cases[i].ds_num,
+        .ds = cases[i].ds,
+    };
+    sstrncpy(ds.type, cases[i].type, sizeof(ds.type));
+
+    value_t values[2] = {{.derive = 1}, {.derive = 2}};
+    value_list_t vl = {
+        .values = values,
+        .values_len = cases[i].ds_num,
+    };
+    sstrncpy(vl.plugin, cases[i].plugin, sizeof(vl.plugin));
+    sstrncpy(vl.plugin_instance, cases[i].plugin_instance,
+             sizeof(vl.plugin_instance));
+    sstrncpy(vl.type, cases[i].type, sizeof(vl.type));
+
+    for (size_t j = 0; j < cases[i].ds_num; j++) {
+      metric_family_t *fam = plugin_value_list_to_metric_family(&vl, &ds, j);
+      CHECK_NOT_NULL(fam);
+
+      EXPECT_EQ_STR(cases[i].want_name[j], fam->name);
+      EXPECT_EQ_UINT64(1, fam->metric.num);
+
+      metric_t const *m = fam->metric.ptr;
+      EXPECT_EQ_STR(cases[i].want_direction[j],
+                    metric_label_get(m, "direction"));
+      EXPECT_EQ_STR(cases[i].plugin_instance,
+                    metric_label_get(m, cases[i].plugin));
+
+      metric_family_free(fam);
+    }
+  }
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(parse_values);
+  RUN_TEST(value_list_to_metric_family);
 
   END_TEST;
 }
