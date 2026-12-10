@@ -214,48 +214,49 @@ static int swap_init(void) /* {{{ */
 } /* }}} int swap_init */
 
 static void swap_append_usage3(metric_family_t *fams, char const *device,
-                               gauge_t total, gauge_t used, gauge_t free,
-                               char const *other_name, gauge_t other) {
+                               int64_t total, int64_t used, int64_t free,
+                               char const *other_name, int64_t other) {
   metric_family_t *fam_usage = &fams[FAM_SWAP_USAGE];
-  metric_family_t *fam_utilization = &fams[FAM_SWAP_UTILIZATION];
+  metric_family_t *fam_util = &fams[FAM_SWAP_UTILIZATION];
 
   metric_t m = {0};
   if (device != NULL) {
     metric_label_set(&m, label_device, device);
   }
 
-  bool have_other = (other_name != NULL) && !isnan(other);
+  bool have_other = (other_name != NULL) && (other >= 0);
 
   if (report_usage) {
     if (have_other) {
       metric_family_append(fam_usage, label_state, other_name,
-                           (value_t){.gauge = other}, &m);
+                           (value_t){.up_down = other}, &m);
     }
 
     metric_family_append(fam_usage, label_state, state_used,
-                         (value_t){.gauge = used}, &m);
+                         (value_t){.up_down = used}, &m);
     metric_family_append(fam_usage, label_state, state_free,
-                         (value_t){.gauge = free}, &m);
+                         (value_t){.up_down = free}, &m);
   }
 
   if (report_utilization) {
     if (have_other) {
-      metric_family_append(fam_utilization, label_state, other_name,
-                           (value_t){.gauge = other / total}, &m);
+      value_t other_util = {.gauge = (gauge_t)other / (gauge_t)total};
+      metric_family_append(fam_util, label_state, other_name, other_util, &m);
     }
 
-    metric_family_append(fam_utilization, label_state, state_used,
-                         (value_t){.gauge = used / total}, &m);
-    metric_family_append(fam_utilization, label_state, state_free,
-                         (value_t){.gauge = free / total}, &m);
+    value_t used_util = {.gauge = (gauge_t)used / (gauge_t)total};
+    value_t free_util = {.gauge = (gauge_t)free / (gauge_t)total};
+
+    metric_family_append(fam_util, label_state, state_used, used_util, &m);
+    metric_family_append(fam_util, label_state, state_free, free_util, &m);
   }
 
   metric_reset(&m);
 } /* void swap_append_usage3 */
 
-static void swap_append_usage(metric_family_t *fams, char *device,
-                              gauge_t total, gauge_t used, gauge_t free) {
-  swap_append_usage3(fams, device, total, used, free, NULL, NAN);
+static void swap_append_usage(metric_family_t *fams, char const *device,
+                              int64_t total, int64_t used, int64_t free) {
+  swap_append_usage3(fams, device, total, used, free, NULL, -1);
 }
 
 #if KERNEL_LINUX || HAVE_PERFSTAT || KERNEL_NETBSD
@@ -297,33 +298,27 @@ static int swap_read_separate(metric_family_t *fams) /* {{{ */
     int numfields;
     char *endptr;
 
-    char path[PATH_MAX];
-    gauge_t total;
-    gauge_t used;
-
     numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
     if (numfields != 5)
       continue;
 
-    sstrncpy(path, fields[0], sizeof(path));
-
     errno = 0;
     endptr = NULL;
-    total = strtod(fields[2], &endptr);
+    int64_t total = (int64_t)strtoll(fields[2], &endptr, 10);
     if ((endptr == fields[2]) || (errno != 0))
       continue;
 
     errno = 0;
     endptr = NULL;
-    used = strtod(fields[3], &endptr);
+    int64_t used = (int64_t)strtoll(fields[3], &endptr, 10);
     if ((endptr == fields[3]) || (errno != 0))
       continue;
 
     if (total < used)
       continue;
 
-    swap_append_usage(fams, path, total * 1024.0, used * 1024.0,
-                      (total - used) * 1024.0);
+    swap_append_usage(fams, fields[0], total * 1024, used * 1024,
+                      (total - used) * 1024);
   }
 
   fclose(fh);
@@ -336,12 +331,12 @@ static int swap_read_combined(metric_family_t *fams) /* {{{ */
   FILE *fh;
   char buffer[1024];
 
-  gauge_t swap_used = NAN;
-  gauge_t swap_cached = NAN;
-  gauge_t swap_free = NAN;
-  gauge_t swap_total = NAN;
+  int64_t swap_used = -1;
+  int64_t swap_cached = -1;
+  int64_t swap_free = -1;
+  int64_t swap_total = -1;
 
-  char proc_meminfo[PATH_MAX] = {0};
+  char proc_meminfo[PATH_MAX];
   ssnprintf(proc_meminfo, sizeof(proc_meminfo), "%s/meminfo", proc_dir());
 
   fh = fopen(proc_meminfo, "r");
@@ -358,31 +353,36 @@ static int swap_read_combined(metric_family_t *fams) /* {{{ */
     if (numfields < 2)
       continue;
 
+    value_t v = {0};
+    int status = parse_value(fields[1], &v, METRIC_TYPE_UP_DOWN);
+    if (status != 0) {
+      continue;
+    }
+
     if (strcasecmp(fields[0], "SwapTotal:") == 0)
-      strtogauge(fields[1], &swap_total);
+      swap_total = v.up_down;
     else if (strcasecmp(fields[0], "SwapFree:") == 0)
-      strtogauge(fields[1], &swap_free);
+      swap_free = v.up_down;
     else if (strcasecmp(fields[0], "SwapCached:") == 0)
-      strtogauge(fields[1], &swap_cached);
+      swap_cached = v.up_down;
   }
 
   fclose(fh);
 
-  if (isnan(swap_total) || isnan(swap_free))
+  if (swap_total < 0 || swap_free < 0)
     return ENOENT;
 
   /* Some systems, OpenVZ for example, don't provide SwapCached. */
-  if (isnan(swap_cached))
+  if (swap_cached < 0)
     swap_used = swap_total - swap_free;
   else
     swap_used = swap_total - (swap_free + swap_cached);
-  assert(!isnan(swap_used));
 
-  if (swap_used < 0.0)
+  if (swap_used < 0)
     return EINVAL;
 
-  swap_append_usage3(fams, NULL, swap_total * 1024.0, swap_used * 1024.0,
-                     swap_free * 1024.0, "cached", swap_cached * 1024.0);
+  swap_append_usage3(fams, NULL, swap_total * 1024, swap_used * 1024,
+                     swap_free * 1024, "cached", swap_cached * 1024);
 
   return 0;
 } /* }}} int swap_read_combined */
@@ -457,11 +457,7 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
 /* kstat-based read function */
 static int swap_read_kstat(metric_family_t *fams) /* {{{ */
 {
-  gauge_t swap_alloc;
-  gauge_t swap_resv;
-  gauge_t swap_avail;
-
-  struct anoninfo ai;
+  struct anoninfo ai = {0};
 
   if (swapctl(SC_AINFO, &ai) == -1) {
     ERROR("swap plugin: swapctl failed: %s", STRERRNO);
@@ -489,9 +485,10 @@ static int swap_read_kstat(metric_family_t *fams) /* {{{ */
    * swap_alloc = pagesize * ( ai.ani_max - ai.ani_free );
    * can suffer from a 32bit overflow.
    */
-  swap_alloc = (gauge_t)((ai.ani_max - ai.ani_free) * pagesize);
-  swap_resv = (gauge_t)((ai.ani_resv + ai.ani_free - ai.ani_max) * pagesize);
-  swap_avail = (gauge_t)((ai.ani_max - ai.ani_resv) * pagesize);
+  int64_t swap_alloc = (int64_t)((ai.ani_max - ai.ani_free) * pagesize);
+  int64_t swap_resv =
+      (int64_t)((ai.ani_resv + ai.ani_free - ai.ani_max) * pagesize);
+  int64_t swap_avail = (int64_t)((ai.ani_max - ai.ani_resv) * pagesize);
 
   swap_append_usage3(fams, NULL, (swap_alloc + swap_resv + swap_avail),
                      swap_alloc, swap_avail, "reserved", swap_resv);
@@ -509,8 +506,8 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
   int swap_num;
   int status;
 
-  gauge_t avail = 0;
-  gauge_t total = 0;
+  int64_t avail = 0;
+  int64_t total = 0;
 
   swap_num = swapctl(SC_GETNSWP, NULL);
   if (swap_num < 0) {
@@ -559,15 +556,11 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
     swap_num = status;
 
   for (int i = 0; i < swap_num; i++) {
-    char path[PATH_MAX];
-    gauge_t this_total;
-    gauge_t this_avail;
-
     if ((s->swt_ent[i].ste_flags & ST_INDEL) != 0)
       continue;
 
-    this_total = (gauge_t)(s->swt_ent[i].ste_pages * pagesize);
-    this_avail = (gauge_t)(s->swt_ent[i].ste_free * pagesize);
+    int64_t this_total = (int64_t)s->swt_ent[i].ste_pages * pagesize;
+    int64_t this_avail = (int64_t)s->swt_ent[i].ste_free * pagesize;
 
     /* Shortcut for the "combined" setting (default) */
     if (!report_by_device) {
@@ -576,16 +569,15 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
       continue;
     }
 
-    sstrncpy(path, s->swt_ent[i].ste_path, sizeof(path));
-
-    swap_append_usage(fams, path, this_total, this_total - this_avail,
+    char const *device = s->swt_ent[i].ste_path;
+    swap_append_usage(fams, device, this_total, this_total - this_avail,
                       this_avail);
   } /* for (swap_num) */
 
   if (total < avail) {
-    ERROR(
-        "swap plugin: Total swap space (%g) is less than free swap space (%g).",
-        total, avail);
+    ERROR("swap plugin: Total swap space (%" PRId64
+          ") is less than free swap space (%" PRId64 ").",
+          total, avail);
     sfree(s_paths);
     sfree(s);
     return -1;
@@ -638,8 +630,8 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
   int swap_num;
   int status;
 
-  gauge_t used = 0;
-  gauge_t total = 0;
+  int64_t used = 0;
+  int64_t total = 0;
 
   swap_num = swapctl(SWAP_NSWAP, NULL, 0);
   if (swap_num < 0) {
@@ -662,23 +654,18 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
   }
 
 #if defined(DEV_BSIZE) && (DEV_BSIZE > 0)
-#define C_SWAP_BLOCK_SIZE ((gauge_t)DEV_BSIZE)
+#define C_SWAP_BLOCK_SIZE ((int64_t)DEV_BSIZE)
 #else
-#define C_SWAP_BLOCK_SIZE 512.0
+#define C_SWAP_BLOCK_SIZE ((int64_t)512)
 #endif
 
-  /* TODO: Report per-device stats. The path name is available from
-   * swap_entries[i].se_path */
   for (int i = 0; i < swap_num; i++) {
-    char path[PATH_MAX];
-    gauge_t this_used;
-    gauge_t this_total;
-
     if ((swap_entries[i].se_flags & SWF_ENABLE) == 0)
       continue;
 
-    this_used = ((gauge_t)swap_entries[i].se_inuse) * C_SWAP_BLOCK_SIZE;
-    this_total = ((gauge_t)swap_entries[i].se_nblks) * C_SWAP_BLOCK_SIZE;
+    int64_t this_used = ((int64_t)swap_entries[i].se_inuse) * C_SWAP_BLOCK_SIZE;
+    int64_t this_total =
+        ((int64_t)swap_entries[i].se_nblks) * C_SWAP_BLOCK_SIZE;
 
     /* Shortcut for the "combined" setting (default) */
     if (!report_by_device) {
@@ -687,16 +674,15 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
       continue;
     }
 
-    sstrncpy(path, swap_entries[i].se_path, sizeof(path));
-
-    swap_append_usage(fams, path, this_total, this_used,
+    char const *device = swap_entries[i].se_path;
+    swap_append_usage(fams, device, this_total, this_used,
                       this_total - this_used);
   } /* for (swap_num) */
 
   if (total < used) {
-    ERROR(
-        "swap plugin: Total swap space (%g) is less than used swap space (%g).",
-        total, used);
+    ERROR("swap plugin: Total swap space (%" PRId64
+          ") is less than used swap space (%" PRId64 ").",
+          total, used);
     sfree(swap_entries);
     return -1;
   }
@@ -733,8 +719,8 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
     return -1;
 
   /* The returned values are bytes. */
-  swap_append_usage(fams, NULL, (gauge_t)sw_usage.xsu_total,
-                    (gauge_t)sw_usage.xsu_used, (gauge_t)sw_usage.xsu_avail);
+  swap_append_usage(fams, NULL, (int64_t)sw_usage.xsu_total,
+                    (int64_t)sw_usage.xsu_used, (int64_t)sw_usage.xsu_avail);
 
   return 0;
 } /* }}} int swap_read_fam */
@@ -754,11 +740,11 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
   if (status == -1)
     return -1;
 
-  gauge_t total = (gauge_t)data_s.ksw_total;
-  gauge_t used = (gauge_t)data_s.ksw_used;
+  int64_t total = (int64_t)data_s.ksw_total;
+  int64_t used = (int64_t)data_s.ksw_used;
 
-  total *= (gauge_t)kvm_pagesize;
-  used *= (gauge_t)kvm_pagesize;
+  total *= (int64_t)kvm_pagesize;
+  used *= (int64_t)kvm_pagesize;
 
   swap_append_usage(fams, NULL, total, used, total - used);
 
@@ -775,8 +761,8 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
   if (swap == NULL)
     return -1;
 
-  swap_append_usage(fams, NULL, (gauge_t)swap->total, (gauge_t)swap->used,
-                    (gauge_t)swap->free);
+  swap_append_usage(fams, NULL, (int64_t)swap->total, (int64_t)swap->used,
+                    (int64_t)swap->free);
 
   return 0;
 } /* }}} int swap_read_fam */
@@ -794,9 +780,9 @@ static int swap_read_fam(metric_family_t *fams) /* {{{ */
     return -1;
   }
 
-  gauge_t total = (gauge_t)(pmemory.pgsp_total * pagesize);
-  gauge_t free = (gauge_t)(pmemory.pgsp_free * pagesize);
-  gauge_t reserved = (gauge_t)(pmemory.pgsp_rsvd * pagesize);
+  int64_t total = (int64_t)(pmemory.pgsp_total * pagesize);
+  int64_t free = (int64_t)(pmemory.pgsp_free * pagesize);
+  int64_t reserved = (int64_t)(pmemory.pgsp_rsvd * pagesize);
 
   swap_append_usage3(fams, NULL, total, total - free, free, "reserved",
                      reserved);
@@ -818,7 +804,7 @@ static int swap_read(void) {
               .name = "system.paging.usage",
               .help = "Unix swap usage",
               .unit = "By",
-              .type = METRIC_TYPE_GAUGE,
+              .type = METRIC_TYPE_UP_DOWN,
           },
       [FAM_SWAP_UTILIZATION] =
           {
