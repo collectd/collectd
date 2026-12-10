@@ -33,21 +33,21 @@ SOFTWARE.
 static nvmlReturn_t nv_status = NVML_SUCCESS;
 static char *nv_errline = "";
 
-#define TRY_CATCH(f, catch)                                                    \
+#define TRY_CATCH(f, label)                                                    \
   if ((nv_status = f) != NVML_SUCCESS) {                                       \
     nv_errline = #f;                                                           \
-    goto catch;                                                                \
+    goto label;                                                                \
   }
 
-#define TRY_CATCH_OPTIONAL(f, catch)                                           \
+#define TRY_CATCH_OPTIONAL(f, label)                                           \
   if ((nv_status = f) != NVML_SUCCESS &&                                       \
       nv_status != NVML_ERROR_NOT_SUPPORTED) {                                 \
     nv_errline = #f;                                                           \
-    goto catch;                                                                \
+    goto label;                                                                \
   }
 
-#define TRY(f) TRY_CATCH(f, catch)
-#define TRYOPT(f) TRY_CATCH_OPTIONAL(f, catch)
+#define TRY(f) TRY_CATCH(f, CATCH)
+#define TRYOPT(f) TRY_CATCH_OPTIONAL(f, CATCH)
 
 #define KEY_GPUINDEX "GPUIndex"
 #define KEY_IGNORESELECTED "IgnoreSelected"
@@ -64,10 +64,33 @@ static const unsigned int n_config_keys = STATIC_ARRAY_SIZE(config_keys);
 static uint64_t conf_match_mask = 0;
 static bool conf_mask_is_exclude = 0;
 
-// use GPU index and device name by default
-#define INSTANCE_BY_GPUINDEX (1 << 0)
-#define INSTANCE_BY_GPUNAME (1 << 1)
-static uint8_t instance_by = INSTANCE_BY_GPUINDEX | INSTANCE_BY_GPUNAME;
+#ifdef NVML_DEVICE_UUID_V2_BUFFER_SIZE
+#define GPU_UUID_BUFFER_SIZE NVML_DEVICE_UUID_V2_BUFFER_SIZE
+#else
+#define GPU_UUID_BUFFER_SIZE NVML_DEVICE_UUID_BUFFER_SIZE
+#endif
+
+static char const *const label_id = "hw.id";
+static char const *const label_name = "hw.name";
+static char const *const label_model = "hw.model";
+static char const *const label_vendor = "hw.vendor";
+static char const *const label_type = "hw.type";
+static char const *const label_task = "hw.gpu.task";
+static char const *const label_clock = "hw.gpu.clock";
+static char const *const label_sensor_location = "hw.sensor_location";
+
+enum {
+  FAM_GPU_MEMORY_USAGE = 0,
+  FAM_GPU_MEMORY_LIMIT,
+  FAM_GPU_MEMORY_UTILIZATION,
+  FAM_GPU_UTILIZATION,
+  FAM_GPU_FREQUENCY,
+  FAM_FAN_SPEED_RATIO,
+  FAM_TEMPERATURE,
+  FAM_POWER,
+  FAM_ENERGY,
+  FAM_MAX,
+};
 
 static int nvml_config(const char *key, const char *value) {
   if (strcasecmp(key, KEY_GPUINDEX) == 0) {
@@ -82,19 +105,16 @@ static int nvml_config(const char *key, const char *value) {
             ": At most 64 GPUs (0 <= GPUIndex < 64) are supported!");
       return -2;
     }
-    conf_match_mask |= (1 << device_ix);
+    conf_match_mask |= UINT64_C(1) << device_ix;
   } else if (strcasecmp(key, KEY_IGNORESELECTED) == 0) {
     conf_mask_is_exclude = IS_TRUE(value);
-  } else if (strcasecmp(key, KEY_INSTANCE_BY_GPUINDEX) == 0) {
-    // if KEY_INSTANCE_BY_GPUINDEX is set to false, set bit to 0
-    if (IS_FALSE(value)) {
-      instance_by &= ~INSTANCE_BY_GPUINDEX;
-    }
-  } else if (strcasecmp(key, KEY_INSTANCE_BY_GPUNAME) == 0) {
-    // if KEY_INSTANCE_BY_GPUNAME is set to false, set bit to 0
-    if (IS_FALSE(value)) {
-      instance_by &= ~INSTANCE_BY_GPUNAME;
-    }
+  } else if ((strcasecmp(key, KEY_INSTANCE_BY_GPUINDEX) == 0) ||
+             (strcasecmp(key, KEY_INSTANCE_BY_GPUNAME) == 0)) {
+    // The GPU index and name are always reported as the "hw.name" and
+    // "hw.model" labels. The options are accepted for compatibility with v5.
+    NOTICE(PLUGIN_NAME ": The \"%s\" option has no effect and will be "
+                       "removed in a future version.",
+           key);
   } else {
     ERROR(PLUGIN_NAME ": Unrecognized config option %s", key);
     return -10;
@@ -107,71 +127,138 @@ static int nvml_init(void) {
   TRY(nvmlInit());
   return 0;
 
-  catch : ERROR(PLUGIN_NAME ": NVML init failed with %d", nv_status);
+CATCH:
+  ERROR(PLUGIN_NAME ": NVML init failed with %d", nv_status);
   return -1;
 }
 
 static int nvml_shutdown(void) {
-  TRY(nvmlShutdown())
+  TRY(nvmlShutdown());
   return 0;
 
-  catch : ERROR(PLUGIN_NAME ": NVML shutdown failed with %d", nv_status);
+CATCH:
+  ERROR(PLUGIN_NAME ": NVML shutdown failed with %d", nv_status);
   return -1;
 }
 
-static void nvml_submit_gauge(int device_idx, const char *device_name,
-                              const char *type, const char *type_instance,
-                              gauge_t nvml) {
-
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = nvml};
-  vl.values_len = 1;
-
-  sstrncpy(vl.plugin, PLUGIN_NAME, sizeof(vl.plugin));
-
-  // use gpu index and name or either of the two
-  if (instance_by == (INSTANCE_BY_GPUNAME | INSTANCE_BY_GPUINDEX)) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%i-%s",
-             device_idx, device_name);
-  } else if (instance_by & INSTANCE_BY_GPUINDEX) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%i", device_idx);
-  } else if (instance_by & INSTANCE_BY_GPUNAME) {
-    sstrncpy(vl.plugin_instance, device_name, sizeof(vl.plugin_instance));
+/* gpu_labels sets the labels that identify a GPU on the template metric "m".
+ * The generic "hw.*" metrics additionally require the "hw.type" label, which
+ * is set when "with_type" is true. */
+static int gpu_labels(metric_t *m, char const *uuid, char const *index,
+                      char const *model, bool with_type) {
+  int status = metric_label_set(m, label_id, uuid);
+  status = status || metric_label_set(m, label_name, index);
+  status = status || metric_label_set(m, label_model, model);
+  status = status || metric_label_set(m, label_vendor, "NVIDIA");
+  if (with_type) {
+    status = status || metric_label_set(m, label_type, "gpu");
   }
-
-  sstrncpy(vl.type, type, sizeof(vl.type));
-
-  if (type_instance != NULL) {
-    sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-  }
-
-  plugin_dispatch_values(&vl);
+  return status;
 }
 
 static int nvml_read(void) {
+  metric_family_t fams[FAM_MAX] = {
+      [FAM_GPU_MEMORY_USAGE] =
+          {
+              .name = "hw.gpu.memory.usage",
+              .help = "GPU memory used.",
+              .unit = "By",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_GPU_MEMORY_LIMIT] =
+          {
+              .name = "hw.gpu.memory.limit",
+              .help = "Size of the GPU memory.",
+              .unit = "By",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_GPU_MEMORY_UTILIZATION] =
+          {
+              .name = "hw.gpu.memory.utilization",
+              .help = "Fraction of GPU memory used.",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_GPU_UTILIZATION] =
+          {
+              .name = "hw.gpu.utilization",
+              .help = "Fraction of time spent in a specific task.",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_GPU_FREQUENCY] =
+          {
+              .name = "hw.gpu.frequency",
+              .help = "Current frequency of the GPU clock domain.",
+              .unit = "Hz",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_FAN_SPEED_RATIO] =
+          {
+              .name = "hw.fan.speed_ratio",
+              .help = "Fan speed expressed as a fraction of its maximum speed.",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_TEMPERATURE] =
+          {
+              .name = "hw.temperature",
+              .help = "Temperature in degrees Celsius.",
+              .unit = "Cel",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_POWER] =
+          {
+              .name = "hw.power",
+              .help = "Instantaneous power consumed by the component.",
+              .unit = "W",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_ENERGY] =
+          {
+              .name = "hw.energy",
+              .help = "Energy consumed by the component.",
+              .unit = "J",
+              .type = METRIC_TYPE_COUNTER_FP,
+          },
+  };
 
   unsigned int device_count;
-  TRY_CATCH(nvmlDeviceGetCount(&device_count), catch_nocount);
+  TRY_CATCH(nvmlDeviceGetCount(&device_count), CATCH_NOCOUNT);
 
   if (device_count > 64) {
     device_count = 64;
   }
 
   for (unsigned int ix = 0; ix < device_count; ix++) {
-
-    unsigned int is_match =
-        ((1 << ix) & conf_match_mask) || (conf_match_mask == 0);
-    if (conf_mask_is_exclude == !!is_match) {
+    bool is_match =
+        ((UINT64_C(1) << ix) & conf_match_mask) || (conf_match_mask == 0);
+    if (conf_mask_is_exclude == is_match) {
       continue;
     }
+
+    // Template metrics, freed at the end of the loop body and in "CATCH".
+    metric_t m = {0};
+    metric_t m_hw = {0};
 
     nvmlDevice_t dev;
     TRY(nvmlDeviceGetHandleByIndex(ix, &dev));
 
+    char uuid[GPU_UUID_BUFFER_SIZE] = {0};
+    TRY(nvmlDeviceGetUUID(dev, uuid, sizeof(uuid)));
+
     char dev_name[NVML_DEVICE_NAME_BUFFER_SIZE] = {0};
-    if (instance_by & INSTANCE_BY_GPUNAME) {
-      TRY(nvmlDeviceGetName(dev, dev_name, NVML_DEVICE_NAME_BUFFER_SIZE));
+    TRY(nvmlDeviceGetName(dev, dev_name, sizeof(dev_name)));
+
+    char index[16];
+    ssnprintf(index, sizeof(index), "%u", ix);
+
+    if ((gpu_labels(&m, uuid, index, dev_name, false) != 0) ||
+        (gpu_labels(&m_hw, uuid, index, dev_name, true) != 0)) {
+      ERROR(PLUGIN_NAME ": Setting labels for GPU %u failed.", ix);
+      metric_reset(&m);
+      metric_reset(&m_hw);
+      continue;
     }
 
     // Try to be as lenient as possible with the variety of devices that are
@@ -179,56 +266,97 @@ static int nvml_read(void) {
     nvmlMemory_t meminfo;
     TRYOPT(nvmlDeviceGetMemoryInfo(dev, &meminfo))
     if (nv_status == NVML_SUCCESS) {
-      nvml_submit_gauge(ix, dev_name, "memory", "used", meminfo.used);
-      nvml_submit_gauge(ix, dev_name, "memory", "free", meminfo.free);
+      metric_family_append(&fams[FAM_GPU_MEMORY_USAGE], NULL, NULL,
+                           (value_t){.up_down = (int64_t)meminfo.used}, &m);
+      metric_family_append(&fams[FAM_GPU_MEMORY_LIMIT], NULL, NULL,
+                           (value_t){.up_down = (int64_t)meminfo.total}, &m);
+      if (meminfo.total > 0) {
+        gauge_t ratio = ((gauge_t)meminfo.used) / ((gauge_t)meminfo.total);
+        metric_family_append(&fams[FAM_GPU_MEMORY_UTILIZATION], NULL, NULL,
+                             (value_t){.gauge = ratio}, &m);
+      }
     }
 
     nvmlUtilization_t utilization;
     TRYOPT(nvmlDeviceGetUtilizationRates(dev, &utilization))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "percent", "gpu_used", utilization.gpu);
-
-    unsigned int fan_speed;
-    TRYOPT(nvmlDeviceGetFanSpeed(dev, &fan_speed))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "fanspeed", NULL, fan_speed);
-
-    unsigned int core_temp;
-    TRYOPT(nvmlDeviceGetTemperature(dev, NVML_TEMPERATURE_GPU, &core_temp))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "temperature", "core", core_temp);
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_GPU_UTILIZATION], label_task, "general",
+                           (value_t){.gauge = utilization.gpu / 100.0}, &m);
+    }
 
     unsigned int sm_clk_mhz;
     TRYOPT(nvmlDeviceGetClockInfo(dev, NVML_CLOCK_SM, &sm_clk_mhz))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "frequency", "multiprocessor",
-                        1e6 * sm_clk_mhz);
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_GPU_FREQUENCY], label_clock,
+                           "multiprocessor",
+                           (value_t){.gauge = 1e6 * sm_clk_mhz}, &m);
+    }
 
     unsigned int mem_clk_mhz;
     TRYOPT(nvmlDeviceGetClockInfo(dev, NVML_CLOCK_MEM, &mem_clk_mhz))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "frequency", "memory", 1e6 * mem_clk_mhz);
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_GPU_FREQUENCY], label_clock, "memory",
+                           (value_t){.gauge = 1e6 * mem_clk_mhz}, &m);
+    }
+
+    // NVML reports the fan speed as a percentage of its maximum speed.
+    unsigned int fan_speed;
+    TRYOPT(nvmlDeviceGetFanSpeed(dev, &fan_speed))
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_FAN_SPEED_RATIO], NULL, NULL,
+                           (value_t){.gauge = fan_speed / 100.0}, &m_hw);
+    }
+
+    unsigned int core_temp;
+    TRYOPT(nvmlDeviceGetTemperature(dev, NVML_TEMPERATURE_GPU, &core_temp))
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_TEMPERATURE], label_sensor_location, "gpu",
+                           (value_t){.gauge = core_temp}, &m_hw);
+    }
 
     unsigned int power_mW;
     TRYOPT(nvmlDeviceGetPowerUsage(dev, &power_mW))
-    if (nv_status == NVML_SUCCESS)
-      nvml_submit_gauge(ix, dev_name, "power", NULL, 1e-3 * power_mW);
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_POWER], NULL, NULL,
+                           (value_t){.gauge = 1e-3 * power_mW}, &m_hw);
+    }
 
+    // Supported on Volta and newer GPUs.
+    unsigned long long energy_mJ;
+    TRYOPT(nvmlDeviceGetTotalEnergyConsumption(dev, &energy_mJ))
+    if (nv_status == NVML_SUCCESS) {
+      metric_family_append(&fams[FAM_ENERGY], NULL, NULL,
+                           (value_t){.counter_fp = 1e-3 * energy_mJ}, &m_hw);
+    }
+
+    metric_reset(&m);
+    metric_reset(&m_hw);
     continue;
 
-    // Failures here indicate transient errors or removal of GPU. In either
-    // case it will either be resolved or the GPU will no longer be enumerated
-    // the next time round.
-    catch : WARNING(PLUGIN_NAME
-                    ": NVML call \"%s\" failed (%d) on dev at index %d!",
-                    nv_errline, nv_status, ix);
+  // Failures here indicate transient errors or removal of GPU. In either
+  // case it will either be resolved or the GPU will no longer be enumerated
+  // the next time round.
+  CATCH:
+    WARNING(PLUGIN_NAME ": NVML call \"%s\" failed (%d) on dev at index %u!",
+            nv_errline, nv_status, ix);
+    metric_reset(&m);
+    metric_reset(&m_hw);
     continue;
+  }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(fams); i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR(PLUGIN_NAME ": plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+    }
+    metric_family_metric_reset(&fams[i]);
   }
 
   return 0;
 
 // Failures here indicate serious misconfiguration; we bail out totally.
-catch_nocount:
+CATCH_NOCOUNT:
   ERROR(PLUGIN_NAME ": Failed to enumerate NVIDIA GPUs (\"%s\" returned %d)",
         nv_errline, nv_status);
   return -1;

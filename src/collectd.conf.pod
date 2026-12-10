@@ -3726,9 +3726,12 @@ Pause to apply between attempts of connection to gpsd in seconds (default 5 sec)
 =head2 Plugin C<gpu_nvidia>
 
 Efficiently collects various statistics from the system's NVIDIA GPUs using the
-NVML library. Currently collected are fan speed, core temperature, percent
-load, percent memory used, compute and memory frequencies, and power
-consumption.
+NVML library. Currently collected are memory usage, utilization, clock
+frequencies, fan speed, core temperature, power, and energy consumption.
+
+Metrics follow the OpenTelemetry semantic conventions for hardware. Each GPU is
+identified by its UUID in the C<hw.id> label, its index in the C<hw.name>
+label, and its model name in the C<hw.model> label.
 
 =over 4
 
@@ -3744,16 +3747,6 @@ If set to true, all detected GPUs B<except> the ones at indices specified by
 B<GPUIndex> entries are collected. For greater clarity, setting IgnoreSelected
 without any GPUIndex directives will result in B<no> statistics being
 collected.
-
-=item B<InstanceByGPUIndex>
-
-If set to false, the GPU ID will not be part of the plugin instance. The default
-is 'GPU ID'-'GPU name'
-
-=item B<InstanceByGPUName>
-
-If set to false, the GPU name will not be part of the plugin instance. The 
-default is 'GPU ID'-'GPU name'
 
 =back
 
