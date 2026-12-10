@@ -1623,8 +1623,8 @@ static int ps_read_process(long pid, process_entry_t *ps, char *state) {
   return 0;
 } /* int ps_read_process (...) */
 
-static int procs_running(char *buffer, char const *filename) {
-  char id[] = "procs_running "; /* white space terminated */
+static int64_t procs_running(char *buffer, char const *filename) {
+  char const *id = "procs_running "; /* white space terminated */
 
   /* the data contains :
    * the literal string 'procs_running',
@@ -1639,13 +1639,13 @@ static int procs_running(char *buffer, char const *filename) {
   }
   running += strlen(id);
 
-  char *endptr = NULL;
-  long result = strtol(running, &endptr, 10);
-  if ((*running != '\0') && ((*endptr == '\0') || (*endptr == '\n'))) {
-    return result;
+  value_t v = {0};
+  int status = parse_value(running, &v, METRIC_TYPE_UP_DOWN);
+  if (status != 0) {
+    return -1;
   }
 
-  return -1;
+  return v.up_down;
 }
 
 static int read_fork_rate(char *buffer, char const *filename) {
@@ -1908,7 +1908,7 @@ static int mach_get_task_name(task_t t, int *pid, char *name,
 
 /* do actual readings from kernel */
 #if HAVE_THREAD_INFO
-static int ps_read_thread_info(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_thread_info(int64_t process_count[static STATE_MAX]) {
   kern_return_t status;
 
   processor_set_t port_pset_priv;
@@ -2143,7 +2143,7 @@ static int ps_read_thread_info(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif KERNEL_LINUX
-static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_linux(int64_t process_count[static STATE_MAX]) {
   process_count[STATE_RUNNING] = 0;
   process_count[STATE_SLEEPING] = 0;
   process_count[STATE_DEFUNCT] = 0;
@@ -2206,10 +2206,10 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
 
   closedir(proc);
 
-  char proc_stat[PATH_MAX] = {0};
+  char proc_stat[PATH_MAX];
   ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
 
-  char buffer[4096] = {0};
+  char buffer[4096];
   ssize_t n = read_text_file_contents(proc_stat, buffer, sizeof(buffer));
   if (n <= 0) {
     ERROR("processes plugin: reading \"%s\" failed.", proc_stat);
@@ -2223,7 +2223,7 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
    * zero. Due to processes are actually changing state during the evaluation
    * of it's stat(s). The 'procs_running' number in /proc/stat on the other
    * hand is more accurate, and can be retrieved in a single 'read' call. */
-  process_count[STATE_RUNNING] = (gauge_t)procs_running(buffer, proc_stat);
+  process_count[STATE_RUNNING] = procs_running(buffer, proc_stat);
 
   for (procstat_t *ps = list_head_g; ps != NULL; ps = ps->next)
     ps_submit_proc_list(ps);
@@ -2237,7 +2237,7 @@ static int ps_read_linux(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif HAVE_LIBKVM_GETPROCS && HAVE_STRUCT_KINFO_PROC_FREEBSD
-static int ps_read_freebsd(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_freebsd(int64_t process_count[static STATE_MAX]) {
   process_count[STATE_RUNNING] = 0;
   process_count[STATE_SLEEPING] = 0;
   process_count[STATE_DEFUNCT] = 0;
@@ -2387,7 +2387,7 @@ static int ps_read_freebsd(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif HAVE_LIBKVM_GETPROCS && HAVE_STRUCT_KINFO_PROC2_NETBSD
-static int ps_read_netbsd(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_netbsd(int64_t process_count[static STATE_MAX]) {
   process_count[STATE_RUNNING] = 0;
   process_count[STATE_SLEEPING] = 0;
   process_count[STATE_DEFUNCT] = 0;
@@ -2562,7 +2562,7 @@ static int ps_read_netbsd(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif HAVE_LIBKVM_GETPROCS && HAVE_STRUCT_KINFO_PROC_OPENBSD
-static int ps_read_openbsd(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_openbsd(int64_t process_count[static STATE_MAX]) {
   process_count[STATE_RUNNING] = 0;
   process_count[STATE_SLEEPING] = 0;
   process_count[STATE_DEFUNCT] = 0;
@@ -2698,7 +2698,7 @@ static int ps_read_openbsd(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif HAVE_PROCINFO_H
-static int ps_read_aix(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_aix(int64_t process_count[static STATE_MAX]) {
   process_count[STATE_RUNNING] = 0;
   process_count[STATE_SLEEPING] = 0;
   process_count[STATE_DEFUNCT] = 0;
@@ -2832,7 +2832,7 @@ static int ps_read_aix(gauge_t process_count[static STATE_MAX]) {
 }
 
 #elif KERNEL_SOLARIS
-static int ps_read_solaris(gauge_t process_count[static STATE_MAX]) {
+static int ps_read_solaris(int64_t process_count[static STATE_MAX]) {
   /*
    * The Solaris section adds a few more process states and removes some
    * process states compared to linux. Most notably there is no "PAGING"
@@ -2923,9 +2923,9 @@ static int ps_read_solaris(gauge_t process_count[static STATE_MAX]) {
 #endif /* KERNEL_SOLARIS */
 
 static int ps_read(void) {
-  gauge_t process_count[STATE_MAX];
+  int64_t process_count[STATE_MAX];
   for (process_state_t s = 0; s < STATE_MAX; s++) {
-    process_count[s] = NAN;
+    process_count[s] = -1;
   }
 
   int status = 0;
@@ -2952,16 +2952,16 @@ static int ps_read(void) {
       .name = "system.processes.count",
       .help = "Total number of processes in each state",
       .unit = "{process}",
-      .type = METRIC_TYPE_GAUGE,
+      .type = METRIC_TYPE_UP_DOWN,
   };
 
   for (process_state_t s = 0; s < STATE_MAX; s++) {
-    if (isnan(process_count[s])) {
+    if (process_count[s] < 0) {
       continue;
     }
 
-    value_t v = {.gauge = process_count[s]};
-    metric_family_append(&fam, state_label, state_names[s], v, NULL);
+    metric_family_append(&fam, state_label, state_names[s],
+                         (value_t){.up_down = process_count[s]}, NULL);
   }
 
   plugin_dispatch_metric_family(&fam);
