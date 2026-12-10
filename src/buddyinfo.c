@@ -31,11 +31,6 @@
 
 #include <unistd.h>
 
-#define MAX_ORDER 11
-#define BUDDYINFO_FIELDS                                                       \
-  MAX_ORDER + 4 // "Node" + node_num + "zone" + Name + (MAX_ORDER entries)
-#define NUM_OF_KB(pagesize, order) ((pagesize) / 1024) * (1 << (order))
-
 static const char *config_keys[] = {"Zone"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
@@ -63,60 +58,91 @@ static int buddyinfo_config(const char *key, const char *value) {
   return 0;
 }
 
+/* buddyinfo_parse_line parses one line of /proc/buddyinfo and appends one
+ * metric per block size to "fam". Zones matched by "il" are skipped. Lines that
+ * don't describe a zone are ignored. "line" is modified. */
+static int buddyinfo_parse_line(char *line, long pagesize, ignorelist_t *il,
+                                metric_family_t *fam) {
+  strstripnewline(line);
+
+  /* Expected format:
+   * "Node <num>, zone <name> <count order 0> <count order 1> ..." */
+  char *node_start = strstr(line, "Node");
+  if (node_start == NULL) {
+    return 0;
+  }
+
+  char *fields[32];
+  int numfields = strsplit(node_start, fields, STATIC_ARRAY_SIZE(fields));
+  if (numfields < 5) {
+    WARNING("buddyinfo plugin: Line contains %d fields, need at least 5.",
+            numfields);
+    return EINVAL;
+  }
+
+  char *node_name = fields[1];
+  string_trim_suffix(node_name, ",");
+
+  char const *zone = fields[3];
+  if (ignorelist_match(il, zone) != 0) {
+    return 0;
+  }
+
+  metric_t m = {0};
+  metric_label_set(&m, "system.memory.linux.numa.node", node_name);
+  metric_label_set(&m, "system.memory.linux.zone", zone);
+
+  for (int i = 4; i < numfields; i++) {
+    value_t v = {0};
+    int status = parse_value(fields[i], &v, METRIC_TYPE_UP_DOWN);
+    if (status != 0) {
+      continue;
+    }
+
+    int order = i - 4;
+    int64_t block_size = (int64_t)pagesize << order;
+
+    char block_size_str[32];
+    ssnprintf(block_size_str, sizeof(block_size_str), "%" PRId64, block_size);
+
+    metric_family_append(fam, "system.memory.linux.buddy.block_size",
+                         block_size_str, v, &m);
+  }
+
+  metric_reset(&m);
+  return 0;
+}
+
 static int buddyinfo_read(void) {
-  FILE *fh;
-  char buffer[1024], pagesize_kb[8], node_name[16];
-  char *dummy, *zone;
-  char *fields[BUDDYINFO_FIELDS];
-  int node_num, numfields, pagesize = getpagesize();
   metric_family_t fam = {
-      .name = "buddyinfo_freepages",
-      .type = METRIC_TYPE_GAUGE,
+      .name = "system.memory.linux.buddy.free",
+      .help = "Number of free memory blocks, by block size, as tracked by "
+              "the buddy allocator.",
+      .unit = "{block}",
+      .type = METRIC_TYPE_UP_DOWN,
   };
 
-  char proc_buddyinfo[PATH_MAX] = {0};
-  ssnprintf(proc_buddyinfo, sizeof(proc_buddyinfo), "%s/buddyinfo", proc_dir());
+  long pagesize = sysconf(_SC_PAGESIZE);
+  if (pagesize <= 0) {
+    ERROR("buddyinfo plugin: sysconf(_SC_PAGESIZE) failed: %s", STRERRNO);
+    return -1;
+  }
 
-  if ((fh = fopen(proc_buddyinfo, "r")) == NULL) {
+  char proc_buddyinfo[PATH_MAX];
+  ssnprintf(proc_buddyinfo, sizeof(proc_buddyinfo), "%s/buddyinfo", proc_dir());
+  FILE *fh = fopen(proc_buddyinfo, "r");
+  if (fh == NULL) {
     WARNING("buddyinfo plugin: fopen(\"%s\") failed: %s", proc_buddyinfo,
             STRERRNO);
     return -1;
   }
 
-  metric_t m = {0};
-
+  char buffer[1024];
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
-    if (!(dummy = strstr(buffer, "Node")))
-      continue;
-
-    numfields = strsplit(dummy, fields, BUDDYINFO_FIELDS);
-    if (numfields != BUDDYINFO_FIELDS) {
-      WARNING("line %s doesn't contain %d orders, skipping...", buffer,
-              MAX_ORDER);
-      continue;
-    }
-
-    node_num = atoi(fields[1]);
-    zone = fields[3];
-
-    if (ignorelist_match(ignorelist, zone) != 0)
-      continue;
-
-    ssnprintf(node_name, sizeof(node_name), "%d", node_num);
-    metric_label_set(&m, "node", node_name);
-    metric_label_set(&m, "zone", zone);
-
-    for (int i = 1; i <= MAX_ORDER; i++) {
-      ssnprintf(pagesize_kb, sizeof(pagesize_kb), "%d",
-                NUM_OF_KB(pagesize, i - 1));
-      metric_label_set(&m, "pagesize_kb", pagesize_kb);
-
-      m.value.gauge = atoi(fields[i + 3]);
-      metric_family_metric_append(&fam, m);
-    }
+    buddyinfo_parse_line(buffer, pagesize, ignorelist, &fam);
   }
 
-  metric_reset(&m);
+  fclose(fh);
 
   int status = plugin_dispatch_metric_family(&fam);
   if (status != 0) {
@@ -125,8 +151,6 @@ static int buddyinfo_read(void) {
   }
 
   metric_family_metric_reset(&fam);
-
-  fclose(fh);
   return 0;
 }
 

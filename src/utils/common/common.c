@@ -427,6 +427,22 @@ int strjoin(char *buffer, size_t buffer_size, char **fields, size_t fields_num,
   return (int)buffer_req;
 }
 
+bool string_has_prefix(char const *s, char const *prefix) {
+  if (s == NULL || prefix == NULL) {
+    return false;
+  }
+
+  return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+char const *string_trim_prefix(char const *s, char const *prefix) {
+  if (!string_has_prefix(s, prefix)) {
+    return s;
+  }
+
+  return s + strlen(prefix);
+}
+
 bool string_has_suffix(char const *s, char const *suffix) {
   if (s == NULL || suffix == NULL) {
     return false;
@@ -440,6 +456,18 @@ bool string_has_suffix(char const *s, char const *suffix) {
 
   s += (s_len - suffix_len);
   return strcmp(s, suffix) == 0;
+}
+
+bool string_trim_suffix(char *s, char const *suffix) {
+  if (!string_has_suffix(s, suffix)) {
+    return false;
+  }
+
+  size_t s_len = strlen(s);
+  size_t suffix_len = strlen(suffix);
+  s[s_len - suffix_len] = 0;
+
+  return true;
 }
 
 int escape_string(char *buffer, size_t buffer_size) {
