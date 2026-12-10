@@ -843,6 +843,11 @@ pkglib_LTLIBRARIES += buddyinfo.la
 buddyinfo_la_SOURCES = src/buddyinfo.c
 buddyinfo_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 buddyinfo_la_LIBADD = libignorelist.la
+
+test_plugin_buddyinfo_SOURCES = src/buddyinfo_test.c
+test_plugin_buddyinfo_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_buddyinfo_LDADD = libplugin_mock.la libignorelist.la
+check_PROGRAMS += test_plugin_buddyinfo
 endif
 
 if BUILD_PLUGIN_CAPABILITIES
