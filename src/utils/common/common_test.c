@@ -647,6 +647,81 @@ DEF_TEST(string_has_suffix) {
   return 0;
 }
 
+DEF_TEST(string_has_prefix) {
+  struct {
+    char const *s;
+    char const *prefix;
+    bool want;
+  } cases[] = {
+      {"foo.bar", "foo", true},  {"qux.bar", "foo", false},
+      {"Foo.bar", "foo", false}, {"foo", "foo", true},
+      {"foo", "foo.bar", false}, {"foo", "", true},
+      {"foo", NULL, false},      {NULL, "foo", false},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    EXPECT_EQ_INT(cases[i].want,
+                  string_has_prefix(cases[i].s, cases[i].prefix));
+  }
+
+  return 0;
+}
+
+DEF_TEST(string_trim_prefix) {
+  struct {
+    char const *s;
+    char const *prefix;
+    char const *want;
+  } cases[] = {
+      {"/sys/fs/cgroup/system.slice", "/sys/fs/cgroup/", "system.slice"},
+      {"/sys/fs/cgroup", "/sys/fs/cgroup", ""},
+      {"/proc/1", "/sys/fs/cgroup", "/proc/1"},
+      {"foo", "foo.bar", "foo"},
+      {"foo", "", "foo"},
+      {"foo", NULL, "foo"},
+      {NULL, "foo", NULL},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char const *got = string_trim_prefix(cases[i].s, cases[i].prefix);
+    EXPECT_EQ_STR(cases[i].want, got);
+
+    /* No copy is made: the result points into "s" or is "s" itself. */
+    if (cases[i].s != NULL) {
+      size_t s_len = strlen(cases[i].s);
+      OK(got >= cases[i].s && got <= cases[i].s + s_len);
+    }
+  }
+
+  return 0;
+}
+
+DEF_TEST(string_trim_suffix) {
+  struct {
+    char const *s;
+    char const *suffix;
+    bool want_ok;
+    char const *want;
+  } cases[] = {
+      {"user_usec", "_usec", true, "user"},
+      {"_usec", "_usec", true, ""},
+      {"nr_periods", "_usec", false, "nr_periods"},
+      {"usec", "_usec", false, "usec"},
+      {"user_USEC", "_usec", false, "user_USEC"},
+      {"foo", "", true, "foo"},
+      {"foo", NULL, false, "foo"},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char s[32];
+    sstrncpy(s, cases[i].s, sizeof(s));
+
+    EXPECT_EQ_INT(cases[i].want_ok, string_trim_suffix(s, cases[i].suffix));
+    EXPECT_EQ_STR(cases[i].want, s);
+  }
+
+  EXPECT_EQ_INT(false, string_trim_suffix(NULL, "_usec"));
+
+  return 0;
+}
+
 typedef struct {
   char const *root;
   char *paths[16];
@@ -853,7 +928,10 @@ int main(void) {
   RUN_TEST(rate_to_value);
   RUN_TEST(value_to_rate);
   RUN_TEST(format_values);
+  RUN_TEST(string_has_prefix);
+  RUN_TEST(string_trim_prefix);
   RUN_TEST(string_has_suffix);
+  RUN_TEST(string_trim_suffix);
   RUN_TEST(walk_directory);
 
   END_TEST;
