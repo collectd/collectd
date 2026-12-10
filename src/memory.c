@@ -260,7 +260,7 @@ static int memory_dispatch(int64_t values[STATE_MAX]) {
 #if KERNEL_LINUX
 static int system_linux_memory_available(gauge_t available) {
   metric_family_t fam = {
-      .name = "system.linux.memory.available",
+      .name = "system.memory.linux.available",
       .help = "An estimate of how much memory is available for starting new "
               "applications, without causing swapping.",
       .unit = "By",
