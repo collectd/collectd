@@ -108,6 +108,8 @@ static struct {
 
   /* to be able to count & limit Sysman API calls */
   unsigned int api_calls, api_limit;
+  /* name of the call that was failed due to the limit */
+  const char *limited_call;
 
   /* to verify that all mocked Level-Zero/Sysman functions get called */
   unsigned long callbits;
@@ -152,6 +154,7 @@ static bool call_limit(int callbit, const char *name) {
     return false;
   }
   fprintf(stderr, "LIMIT @ %d: %s()\n", globs.api_calls, name);
+  globs.limited_call = name;
   return true;
 }
 
@@ -620,84 +623,85 @@ typedef struct {
 
 static metrics_validation_t valid_metrics[] = {
     /* gauge value changes */
-    {"all_errors", true, false, RAS_INIT, RAS_INC, 0, 0.0},
-    {"fan_speed_ratio", true, false, FAN_RATIO_INIT, FAN_RATIO_INC, 0, 0.0},
-    {"fan_speed_rpms", true, false, FAN_INIT, FAN_INC, 0, 0.0},
-    {"frequency_mhz/actual/current/gpu/min", true, true, FREQ_INIT, FREQ_INC, 0,
-     0.0},
-    {"frequency_mhz/actual/current/gpu/max", true, true, FREQ_INIT, FREQ_INC, 0,
-     0.0},
-    {"frequency_mhz/actual/current/gpu", false, false, FREQ_INIT, FREQ_INC, 0,
-     0.0},
-    {"frequency_mhz/request/current/gpu/min", true, true, FREQ_INIT,
-     2 * FREQ_INC, 0, 0.0},
-    {"frequency_mhz/request/current/gpu/max", true, true, FREQ_INIT,
-     2 * FREQ_INC, 0, 0.0},
-    {"frequency_mhz/request/current/gpu", false, false, FREQ_INIT, 2 * FREQ_INC,
+    {"hw.errors", true, false, RAS_INIT, RAS_INC, 0, 0.0},
+    /* "hw.fan.speed_ratio" must come first: names are matched as substrings */
+    {"hw.fan.speed_ratio", true, false, FAN_RATIO_INIT, FAN_RATIO_INC, 0, 0.0},
+    {"hw.fan.speed", true, false, FAN_INIT, FAN_INC, 0, 0.0},
+    {"hw.gpu.frequency/current/min/actual/gpu", true, true, FREQ_INIT * 1e6,
+     FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency/current/max/actual/gpu", true, true, FREQ_INIT * 1e6,
+     FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency/current/actual/gpu", false, false, FREQ_INIT * 1e6,
+     FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency/current/min/request/gpu", true, true, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency/current/max/request/gpu", true, true, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency/current/request/gpu", false, false, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/min/actual/gpu", true, true,
+     FREQ_RATIO_INIT, FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/max/actual/gpu", true, true,
+     FREQ_RATIO_INIT, FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/actual/gpu", false, false, FREQ_RATIO_INIT,
+     FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/min/request/gpu", true, true,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/max/request/gpu", true, true,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.frequency_ratio/current/request/gpu", false, false,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.memory.usage/HBM/min/system", true, true, MEMORY_INIT, MEMORY_INC,
      0, 0.0},
-    {"frequency_ratio/actual/current/gpu/min", true, true, FREQ_RATIO_INIT,
-     FREQ_RATIO_INC, 0, 0.0},
-    {"frequency_ratio/actual/current/gpu/max", true, true, FREQ_RATIO_INIT,
-     FREQ_RATIO_INC, 0, 0.0},
-    {"frequency_ratio/actual/current/gpu", false, false, FREQ_RATIO_INIT,
-     FREQ_RATIO_INC, 0, 0.0},
-    {"frequency_ratio/request/current/gpu/min", true, true, FREQ_RATIO_INIT,
-     2 * FREQ_RATIO_INC, 0, 0.0},
-    {"frequency_ratio/request/current/gpu/max", true, true, FREQ_RATIO_INIT,
-     2 * FREQ_RATIO_INC, 0, 0.0},
-    {"frequency_ratio/request/current/gpu", false, false, FREQ_RATIO_INIT,
-     2 * FREQ_RATIO_INC, 0, 0.0},
-    {"memory_used_bytes/HBM/system/min", true, true, MEMORY_INIT, MEMORY_INC, 0,
+    {"hw.gpu.memory.usage/HBM/max/system", true, true, MEMORY_INIT, MEMORY_INC,
+     0, 0.0},
+    {"hw.gpu.memory.usage/HBM/system", false, false, MEMORY_INIT, MEMORY_INC, 0,
      0.0},
-    {"memory_used_bytes/HBM/system/max", true, true, MEMORY_INIT, MEMORY_INC, 0,
-     0.0},
-    {"memory_used_bytes/HBM/system", false, false, MEMORY_INIT, MEMORY_INC, 0,
-     0.0},
-    {"memory_usage_ratio/HBM/system/min", true, true, MEM_RATIO_INIT,
+    {"hw.gpu.memory.utilization/HBM/min/system", true, true, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
-    {"memory_usage_ratio/HBM/system/max", true, true, MEM_RATIO_INIT,
+    {"hw.gpu.memory.utilization/HBM/max/system", true, true, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
-    {"memory_usage_ratio/HBM/system", false, false, MEM_RATIO_INIT,
+    {"hw.gpu.memory.utilization/HBM/system", false, false, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
-    {"temperature_celsius", true, false, TEMP_INIT, TEMP_INC, 0, 0.0},
-    {"temperature_ratio", true, false, TEMP_RATIO_INIT, TEMP_RATIO_INC, 0, 0.0},
+    {"hw.temperature", true, false, TEMP_INIT, TEMP_INC, 0, 0.0},
+    {"hw.gpu.temperature_ratio", true, false, TEMP_RATIO_INIT, TEMP_RATIO_INC,
+     0, 0.0},
 
     /* while counters increase, per-time incremented value should stay same */
-    {"energy_joules", true, false, COUNTER_START / 1e6, COUNTER_INC / 1e6, 0,
-     0.0},
-    {"engine_ratio/all", true, false, COUNTER_RATIO, 0, 0, 0.0},
-    {"engine_use_seconds/all", true, false, COUNTER_START / 1e6,
+    {"hw.energy", true, false, COUNTER_START / 1e6, COUNTER_INC / 1e6, 0, 0.0},
+    {"hw.gpu.utilization/general", true, false, COUNTER_RATIO, 0, 0, 0.0},
+    {"hw.gpu.task.time/general", true, false, COUNTER_START / 1e6,
      COUNTER_INC / 1e6, 0, 0.0},
-    {"fabric_port_bytes/healthy/off/read", true, false, 2 * COUNTER_START,
+    {"hw.gpu.io/receive/healthy/off", true, false, 2 * COUNTER_START,
      2 * COUNTER_INC, 0, 0.0},
-    {"fabric_port_bytes/healthy/off/write", true, false, COUNTER_START,
-     COUNTER_INC, 0, 0.0},
-    {"fabric_port_bytes_per_second/healthy/off/read", true, false,
-     2 * COUNTER_RATE, 0, 0, 0.0},
-    {"fabric_port_bytes_per_second/healthy/off/write", true, false,
-     COUNTER_RATE, 0, 0, 0.0},
-    {"fabric_port_ratio/healthy/off/read", true, false, 2 * COUNTER_MAX_RATIO,
-     0, 0, 0.0},
-    {"fabric_port_ratio/healthy/off/write", true, false, COUNTER_MAX_RATIO, 0,
+    {"hw.gpu.io/transmit/healthy/off", true, false, COUNTER_START, COUNTER_INC,
      0, 0.0},
-    {"memory_bw_bytes/HBM/system/read", true, false, 2 * COUNTER_START,
+    {"hw.gpu.io.rate/receive/healthy/off", true, false, 2 * COUNTER_RATE, 0, 0,
+     0.0},
+    {"hw.gpu.io.rate/transmit/healthy/off", true, false, COUNTER_RATE, 0, 0,
+     0.0},
+    {"hw.gpu.io.utilization/receive/healthy/off", true, false,
+     2 * COUNTER_MAX_RATIO, 0, 0, 0.0},
+    {"hw.gpu.io.utilization/transmit/healthy/off", true, false,
+     COUNTER_MAX_RATIO, 0, 0, 0.0},
+    {"hw.gpu.memory.io/HBM/system/read", true, false, 2 * COUNTER_START,
      2 * COUNTER_INC, 0, 0.0},
-    {"memory_bw_bytes/HBM/system/write", true, false, COUNTER_START,
+    {"hw.gpu.memory.io/HBM/system/write", true, false, COUNTER_START,
      COUNTER_INC, 0, 0.0},
-    {"memory_bw_bytes_per_second/HBM/system/read", true, false,
-     2 * COUNTER_RATE, 0, 0, 0.0},
-    {"memory_bw_bytes_per_second/HBM/system/write", true, false, COUNTER_RATE,
-     0, 0, 0.0},
-    {"memory_bw_ratio/HBM/system/read", true, false, 2 * COUNTER_MAX_RATIO, 0,
+    {"hw.gpu.memory.io.rate/HBM/system/read", true, false, 2 * COUNTER_RATE, 0,
      0, 0.0},
-    {"memory_bw_ratio/HBM/system/write", true, false, COUNTER_MAX_RATIO, 0, 0,
+    {"hw.gpu.memory.io.rate/HBM/system/write", true, false, COUNTER_RATE, 0, 0,
      0.0},
-    {"power_ratio", true, false, COUNTER_INC / POWER_LIMIT / TIME_INC, 0, 0,
-     0.0},
-    {"power_watts", true, false, COUNTER_RATIO, 0, 0, 0.0},
-    {"throttled_seconds/gpu", true, false, COUNTER_START / 1e6,
+    {"hw.gpu.memory.io.utilization/HBM/system/read", true, false,
+     2 * COUNTER_MAX_RATIO, 0, 0, 0.0},
+    {"hw.gpu.memory.io.utilization/HBM/system/write", true, false,
+     COUNTER_MAX_RATIO, 0, 0, 0.0},
+    {"hw.gpu.power.utilization", true, false,
+     COUNTER_INC / POWER_LIMIT / TIME_INC, 0, 0, 0.0},
+    {"hw.power", true, false, COUNTER_RATIO, 0, 0, 0.0},
+    {"hw.gpu.throttle.time/gpu", true, false, COUNTER_START / 1e6,
      COUNTER_INC / 1e6, 0, 0.0},
-    {"throttled_ratio/gpu", true, false, COUNTER_RATIO, 0, 0, 0.0},
+    {"hw.gpu.throttle.utilization/gpu", true, false, COUNTER_RATIO, 0, 0, 0.0},
 };
 
 static int expect_double_eq(double expect, double actual) {
@@ -796,7 +800,7 @@ static int validate_and_reset_saved_metrics(unsigned int base_rounds,
   return missing + wrong;
 }
 
-/* sort in reverse order so 'type' label comes first */
+/* sort labels in reverse order for stable metric names */
 static int cmp_labels(const void *a, const void *b) {
   return strcmp(((const label_pair_t *)b)->name,
                 ((const label_pair_t *)a)->name);
@@ -820,10 +824,27 @@ static void compose_name(char *buf, size_t bufsize, const char *name,
     const char *name = label[i].name;
     const char *value = label[i].value;
     assert(name && value);
-    if (strcmp(name, "pci_bdf") == 0 || strcmp(name, "sub_dev") == 0 ||
-        strcmp(name, "remote") == 0 || strcmp(name, "port") == 0 ||
-        strcmp(name, "link") == 0 || strcmp(name, "model") == 0 ||
-        strcmp(name, "issues") == 0) {
+    static const char *skip[] = {
+        "hw.id",
+        "hw.vendor",
+        "hw.name",
+        "hw.model",
+        "hw.type",
+        "hw.gpu.subdevice",
+        "hw.gpu.fabric.remote_port",
+        "hw.gpu.fabric.port",
+        "hw.gpu.fabric.link",
+        "hw.gpu.fabric.model",
+        "hw.gpu.fabric.issues",
+    };
+    bool skipped = false;
+    for (size_t j = 0; j < STATIC_ARRAY_SIZE(skip); j++) {
+      if (strcmp(name, skip[j]) == 0) {
+        skipped = true;
+        break;
+      }
+    }
+    if (skipped) {
       /* do not add numeric IDs, HW labels, or issues to metric name */
       continue;
     }
@@ -848,8 +869,8 @@ int plugin_dispatch_metric_family(metric_family_t const *fam) {
     if (globs.verbose & VERBOSE_METRICS) {
       fprintf(stderr, "METRIC: %s: %g\n", name, value);
     }
-    /* for now, ignore other errors than for all_errors */
-    if (strstr(name, "errors") && !strstr(name, "all_errors")) {
+    /* for now, ignore per-category errors */
+    if (strncmp(name, "hw.gpu.errors", strlen("hw.gpu.errors")) == 0) {
       return 0;
     }
     for (int v = 0; v < (int)STATIC_ARRAY_SIZE(valid_metrics); v++) {
@@ -1238,11 +1259,18 @@ static int test_init_errors(unsigned int limit) {
     globs.warnings = 0;
     globs.api_calls = 0;
     globs.api_limit = limit;
+    globs.limited_call = NULL;
 
     if (registry.init() == 0) {
-      fprintf(stderr, "ERROR: metrics init succeeded despite call %d failing\n",
-              limit);
-      fails++;
+      /* device properties provide only optional labels */
+      bool optional = globs.limited_call &&
+                      strcmp(globs.limited_call, "zesDeviceGetProperties") == 0;
+      if (!optional) {
+        fprintf(stderr,
+                "ERROR: metrics init succeeded despite call %d failing\n",
+                limit);
+        fails++;
+      }
       if (registry.shutdown() != 0) {
         fprintf(stderr, "ERROR: plugin shutdown failed after init succeeded\n");
         fails++;

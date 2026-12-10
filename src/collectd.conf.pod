@@ -3764,6 +3764,12 @@ the information actually available through it depends on what is
 supported by the underlying GPU HW, its kernel driver, and Level-Zero
 Sysman backend (compute) driver implementation.
 
+Metric and label names follow the OpenTelemetry semantic conventions
+for hardware metrics, e.g. C<hw.gpu.memory.usage> and C<hw.power>, and
+match the I<gpu_nvidia> plugin where both report the same information.
+The C<hw.id> label is the GPU's UUID, or its PCI address if the driver
+does not provide a UUID.
+
 =over 4
 
 =item B<Samples>
@@ -3789,8 +3795,7 @@ sampled values is disabled, it is better to set Samples to 1
 =item B<LogGpuInfo>
 
 If enabled, plugin logs at start some information about plugin
-settings, all the GPUs detected through Sysman API, and enables
-"pci_dev" PCI device ID label for the metrics.
+settings, and all the GPUs detected through Sysman API.
 
 =item B<LogMetrics>
 
@@ -3824,10 +3829,8 @@ supporting only single variant ignore this option.
 
 Base metric variant (e.g. HW energy usage as Joules counter) is
 preferred by Prometheus as doing rate calculations in Prometheus is
-more flexible. However, because collectd stores counters internally as
-integers instead of floating point, counter metrics are given in
-microjoules / microseconds instead of their (joule / second) SI base
-units (required by OpenMetrics spec), for better accuracy.
+more flexible. Base metrics are reported in SI base units, e.g. joules,
+seconds, bytes and hertz.
 
 Rate metric variant is directly human readable, and available for
 metrics where it makes sense (e.g. bytes per second, Watts and RPMs).
@@ -3882,13 +3885,14 @@ utilization information only for engine groups.
 =item B<DisableErrors>
 
 Disable RAS (Reliability, Availability, and Serviceability) error
-metrics collection.
+metrics collection, i.e. the C<hw.errors> and C<hw.gpu.errors>
+metrics.
 
 =item B<DisableSeparateErrors>
 
-Disable each error sub-category being reported separately, and just
-report total error counters for higher level "correctable" and
-"uncorrectable" errors.
+Disable each error category being reported separately in the
+C<hw.gpu.errors> metric, and just report the total C<hw.errors> error
+counters for "corrected" and "uncorrected" errors.
 
 =back
 
