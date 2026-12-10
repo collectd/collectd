@@ -33,21 +33,21 @@ SOFTWARE.
 static nvmlReturn_t nv_status = NVML_SUCCESS;
 static char *nv_errline = "";
 
-#define TRY_CATCH(f, catch)                                                    \
+#define TRY_CATCH(f, label)                                                    \
   if ((nv_status = f) != NVML_SUCCESS) {                                       \
     nv_errline = #f;                                                           \
-    goto catch;                                                                \
+    goto label;                                                                \
   }
 
-#define TRY_CATCH_OPTIONAL(f, catch)                                           \
+#define TRY_CATCH_OPTIONAL(f, label)                                           \
   if ((nv_status = f) != NVML_SUCCESS &&                                       \
       nv_status != NVML_ERROR_NOT_SUPPORTED) {                                 \
     nv_errline = #f;                                                           \
-    goto catch;                                                                \
+    goto label;                                                                \
   }
 
-#define TRY(f) TRY_CATCH(f, catch)
-#define TRYOPT(f) TRY_CATCH_OPTIONAL(f, catch)
+#define TRY(f) TRY_CATCH(f, CATCH)
+#define TRYOPT(f) TRY_CATCH_OPTIONAL(f, CATCH)
 
 #define KEY_GPUINDEX "GPUIndex"
 #define KEY_IGNORESELECTED "IgnoreSelected"
@@ -127,15 +127,17 @@ static int nvml_init(void) {
   TRY(nvmlInit());
   return 0;
 
-  catch : ERROR(PLUGIN_NAME ": NVML init failed with %d", nv_status);
+CATCH:
+  ERROR(PLUGIN_NAME ": NVML init failed with %d", nv_status);
   return -1;
 }
 
 static int nvml_shutdown(void) {
-  TRY(nvmlShutdown())
+  TRY(nvmlShutdown());
   return 0;
 
-  catch : ERROR(PLUGIN_NAME ": NVML shutdown failed with %d", nv_status);
+CATCH:
+  ERROR(PLUGIN_NAME ": NVML shutdown failed with %d", nv_status);
   return -1;
 }
 
@@ -222,7 +224,7 @@ static int nvml_read(void) {
   };
 
   unsigned int device_count;
-  TRY_CATCH(nvmlDeviceGetCount(&device_count), catch_nocount);
+  TRY_CATCH(nvmlDeviceGetCount(&device_count), CATCH_NOCOUNT);
 
   if (device_count > 64) {
     device_count = 64;
@@ -235,7 +237,7 @@ static int nvml_read(void) {
       continue;
     }
 
-    // Template metrics, freed at the end of the loop body and in "catch".
+    // Template metrics, freed at the end of the loop body and in "CATCH".
     metric_t m = {0};
     metric_t m_hw = {0};
 
@@ -331,15 +333,15 @@ static int nvml_read(void) {
     metric_reset(&m_hw);
     continue;
 
-    // Failures here indicate transient errors or removal of GPU. In either
-    // case it will either be resolved or the GPU will no longer be enumerated
-    // the next time round.
-    catch :
-      WARNING(PLUGIN_NAME ": NVML call \"%s\" failed (%d) on dev at index %u!",
-              nv_errline, nv_status, ix);
-      metric_reset(&m);
-      metric_reset(&m_hw);
-      continue;
+  // Failures here indicate transient errors or removal of GPU. In either
+  // case it will either be resolved or the GPU will no longer be enumerated
+  // the next time round.
+  CATCH:
+    WARNING(PLUGIN_NAME ": NVML call \"%s\" failed (%d) on dev at index %u!",
+            nv_errline, nv_status, ix);
+    metric_reset(&m);
+    metric_reset(&m_hw);
+    continue;
   }
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(fams); i++) {
@@ -354,7 +356,7 @@ static int nvml_read(void) {
   return 0;
 
 // Failures here indicate serious misconfiguration; we bail out totally.
-catch_nocount:
+CATCH_NOCOUNT:
   ERROR(PLUGIN_NAME ": Failed to enumerate NVIDIA GPUs (\"%s\" returned %d)",
         nv_errline, nv_status);
   return -1;
