@@ -349,8 +349,8 @@ static bool is_directional_metric(data_set_t const *ds) {
   return ds->ds_num == 2 &&
          (strcmp(ds->ds[0].name, "read") == 0 ||
           strcmp(ds->ds[0].name, "rx") == 0) &&
-         (strcmp(ds->ds[0].name, "write") == 0 ||
-          strcmp(ds->ds[0].name, "tx") == 0);
+         (strcmp(ds->ds[1].name, "write") == 0 ||
+          strcmp(ds->ds[1].name, "tx") == 0);
 }
 
 static int metric_family_name(strbuf_t *buf, value_list_t const *vl,

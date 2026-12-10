@@ -466,6 +466,12 @@ libplugin_mock_la_SOURCES = \
 libplugin_mock_la_CPPFLAGS = $(AM_CPPFLAGS) -DMOCK_TIME
 libplugin_mock_la_LIBADD = libavltree.la libmetric.la liboconfig.la libcommon.la libignorelist.la $(COMMON_LIBS)
 
+test_value_list_SOURCES = \
+	src/utils/value_list/value_list_test.c \
+	src/testing.h
+test_value_list_LDADD = libplugin_mock.la
+check_PROGRAMS += test_value_list
+
 libformat_graphite_la_SOURCES = \
 	src/utils/format_graphite/format_graphite.c \
 	src/utils/format_graphite/format_graphite.h
