@@ -26,6 +26,7 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/strset/strset.h"
 
 #include <auth-client.h>
 #include <libesmtp.h>
@@ -37,8 +38,7 @@ static const char *config_keys[] = {"SMTPServer",   "SMTPPort", "SMTPUser",
                                     "Subject"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
-static char **recipients;
-static int recipients_len;
+static strset_t *recipients;
 
 static smtp_session_t session;
 static pthread_mutex_t session_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -151,27 +151,27 @@ static int notify_email_shutdown(void) {
 
   auth_client_exit();
 
+  strset_destroy(recipients);
+  recipients = NULL;
+
   pthread_mutex_unlock(&session_lock);
   return 0;
 } /* int notify_email_shutdown */
 
 static int notify_email_config(const char *key, const char *value) {
   if (strcasecmp(key, "Recipient") == 0) {
-    char **tmp;
-
-    tmp = realloc(recipients, (recipients_len + 1) * sizeof(char *));
-    if (tmp == NULL) {
-      ERROR("notify_email: realloc failed.");
+    if (recipients == NULL) {
+      recipients = strset_create();
+      if (recipients == NULL) {
+        ERROR("notify_email: strset_create failed.");
+        return -1;
+      }
+    }
+    int status = strset_add(recipients, value);
+    if ((status != 0) && (status != EEXIST)) {
+      ERROR("notify_email: strset_add failed: %s", STRERROR(status));
       return -1;
     }
-
-    recipients = tmp;
-    recipients[recipients_len] = strdup(value);
-    if (recipients[recipients_len] == NULL) {
-      ERROR("notify_email: strdup failed.");
-      return -1;
-    }
-    recipients_len++;
   } else if (0 == strcasecmp(key, "SMTPServer")) {
     sfree(smtp_host);
     smtp_host = strdup(value);
@@ -199,6 +199,16 @@ static int notify_email_config(const char *key, const char *value) {
   }
   return 0;
 } /* int notify_email_config (const char *, const char *) */
+
+static int notify_email_add_recipient(char const *recipient, void *user_data) {
+  smtp_message_t msg = user_data;
+  if (smtp_add_recipient(msg, recipient) == NULL) {
+    char errbuf[256];
+    ERROR("notify_email plugin: Adding recipient \"%s\" failed: %s", recipient,
+          smtp_strerror(smtp_errno(), errbuf, sizeof(errbuf)));
+  }
+  return 0;
+}
 
 static int notify_email_notification(const notification_t *n,
                                      user_data_t __attribute__((unused)) *
@@ -279,8 +289,7 @@ static int notify_email_notification(const notification_t *n,
   smtp_set_header(message, "To", NULL, NULL);
   smtp_set_message_str(message, buf);
 
-  for (int i = 0; i < recipients_len; i++)
-    smtp_add_recipient(message, recipients[i]);
+  strset_foreach(recipients, notify_email_add_recipient, message);
 
   /* Initiate a connection to the SMTP server and transfer the message. */
   if (!smtp_start_session(session)) {

@@ -1699,7 +1699,7 @@ pkglib_LTLIBRARIES += notify_email.la
 notify_email_la_SOURCES = src/notify_email.c
 notify_email_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBESMTP_CPPFLAGS)
 notify_email_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBESMTP_LDFLAGS)
-notify_email_la_LIBADD = $(BUILD_WITH_LIBESMTP_LIBS)
+notify_email_la_LIBADD = libstrset.la $(BUILD_WITH_LIBESMTP_LIBS)
 endif
 
 if BUILD_PLUGIN_NOTIFY_NAGIOS
