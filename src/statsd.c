@@ -30,6 +30,7 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/latency/latency.h"
+#include "utils/strset/strset.h"
 
 #include <netdb.h>
 #include <poll.h>
@@ -821,19 +822,41 @@ static int statsd_metric_submit_unsafe(char const *name,
   return plugin_dispatch_values(&vl);
 } /* }}} int statsd_metric_submit_unsafe */
 
+/* statsd_metric_delete_unsafe removes the metric "name" from "metrics_tree"
+ * and frees it. You must hold "metrics_lock" when calling this function. */
+static int statsd_metric_delete_unsafe(char const *name,
+                                       void __attribute__((unused)) * unused) {
+  char *key = NULL;
+  statsd_metric_t *metric = NULL;
+  int status = c_avl_remove(metrics_tree, name, (void *)&key, (void *)&metric);
+  if (status != 0) {
+    ERROR("stats plugin: c_avl_remove(\"%s\") failed with status %d.", name,
+          status);
+    return 0;
+  }
+
+  sfree(key);
+  statsd_metric_free(metric);
+  return 0;
+}
+
 static int statsd_read(void) /* {{{ */
 {
   c_avl_iterator_t *iter;
   char *name;
   statsd_metric_t *metric;
 
-  char **to_be_deleted = NULL;
-  size_t to_be_deleted_num = 0;
+  strset_t *to_be_deleted = strset_create();
+  if (to_be_deleted == NULL) {
+    ERROR("statsd plugin: strset_create failed.");
+    return ENOMEM;
+  }
 
   pthread_mutex_lock(&metrics_lock);
 
   if (metrics_tree == NULL) {
     pthread_mutex_unlock(&metrics_lock);
+    strset_destroy(to_be_deleted);
     return 0;
   }
 
@@ -845,7 +868,11 @@ static int statsd_read(void) /* {{{ */
          (conf_delete_gauges && (metric->type == STATSD_GAUGE)) ||
          (conf_delete_sets && (metric->type == STATSD_SET)))) {
       DEBUG("statsd plugin: Deleting metric \"%s\".", name);
-      strarray_add(&to_be_deleted, &to_be_deleted_num, name);
+      int status = strset_add(to_be_deleted, name);
+      if (status != 0) {
+        ERROR("statsd plugin: strset_add(\"%s\") failed: %s", name,
+              STRERROR(status));
+      }
       continue;
     }
 
@@ -860,24 +887,11 @@ static int statsd_read(void) /* {{{ */
   }
   c_avl_iterator_destroy(iter);
 
-  for (size_t i = 0; i < to_be_deleted_num; i++) {
-    int status;
-
-    status = c_avl_remove(metrics_tree, to_be_deleted[i], (void *)&name,
-                          (void *)&metric);
-    if (status != 0) {
-      ERROR("stats plugin: c_avl_remove (\"%s\") failed with status %i.",
-            to_be_deleted[i], status);
-      continue;
-    }
-
-    sfree(name);
-    statsd_metric_free(metric);
-  }
+  strset_foreach(to_be_deleted, statsd_metric_delete_unsafe, NULL);
 
   pthread_mutex_unlock(&metrics_lock);
 
-  strarray_free(to_be_deleted, to_be_deleted_num);
+  strset_destroy(to_be_deleted);
 
   return 0;
 } /* }}} int statsd_read */

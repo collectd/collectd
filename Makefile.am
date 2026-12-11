@@ -2075,7 +2075,7 @@ if BUILD_PLUGIN_STATSD
 pkglib_LTLIBRARIES += statsd.la
 statsd_la_SOURCES = src/statsd.c
 statsd_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-statsd_la_LIBADD = liblatency.la
+statsd_la_LIBADD = liblatency.la libstrset.la
 endif
 
 if BUILD_PLUGIN_SWAP
