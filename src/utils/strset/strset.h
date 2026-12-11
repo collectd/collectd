@@ -1,0 +1,67 @@
+/**
+ * collectd - src/utils/strset/strset.h
+ * Copyright (C) 2026       Florian octo Forster
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ * Authors:
+ *   Florian octo Forster <octo at collectd.org>
+ */
+
+#ifndef UTILS_STRSET_H
+#define UTILS_STRSET_H 1
+
+#include <stdbool.h>
+#include <stddef.h>
+
+struct strset_s;
+typedef struct strset_s strset_t;
+
+/* strset_create allocates a new strset_t on the heap, which must be freed
+ * using strset_destroy. */
+strset_t *strset_create(void);
+
+/* strset_destroy frees a strset_t* allocated on the heap. */
+void strset_destroy(strset_t *buf);
+
+/* strset_reset empties the set. */
+void strset_reset(strset_t *buf);
+
+/* strset_add adds the string "s" to the set. Returns true if "s" was added to
+ * the set and false otherwise, for example if the string is already in the set.
+ */
+bool strset_add(strset_t *set, char const *s);
+
+/* strset_contains returns true if the string "s" is in the set and false
+ * otherwise. */
+bool strset_contains(strset_t const *set, char const *s);
+
+/* strset_size returns the number of strings in the set. */
+size_t strset_size(strset_t const *set);
+
+/* strset_foreach iterates over all strings in the set. */
+void strset_foreach(strset_t const *set, void (*cb)(char const *, void *),
+                    void *user_data);
+
+/* strset_remove removes the string "s" from the set. Returns true if "s" was
+ * removed from the set and false otherwise, for example if the string is not
+ * in the set. */
+bool strset_remove(strset_t *set, char const *s);
+
+#endif
