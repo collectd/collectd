@@ -324,11 +324,15 @@ DEF_TEST(format_metric_family) {
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
     printf("# Case %zu: %s\n", i, cases[i].name);
 
+    strset_t *seen = strset_create();
+    CHECK_NOT_NULL(seen);
+
     strbuf_t got = STRBUF_CREATE;
-    format_metric_family(&got, &cases[i].pfam);
+    format_metric_family(&got, &cases[i].pfam, seen);
     EXPECT_EQ_STR(cases[i].want, got.ptr);
 
     STRBUF_DESTROY(got);
+    strset_destroy(seen);
   }
 
   return 0;

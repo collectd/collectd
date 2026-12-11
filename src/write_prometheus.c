@@ -30,6 +30,7 @@
 #include "daemon/resource.h"
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
+#include "utils/strset/strset.h"
 #include "utils_complain.h"
 #include "utils_time.h"
 
@@ -119,6 +120,8 @@ static unit_map_t unit_map[] = {
     {"MBy", "megabytes"},
     {"GBy", "gigabytes"},
     {"TBy", "terabytes"},
+    // Throughput
+    {"By/s", "bytes_per_second"},
     // SI units
     {"m", "meters"},
     {"V", "volts"},
@@ -271,20 +274,30 @@ static void format_metric_family_name(strbuf_t *buf,
   strbuf_print(buf, name);
 
   unit_map_t const *unit = unit_map_lookup(pfam->unit);
+  strbuf_t suffix = STRBUF_CREATE;
+
   if (unit != NULL) {
-    strbuf_printf(buf, "_%s", unit->prometheus);
+    strbuf_printf(&suffix, "_%s", unit->prometheus);
   } else if (pfam->unit != NULL && pfam->unit[0] != '{') {
-    strbuf_print(buf, "_");
-    strbuf_print_restricted(buf, pfam->unit, VALID_NAME_CHARS, '_');
+    strbuf_print(&suffix, "_");
+    strbuf_print_restricted(&suffix, pfam->unit, VALID_NAME_CHARS, '_');
   }
 
-  if (IS_MONOTONIC(pfam->type)) {
+  /* e.g. ratio metric names may already end in "_ratio" */
+  if (!string_has_suffix(buf->ptr, suffix.ptr)) {
+    strbuf_print(buf, suffix.ptr);
+  }
+
+  STRBUF_DESTROY(suffix);
+
+  if (IS_MONOTONIC(pfam->type) && !string_has_suffix(buf->ptr, "_total")) {
     strbuf_print(buf, "_total");
   }
 }
 
 static void format_metric_family(strbuf_t *buf,
-                                 prometheus_metric_family_t const *pfam) {
+                                 prometheus_metric_family_t const *pfam,
+                                 strset_t *seen) {
   if (pfam->metrics_num == 0)
     return;
 
@@ -309,6 +322,14 @@ static void format_metric_family(strbuf_t *buf,
 
   strbuf_t family_name = STRBUF_CREATE;
   format_metric_family_name(&family_name, pfam);
+
+  bool ok = strset_add(seen, family_name.ptr);
+  if (!ok) {
+    WARNING("write_prometheus plugin: Duplicate metric family name \"%s\".",
+            family_name.ptr);
+    STRBUF_DESTROY(family_name);
+    return;
+  }
 
   if (pfam->help == NULL)
     strbuf_printf(buf, "# HELP %s\n", family_name.ptr);
@@ -456,12 +477,21 @@ static void target_info(strbuf_t *buf,
 static void format_metric_families(strbuf_t *buf,
                                    prometheus_metric_family_t const **families,
                                    size_t families_num) {
+  strset_t *seen = strset_create();
+  if (seen == NULL) {
+    ERROR("write_prometheus plugin: strset_create failed.");
+    return;
+  }
+
   target_info(buf, families, families_num);
+  strset_add(seen, "target_info");
 
   for (size_t i = 0; i < families_num; i++) {
     prometheus_metric_family_t const *pfam = families[i];
-    format_metric_family(buf, pfam);
+    format_metric_family(buf, pfam, seen);
   }
+
+  strset_destroy(seen);
 }
 
 static void format_text(strbuf_t *buf) {
