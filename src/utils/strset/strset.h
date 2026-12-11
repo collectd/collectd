@@ -44,10 +44,10 @@ void strset_destroy(strset_t *buf);
 /* strset_reset empties the set. */
 void strset_reset(strset_t *buf);
 
-/* strset_add adds the string "s" to the set. Returns true if "s" was added to
- * the set and false otherwise, for example if the string is already in the set.
- */
-bool strset_add(strset_t *set, char const *s);
+/* strset_add adds a copy of the string "s" to the set. Returns zero if "s" was
+ * added, EEXIST if "s" is already in the set, ENOMEM if allocating memory
+ * failed, and EINVAL if "set" or "s" is NULL. */
+int strset_add(strset_t *set, char const *s);
 
 /* strset_contains returns true if the string "s" is in the set and false
  * otherwise. */

@@ -66,10 +66,12 @@ DEF_TEST(strset) {
   EXPECT_EQ_UINT64(0, strset_size(set));
   EXPECT_EQ_INT(false, strset_contains(set, "foo"));
 
-  EXPECT_EQ_INT(true, strset_add(set, "foo"));
-  EXPECT_EQ_INT(true, strset_add(set, "bar"));
-  EXPECT_EQ_INT(true, strset_add(set, "qux"));
-  EXPECT_EQ_INT(false, strset_add(set, "foo"));
+  CHECK_ZERO(strset_add(set, "foo"));
+  CHECK_ZERO(strset_add(set, "bar"));
+  CHECK_ZERO(strset_add(set, "qux"));
+  EXPECT_EQ_INT(EEXIST, strset_add(set, "foo"));
+  EXPECT_EQ_INT(EINVAL, strset_add(set, NULL));
+  EXPECT_EQ_INT(EINVAL, strset_add(NULL, "foo"));
   EXPECT_EQ_UINT64(3, strset_size(set));
 
   EXPECT_EQ_INT(true, strset_contains(set, "foo"));
@@ -99,7 +101,7 @@ DEF_TEST(strset) {
   EXPECT_EQ_UINT64(0, strset_size(set));
   EXPECT_EQ_INT(false, strset_contains(set, "bar"));
 
-  EXPECT_EQ_INT(true, strset_add(set, "bar"));
+  CHECK_ZERO(strset_add(set, "bar"));
   EXPECT_EQ_INT(true, strset_remove(set, "bar"));
   EXPECT_EQ_UINT64(0, strset_size(set));
 
@@ -110,9 +112,9 @@ DEF_TEST(strset) {
 DEF_TEST(foreach_stop) {
   strset_t *set;
   CHECK_NOT_NULL(set = strset_create());
-  EXPECT_EQ_INT(true, strset_add(set, "a"));
-  EXPECT_EQ_INT(true, strset_add(set, "b"));
-  EXPECT_EQ_INT(true, strset_add(set, "c"));
+  CHECK_ZERO(strset_add(set, "a"));
+  CHECK_ZERO(strset_add(set, "b"));
+  CHECK_ZERO(strset_add(set, "c"));
 
   /* STRSET_STOP stops the iteration and strset_foreach reports success. */
   stop_at_t sa = {.stop_at = "b", .status = STRSET_STOP};

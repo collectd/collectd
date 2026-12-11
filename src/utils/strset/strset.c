@@ -85,26 +85,26 @@ void strset_reset(strset_t *set) {
   set->num = 0;
 }
 
-bool strset_add(strset_t *set, char const *s) {
+int strset_add(strset_t *set, char const *s) {
   if ((set == NULL) || (s == NULL)) {
-    return false;
+    return EINVAL;
   }
 
   bool found = false;
   size_t idx = strset_search(set, s, &found);
   if (found) {
-    return false;
+    return EEXIST;
   }
 
   char *copy = strdup(s);
   if (copy == NULL) {
-    return false;
+    return ENOMEM;
   }
 
   char **ptr = realloc(set->ptr, sizeof(*set->ptr) * (set->num + 1));
   if (ptr == NULL) {
     free(copy);
-    return false;
+    return ENOMEM;
   }
   set->ptr = ptr;
 
@@ -113,7 +113,7 @@ bool strset_add(strset_t *set, char const *s) {
   set->ptr[idx] = copy;
   set->num++;
 
-  return true;
+  return 0;
 }
 
 bool strset_contains(strset_t const *set, char const *s) {
