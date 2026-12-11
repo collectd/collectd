@@ -3735,7 +3735,9 @@ frequencies, fan speed, core temperature, power, and energy consumption.
 
 Metrics follow the OpenTelemetry semantic conventions for hardware. Each GPU is
 identified by its UUID in the C<hw.id> label, its index in the C<hw.name>
-label, and its model name in the C<hw.model> label.
+label, and its model name in the C<hw.model> label. Clock frequencies, which
+the conventions do not cover, are reported as C<hw.frequency> with a
+C<hw.frequency.domain> label, like the I<gpu_sysman> plugin does.
 
 =over 4
 
@@ -3768,7 +3770,8 @@ Metric and label names follow the OpenTelemetry semantic conventions
 for hardware metrics, e.g. C<hw.gpu.memory.usage> and C<hw.power>.
 Where the conventions define no name, the plugin uses the names of
 Intel's XPU Manager daemon (XPUMD) v2, e.g. C<hw.frequency> and the
-C<com.intel.subdevice_id> label.
+C<com.intel.subdevice_id> label. Metrics that the I<gpu_nvidia> plugin
+also reports use the same names in both plugins.
 The C<hw.id> label is the GPU's UUID, or its PCI address if the driver
 does not provide a UUID.
 
