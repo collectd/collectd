@@ -148,6 +148,7 @@ noinst_LTLIBRARIES = \
 	liboconfig.la \
 	libresource_metrics.la \
 	libstrbuf.la \
+	libstrset.la \
 	libutf8.la
 
 
@@ -169,6 +170,7 @@ check_PROGRAMS = \
 	test_utils_mount \
 	test_utils_resource_metrics \
 	test_utils_strbuf \
+	test_utils_strset \
 	test_utils_subst \
 	test_utils_time \
 	test_utils_vl_lookup \
@@ -635,6 +637,15 @@ test_utils_strbuf_SOURCES = \
 			    src/utils/strbuf/strbuf_test.c \
 			    src/testing.h
 test_utils_strbuf_LDADD = libstrbuf.la
+
+libstrset_la_SOURCES = \
+		       src/utils/strset/strset.c \
+		       src/utils/strset/strset.h
+
+test_utils_strset_SOURCES = \
+			    src/utils/strset/strset_test.c \
+			    src/testing.h
+test_utils_strset_LDADD = libstrset.la
 
 libcollectdclient_la_SOURCES = \
 	src/libcollectdclient/client.c \
