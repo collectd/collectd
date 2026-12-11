@@ -177,6 +177,37 @@ DEF_TEST(discovery_topic) {
   return 0;
 }
 
+/* Unique IDs must never change, see wha_format_unique_id(). If this test
+ * fails, existing users lose their entities' customizations and history. */
+DEF_TEST(unique_id) {
+  strbuf_t buf = STRBUF_CREATE;
+
+  CHECK_ZERO(wha_format_unique_id(&buf, &test_conf, &m_temp));
+  EXPECT_EQ_STR("collectd_host_example_com_"
+                "collectd_sensors_temperature_coretemp-isa-0000_temp1",
+                buf.ptr);
+
+  strbuf_reset(&buf);
+  CHECK_ZERO(wha_format_unique_id(&buf, &test_conf, &m_if));
+  EXPECT_EQ_STR("collectd_host_example_com_"
+                "collectd_interface_rx_bytes_total_eth_0__x_",
+                buf.ptr);
+
+  STRBUF_DESTROY(buf);
+  return 0;
+}
+
+/* Device IDs must never change, see wha_format_device_id(). */
+DEF_TEST(device_id) {
+  strbuf_t buf = STRBUF_CREATE;
+
+  CHECK_ZERO(wha_format_device_id(&buf, &m_temp));
+  EXPECT_EQ_STR("collectd_host_example_com", buf.ptr);
+
+  STRBUF_DESTROY(buf);
+  return 0;
+}
+
 DEF_TEST(discovery_payload) {
   strbuf_t buf = STRBUF_CREATE;
 
@@ -292,6 +323,8 @@ DEF_TEST(lookup_metric) {
 int main(void) {
   RUN_TEST(state_topic);
   RUN_TEST(discovery_topic);
+  RUN_TEST(unique_id);
+  RUN_TEST(device_id);
   RUN_TEST(discovery_payload);
   RUN_TEST(format_value);
   RUN_TEST(lookup_metric);

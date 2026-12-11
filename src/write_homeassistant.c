@@ -310,32 +310,91 @@ static int wha_format_state_topic(strbuf_t *b, wha_conf_t const *conf,
   return 0;
 }
 
-/* The node ID identifies the host, the object ID the metric on it. */
-static int wha_format_ids(strbuf_t *node, strbuf_t *object,
-                          wha_conf_t const *conf, metric_t const *m) {
-  metric_family_t const *fam = m->family;
-  char const *host = wha_host_name(fam);
+/* Replaces the characters which are not allowed in an ID in the part of "b"
+ * starting at "start". */
+static void wha_sanitize_id_from(strbuf_t *b, size_t start) {
+  if ((b->ptr == NULL) || (start >= b->pos))
+    return;
+  wha_sanitize_id(b->ptr + start);
+}
 
-  int status = strbuf_print(node, host);
+/* Appends the node ID, which identifies the host. */
+static int wha_format_node_id(strbuf_t *b, metric_t const *m) {
+  size_t start = b->pos;
+
+  int status = strbuf_print(b, wha_host_name(m->family));
   if (status != 0)
     return status;
 
+  wha_sanitize_id_from(b, start);
+  return 0;
+}
+
+/* Appends the object ID, which identifies the metric on the host. */
+static int wha_format_object_id(strbuf_t *b, wha_conf_t const *conf,
+                                metric_t const *m) {
+  metric_family_t const *fam = m->family;
+  size_t start = b->pos;
+  int status = 0;
+
   wha_metric_t const *metric = wha_lookup_metric(conf, fam);
   if ((metric != NULL) && (metric->id_format != NULL)) {
-    status = wha_subst(object, metric->id_format, m);
+    status = wha_subst(b, metric->id_format, m);
   } else {
-    status = strbuf_print(object, fam->name);
+    status = strbuf_print(b, fam->name);
     if (status == 0)
-      status = wha_append_label_values(object, "_", fam->resource, "host.name");
+      status = wha_append_label_values(b, "_", fam->resource, "host.name");
     if (status == 0)
-      status = wha_append_label_values(object, "_", m->label, NULL);
+      status = wha_append_label_values(b, "_", m->label, NULL);
   }
   if (status != 0)
     return status;
 
-  wha_sanitize_id(node->ptr);
-  wha_sanitize_id(object->ptr);
+  wha_sanitize_id_from(b, start);
   return 0;
+}
+
+/* Unique ID of the entity, the key of Home Assistant's entity registry.
+ *
+ * This identifier MUST remain stable, across restarts and across collectd
+ * releases. Everything a user customizes about an entity is stored under it:
+ * its name, area and entity ID, and thereby the references from automations and
+ * dashboards and the link to its recorded history. If the unique ID of a metric
+ * changes, Home Assistant creates a new entity (with an entity ID ending in
+ * "_2") and the old one is left behind as "no longer provided".
+ *
+ * Do not change how it is formed, and do not change anything it is formed from
+ * (e.g. wha_format_node_id(), wha_format_object_id() or wha_sanitize_id()),
+ * without a migration plan. */
+static int wha_format_unique_id(strbuf_t *b, wha_conf_t const *conf,
+                                metric_t const *m) {
+  int status = strbuf_print(b, "collectd_");
+  if (status == 0)
+    status = wha_format_node_id(b, m);
+  if (status == 0)
+    status = strbuf_print(b, "_");
+  if (status == 0)
+    status = wha_format_object_id(b, conf, m);
+  return status;
+}
+
+/* Identifier of the device, i.e. the host, which Home Assistant groups the
+ * entities of a host under. It is the key of Home Assistant's device registry.
+ *
+ * Like the unique ID (see wha_format_unique_id()), this identifier MUST remain
+ * stable, across restarts and across collectd releases. Users customize
+ * devices, e.g. their name and area, and automations can refer to them. If the
+ * identifier of a host changes, Home Assistant creates a new device and the old
+ * one is left behind without entities.
+ *
+ * Do not change how it is formed, and do not change anything it is formed from
+ * (e.g. wha_format_node_id() or wha_sanitize_id()), without a migration plan.
+ */
+static int wha_format_device_id(strbuf_t *b, metric_t const *m) {
+  int status = strbuf_print(b, "collectd_");
+  if (status == 0)
+    status = wha_format_node_id(b, m);
+  return status;
 }
 
 /* Discovery topic:
@@ -343,19 +402,17 @@ static int wha_format_ids(strbuf_t *node, strbuf_t *object,
  * the component being "sensor" or "binary_sensor". */
 static int wha_format_discovery_topic(strbuf_t *b, wha_conf_t const *conf,
                                       metric_t const *m) {
-  strbuf_t node_id = STRBUF_CREATE;
-  strbuf_t object_id = STRBUF_CREATE;
-
-  int status = wha_format_ids(&node_id, &object_id, conf, m);
-  if (status == 0) {
-    bool binary = wha_entity_kind(conf, m) == WHA_KIND_BINARY;
-    status = strbuf_printf(b, "%s/%s/%s/%s/config", conf->discovery_prefix,
-                           binary ? "binary_sensor" : "sensor", node_id.ptr,
-                           object_id.ptr);
-  }
-
-  STRBUF_DESTROY(node_id);
-  STRBUF_DESTROY(object_id);
+  bool binary = wha_entity_kind(conf, m) == WHA_KIND_BINARY;
+  int status = strbuf_printf(b, "%s/%s/", conf->discovery_prefix,
+                             binary ? "binary_sensor" : "sensor");
+  if (status == 0)
+    status = wha_format_node_id(b, m);
+  if (status == 0)
+    status = strbuf_print(b, "/");
+  if (status == 0)
+    status = wha_format_object_id(b, conf, m);
+  if (status == 0)
+    status = strbuf_print(b, "/config");
 
   if (status != 0)
     return status;
@@ -405,17 +462,14 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
                                 metric_t const *m) {
   metric_family_t const *fam = m->family;
   char const *host = wha_host_name(fam);
-  strbuf_t node_id = STRBUF_CREATE;
-  strbuf_t object_id = STRBUF_CREATE;
   strbuf_t state_topic = STRBUF_CREATE;
   strbuf_t name = STRBUF_CREATE;
-  strbuf_t tmp = STRBUF_CREATE;
+  strbuf_t unique_id = STRBUF_CREATE;
+  strbuf_t device_id = STRBUF_CREATE;
 
   wha_kind_t kind = wha_entity_kind(conf, m);
 
-  int status = wha_format_ids(&node_id, &object_id, conf, m);
-  if (status == 0)
-    status = wha_format_state_topic(&state_topic, conf, m);
+  int status = wha_format_state_topic(&state_topic, conf, m);
   if (status == 0)
     status = wha_format_entity_name(&name, conf, m);
 
@@ -425,11 +479,11 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
     status = wha_buf_json_string(b, name.ptr);
 
   if (status == 0)
-    status = strbuf_printf(&tmp, "collectd_%s_%s", node_id.ptr, object_id.ptr);
+    status = wha_format_unique_id(&unique_id, conf, m);
   if (status == 0)
     status = strbuf_print(b, ",\"unique_id\":");
   if (status == 0)
-    status = wha_buf_json_string(b, tmp.ptr);
+    status = wha_buf_json_string(b, unique_id.ptr);
 
   if (status == 0)
     status = strbuf_print(b, ",\"state_topic\":");
@@ -484,13 +538,12 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
   if ((status == 0) && (interval > 0.0))
     status = strbuf_printf(b, ",\"expire_after\":%.0f", ceil(2.0 * interval));
 
-  strbuf_reset(&tmp);
   if (status == 0)
-    status = strbuf_printf(&tmp, "collectd_%s", node_id.ptr);
+    status = wha_format_device_id(&device_id, m);
   if (status == 0)
     status = strbuf_print(b, ",\"device\":{\"identifiers\":[");
   if (status == 0)
-    status = wha_buf_json_string(b, tmp.ptr);
+    status = wha_buf_json_string(b, device_id.ptr);
   if (status == 0)
     status = strbuf_print(b, "],\"name\":");
   if (status == 0)
@@ -503,11 +556,10 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
                              "\",\"sw_version\":\"" PACKAGE_VERSION
                              "\",\"support_url\":\"https://collectd.org/\"}}");
 
-  STRBUF_DESTROY(node_id);
-  STRBUF_DESTROY(object_id);
   STRBUF_DESTROY(state_topic);
   STRBUF_DESTROY(name);
-  STRBUF_DESTROY(tmp);
+  STRBUF_DESTROY(unique_id);
+  STRBUF_DESTROY(device_id);
   return status;
 }
 
