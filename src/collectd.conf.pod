@@ -3765,8 +3765,10 @@ supported by the underlying GPU HW, its kernel driver, and Level-Zero
 Sysman backend (compute) driver implementation.
 
 Metric and label names follow the OpenTelemetry semantic conventions
-for hardware metrics, e.g. C<hw.gpu.memory.usage> and C<hw.power>, and
-match the I<gpu_nvidia> plugin where both report the same information.
+for hardware metrics, e.g. C<hw.gpu.memory.usage> and C<hw.power>.
+Where the conventions define no name, the plugin uses the names of
+Intel's XPU Manager daemon (XPUMD) v2, e.g. C<hw.frequency> and the
+C<com.intel.subdevice_id> label.
 The C<hw.id> label is the GPU's UUID, or its PCI address if the driver
 does not provide a UUID.
 
@@ -3885,14 +3887,13 @@ utilization information only for engine groups.
 =item B<DisableErrors>
 
 Disable RAS (Reliability, Availability, and Serviceability) error
-metrics collection, i.e. the C<hw.errors> and C<hw.gpu.errors>
-metrics.
+metrics collection, i.e. the C<hw.errors> metric.
 
 =item B<DisableSeparateErrors>
 
-Disable each error category being reported separately in the
-C<hw.gpu.errors> metric, and just report the total C<hw.errors> error
-counters for "corrected" and "uncorrected" errors.
+Disable each error category being reported separately, with the
+C<error.category> label, in the C<hw.errors> metric, and just report the
+total error counters for "corrected" and "uncorrected" errors.
 
 =back
 
