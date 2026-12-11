@@ -439,12 +439,13 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
       continue;
     }
 
-    ethstat_submit_value(device, de->d_name, v.counter, SOURCE_SYSFS);
-
     status = strarray_add(ret_names, ret_names_num, de->d_name);
     if (status != 0) {
-      ERROR("ethstat plugin: strarray_add failed.");
+      WARNING("ethstat plugin: strarray_add(\"%s\") failed: %s", de->d_name,
+              STRERROR(status));
     }
+
+    ethstat_submit_value(device, de->d_name, v.counter, SOURCE_SYSFS);
   }
 
   closedir(dh);
