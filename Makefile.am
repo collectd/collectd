@@ -582,7 +582,7 @@ libcmds_la_SOURCES = \
 	src/utils/cmds/putval.h \
 	src/utils/cmds/parse_option.c \
 	src/utils/cmds/parse_option.h
-libcmds_la_LIBADD = -lm
+libcmds_la_LIBADD = libstrset.la -lm
 
 test_utils_cmds_SOURCES = \
 	src/utils/cmds/cmds_test.c \

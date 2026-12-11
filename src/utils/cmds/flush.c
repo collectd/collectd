@@ -58,7 +58,16 @@ cmd_status_t cmd_parse_flush(size_t argc, char **argv, cmd_flush_t *ret_flush,
     }
 
     if (strcasecmp("plugin", opt_key) == 0) {
-      strarray_add(&ret_flush->plugins, &ret_flush->plugins_num, opt_value);
+      if (ret_flush->plugins == NULL) {
+        ret_flush->plugins = strset_create();
+      }
+      /* strset_add returns EINVAL if strset_create failed. */
+      int add_status = strset_add(ret_flush->plugins, opt_value);
+      if ((add_status != 0) && (add_status != EEXIST)) {
+        cmd_error(CMD_ERROR, err, "Adding plugin `%s' failed.", opt_value);
+        cmd_destroy_flush(ret_flush);
+        return CMD_ERROR;
+      }
     } else if (strcasecmp("identifier", opt_key) == 0) {
       identifier_t *id =
           realloc(ret_flush->identifiers,
@@ -106,12 +115,49 @@ cmd_status_t cmd_parse_flush(size_t argc, char **argv, cmd_flush_t *ret_flush,
   return CMD_OK;
 } /* cmd_status_t cmd_parse_flush */
 
+typedef struct {
+  cmd_flush_t const *flush;
+  int success;
+  int error;
+} flush_result_t;
+
+/* flush_plugin flushes "plugin", or all plugins if "plugin" is NULL, once for
+ * each identifier in the command. */
+static int flush_plugin(char const *plugin, void *user_data) {
+  flush_result_t *res = user_data;
+  cmd_flush_t const *flush = res->flush;
+
+  for (size_t j = 0; (j == 0) || (j < flush->identifiers_num); j++) {
+    char *identifier = NULL;
+    if (flush->identifiers_num != 0) {
+      identifier_t *id = flush->identifiers + j;
+      identifier =
+          ssnprintf_alloc("%s/%s/%s", (id->host == NULL) ? "" : id->host,
+                          (id->plugin == NULL) ? "" : id->plugin,
+                          (id->type == NULL) ? "" : id->type);
+      if (identifier == NULL) {
+        res->error++;
+        continue;
+      }
+    }
+
+    int status =
+        plugin_flush(plugin, DOUBLE_TO_CDTIME_T(flush->timeout), identifier);
+    sfree(identifier);
+
+    if (status == 0)
+      res->success++;
+    else
+      res->error++;
+  }
+
+  return 0;
+}
+
 cmd_status_t cmd_handle_flush(FILE *fh, char *buffer) {
   cmd_error_handler_t err = {cmd_error_fh, fh};
   cmd_t cmd;
 
-  int success = 0;
-  int error = 0;
   int status;
 
   if ((fh == NULL) || (buffer == NULL))
@@ -129,38 +175,15 @@ cmd_status_t cmd_handle_flush(FILE *fh, char *buffer) {
     return CMD_UNKNOWN_COMMAND;
   }
 
-  for (size_t i = 0; (i == 0) || (i < cmd.cmd.flush.plugins_num); i++) {
-    char *plugin = NULL;
-
-    if (cmd.cmd.flush.plugins_num != 0)
-      plugin = cmd.cmd.flush.plugins[i];
-
-    for (size_t j = 0; (j == 0) || (j < cmd.cmd.flush.identifiers_num); j++) {
-      char *identifier = NULL;
-      char buf[1024];
-
-      if (cmd.cmd.flush.identifiers_num != 0) {
-        identifier_t *id = cmd.cmd.flush.identifiers + j;
-        if ((unsigned)snprintf(buf, sizeof(buf), "%s/%s/%s",
-                               (id->host == NULL) ? "" : id->host,
-                               (id->plugin == NULL) ? "" : id->plugin,
-                               (id->type == NULL) ? "" : id->type) >
-            sizeof(buf)) {
-          error++;
-          continue;
-        }
-        identifier = buf;
-      }
-
-      if (plugin_flush(plugin, DOUBLE_TO_CDTIME_T(cmd.cmd.flush.timeout),
-                       identifier) == 0)
-        success++;
-      else
-        error++;
-    }
+  flush_result_t res = {.flush = &cmd.cmd.flush};
+  if (strset_size(cmd.cmd.flush.plugins) == 0) {
+    flush_plugin(NULL, &res);
+  } else {
+    strset_foreach(cmd.cmd.flush.plugins, flush_plugin, &res);
   }
 
-  cmd_error(CMD_OK, &err, "Done: %i successful, %i errors", success, error);
+  cmd_error(CMD_OK, &err, "Done: %i successful, %i errors", res.success,
+            res.error);
 
   cmd_destroy(&cmd);
   return 0;
@@ -171,9 +194,8 @@ void cmd_destroy_flush(cmd_flush_t *flush) {
   if (flush == NULL)
     return;
 
-  strarray_free(flush->plugins, flush->plugins_num);
+  strset_destroy(flush->plugins);
   flush->plugins = NULL;
-  flush->plugins_num = 0;
 
   sfree(flush->identifiers);
   flush->identifiers_num = 0;
