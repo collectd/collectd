@@ -30,6 +30,7 @@
 #include "utils/common/common.h"
 #include "utils/rrdcreate/rrdcreate.h"
 #include "utils/strbuf/strbuf.h"
+#include "utils/strset/strset.h"
 #include "utils_random.h"
 
 #include <rrd.h>
@@ -420,13 +421,35 @@ static int rrd_queue_dequeue(const char *filename, rrd_queue_t **head,
   return 0;
 } /* int rrd_queue_dequeue */
 
+/* rrd_cache_remove removes the empty cache entry "key" from "cache" and frees
+ * it. You must hold "cache_lock" when calling this function. */
+static int rrd_cache_remove(char const *key,
+                            void __attribute__((unused)) * unused) {
+  char *cache_key = NULL;
+  rrd_cache_t *rc = NULL;
+  if (c_avl_remove(cache, key, (void *)&cache_key, (void *)&rc) != 0) {
+    DEBUG("rrdtool plugin: c_avl_remove (%s) failed.", key);
+    return 0;
+  }
+
+  assert(rc->values == NULL);
+  assert(rc->values_num == 0);
+
+  sfree(rc);
+  sfree(cache_key);
+  return 0;
+}
+
 /* XXX: You must hold "cache_lock" when calling this function! */
 static void rrd_cache_flush(cdtime_t timeout) {
   rrd_cache_t *rc;
   cdtime_t now;
 
-  char **keys = NULL;
-  int keys_num = 0;
+  strset_t *to_be_removed = strset_create();
+  if (to_be_removed == NULL) {
+    ERROR("rrdtool plugin: strset_create failed.");
+    return;
+  }
 
   char *key;
   c_avl_iterator_t *iter;
@@ -452,35 +475,17 @@ static void rrd_cache_flush(cdtime_t timeout) {
         rc->flags = FLAG_QUEUED;
     } else /* ancient and no values -> waste of memory */
     {
-      char **tmp = realloc(keys, (keys_num + 1) * sizeof(char *));
-      if (tmp == NULL) {
-        ERROR("rrdtool plugin: realloc failed: %s", STRERRNO);
-        c_avl_iterator_destroy(iter);
-        sfree(keys);
-        return;
+      int status = strset_add(to_be_removed, key);
+      if (status != 0) {
+        DEBUG("rrdtool plugin: strset_add(%s) failed: %s", key,
+              STRERROR(status));
       }
-      keys = tmp;
-      keys[keys_num] = key;
-      keys_num++;
     }
   } /* while (c_avl_iterator_next) */
   c_avl_iterator_destroy(iter);
 
-  for (int i = 0; i < keys_num; i++) {
-    if (c_avl_remove(cache, keys[i], (void *)&key, (void *)&rc) != 0) {
-      DEBUG("rrdtool plugin: c_avl_remove (%s) failed.", keys[i]);
-      continue;
-    }
-
-    assert(rc->values == NULL);
-    assert(rc->values_num == 0);
-
-    sfree(rc);
-    sfree(key);
-    keys[i] = NULL;
-  } /* for (i = 0..keys_num) */
-
-  sfree(keys);
+  strset_foreach(to_be_removed, rrd_cache_remove, NULL);
+  strset_destroy(to_be_removed);
 
   cache_flush_last = now;
 } /* void rrd_cache_flush */
