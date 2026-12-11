@@ -29,6 +29,7 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
+#include "utils/strset/strset.h"
 #include "utils_complain.h"
 #include <dirent.h>
 #include <stdbool.h>
@@ -375,21 +376,12 @@ static void ethstat_submit_value(const char *device, const char *name,
   metric_family_metric_reset(&fam);
 }
 
-static bool string_in_array(char const *s, char **array, size_t array_len) {
-  for (size_t i = 0; i < array_len; i++) {
-    if (strcmp(s, array[i]) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /* read_sysfs_metrics reads all counters in the statistics directory of
  * "device" and submits those that are not excluded by "ignorelist". The names
- * of the submitted counters are appended to "ret_names", so that the same
- * counter is not also submitted from ethtool. */
+ * of the submitted counters are added to "submitted", so that the same counter
+ * is not also submitted from ethtool. */
 static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
-                              char ***ret_names, size_t *ret_names_num) {
+                              strset_t *submitted) {
   /* The interface name is used to build a path. */
   if (check_name(device, strlen(device)) != VALID_NAME) {
     ERROR("ethstat plugin: Invalid interface name %s", device);
@@ -439,9 +431,9 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
       continue;
     }
 
-    status = strarray_add(ret_names, ret_names_num, de->d_name);
+    status = strset_add(submitted, de->d_name);
     if (status != 0) {
-      WARNING("ethstat plugin: strarray_add(\"%s\") failed: %s", de->d_name,
+      WARNING("ethstat plugin: strset_add(\"%s\") failed: %s", de->d_name,
               STRERROR(status));
     }
 
@@ -456,7 +448,7 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
  * and submits those that are neither excluded by "ignorelist" nor listed in
  * "exclude". */
 static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
-                                char **exclude, size_t exclude_num) {
+                                strset_t const *exclude) {
   int fd = socket(AF_INET, SOCK_DGRAM, /* protocol = */ 0);
   if (fd < 0) {
     int status = errno;
@@ -544,7 +536,7 @@ static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
     if (ignorelist_match(ignorelist, stat_name)) {
       continue;
     }
-    if (string_in_array(stat_name, exclude, exclude_num)) {
+    if (strset_contains(exclude, stat_name)) {
       continue;
     }
 
@@ -561,18 +553,19 @@ static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
  * available from both sources are only submitted from sysfs. */
 static void ethstat_read_interface(interface_metrics_t const *group,
                                    char const *device) {
-  char **sysfs_names = NULL;
-  size_t sysfs_names_num = 0;
-
-  if (group->use_sys_class_net) {
-    read_sysfs_metrics(device, group->ignorelist_sysfs, &sysfs_names,
-                       &sysfs_names_num);
+  strset_t *sysfs_names = strset_create();
+  if (sysfs_names == NULL) {
+    ERROR("ethstat plugin: strset_create failed.");
+    return;
   }
 
-  read_ethtool_metrics(device, group->ignorelist_ethtool, sysfs_names,
-                       sysfs_names_num);
+  if (group->use_sys_class_net) {
+    read_sysfs_metrics(device, group->ignorelist_sysfs, sysfs_names);
+  }
 
-  strarray_free(sysfs_names, sysfs_names_num);
+  read_ethtool_metrics(device, group->ignorelist_ethtool, sysfs_names);
+
+  strset_destroy(sysfs_names);
 } /* void ethstat_read_interface */
 
 static int ethstat_read(void) {

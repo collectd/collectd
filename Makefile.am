@@ -1160,11 +1160,11 @@ if BUILD_PLUGIN_ETHSTAT
 pkglib_LTLIBRARIES += ethstat.la
 ethstat_la_SOURCES = src/ethstat.c
 ethstat_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-ethstat_la_LIBADD = libignorelist.la
+ethstat_la_LIBADD = libignorelist.la libstrset.la
 
 test_plugin_ethstat_SOURCES = src/ethstat_test.c
 test_plugin_ethstat_LDFLAGS = $(PLUGIN_LDFLAGS)
-test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la
+test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la libstrset.la
 check_PROGRAMS += test_plugin_ethstat
 TESTS += test_plugin_ethstat
 endif

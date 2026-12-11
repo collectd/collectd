@@ -266,10 +266,10 @@ DEF_TEST(read_sysfs_metrics) {
   ignorelist_t *il = ignorelist_create(/* invert = */ 0);
   ignorelist_add(il, "rx_errors");
 
-  char **names = NULL;
-  size_t names_num = 0;
+  strset_t *names = strset_create();
+  CHECK_NOT_NULL(names);
   reset_submissions();
-  CHECK_ZERO(read_sysfs_metrics("eth0", il, &names, &names_num));
+  CHECK_ZERO(read_sysfs_metrics("eth0", il, names));
 
   /* rx_errors is excluded. */
   EXPECT_EQ_INT(1, submissions_num);
@@ -279,20 +279,18 @@ DEF_TEST(read_sysfs_metrics) {
   EXPECT_EQ_UINT64(999, s->value);
   OK(find_submission("rx_errors") == NULL);
 
-  EXPECT_EQ_INT(1, names_num);
-  EXPECT_EQ_STR("rx_bytes", names[0]);
-  strarray_free(names, names_num);
+  EXPECT_EQ_UINT64(1, strset_size(names));
+  EXPECT_EQ_INT(true, strset_contains(names, "rx_bytes"));
 
   /* An interface that does not exist is an error. */
-  names = NULL;
-  names_num = 0;
-  OK(read_sysfs_metrics("eth1", il, &names, &names_num) != 0);
-  EXPECT_EQ_INT(0, names_num);
+  strset_reset(names);
+  OK(read_sysfs_metrics("eth1", il, names) != 0);
+  EXPECT_EQ_UINT64(0, strset_size(names));
 
   /* The interface name must not be used to escape the sysfs directory. */
-  EXPECT_EQ_INT(EINVAL,
-                read_sysfs_metrics("../net/eth0", il, &names, &names_num));
+  EXPECT_EQ_INT(EINVAL, read_sysfs_metrics("../net/eth0", il, names));
 
+  strset_destroy(names);
   ignorelist_free(il);
   return 0;
 }
@@ -301,11 +299,12 @@ DEF_TEST(read_ethtool_metrics) {
   ignorelist_t *il = ignorelist_create(/* invert = */ 0);
 
   /* Counters in "exclude" are skipped. */
-  char rx_bytes[] = "rx_bytes";
-  char *exclude[] = {rx_bytes};
+  strset_t *exclude = strset_create();
+  CHECK_NOT_NULL(exclude);
+  CHECK_ZERO(strset_add(exclude, "rx_bytes"));
   reset_submissions();
-  CHECK_ZERO(
-      read_ethtool_metrics("eth0", il, exclude, STATIC_ARRAY_SIZE(exclude)));
+  CHECK_ZERO(read_ethtool_metrics("eth0", il, exclude));
+  strset_destroy(exclude);
   EXPECT_EQ_INT(1, submissions_num);
   submission_t const *s = find_submission("tx_bytes");
   CHECK_NOT_NULL(s);
@@ -315,7 +314,7 @@ DEF_TEST(read_ethtool_metrics) {
   /* Counters on the ignorelist are skipped. */
   ignorelist_add(il, "tx_bytes");
   reset_submissions();
-  CHECK_ZERO(read_ethtool_metrics("eth0", il, NULL, 0));
+  CHECK_ZERO(read_ethtool_metrics("eth0", il, NULL));
   EXPECT_EQ_INT(1, submissions_num);
   s = find_submission("rx_bytes");
   CHECK_NOT_NULL(s);
