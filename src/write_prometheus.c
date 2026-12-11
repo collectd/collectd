@@ -323,10 +323,15 @@ static void format_metric_family(strbuf_t *buf,
   strbuf_t family_name = STRBUF_CREATE;
   format_metric_family_name(&family_name, pfam);
 
-  bool ok = strset_add(seen, family_name.ptr);
-  if (!ok) {
+  int status = strset_add(seen, family_name.ptr);
+  if (status == EEXIST) {
     WARNING("write_prometheus plugin: Duplicate metric family name \"%s\".",
             family_name.ptr);
+    STRBUF_DESTROY(family_name);
+    return;
+  } else if (status != 0) {
+    ERROR("write_prometheus plugin: strset_add(\"%s\") failed: %s",
+          family_name.ptr, STRERROR(status));
     STRBUF_DESTROY(family_name);
     return;
   }
