@@ -27,6 +27,7 @@
 #ifndef UTILS_STRSET_H
 #define UTILS_STRSET_H 1
 
+#include <limits.h> /* INT_MIN */
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -43,10 +44,10 @@ void strset_destroy(strset_t *buf);
 /* strset_reset empties the set. */
 void strset_reset(strset_t *buf);
 
-/* strset_add adds the string "s" to the set. Returns true if "s" was added to
- * the set and false otherwise, for example if the string is already in the set.
- */
-bool strset_add(strset_t *set, char const *s);
+/* strset_add adds a copy of the string "s" to the set. Returns zero if "s" was
+ * added, EEXIST if "s" is already in the set, ENOMEM if allocating memory
+ * failed, and EINVAL if "set" or "s" is NULL. */
+int strset_add(strset_t *set, char const *s);
 
 /* strset_contains returns true if the string "s" is in the set and false
  * otherwise. */
@@ -55,9 +56,22 @@ bool strset_contains(strset_t const *set, char const *s);
 /* strset_size returns the number of strings in the set. */
 size_t strset_size(strset_t const *set);
 
-/* strset_foreach iterates over all strings in the set. */
-void strset_foreach(strset_t const *set, void (*cb)(char const *, void *),
-                    void *user_data);
+/* STRSET_STOP can be returned by a strset_foreach callback to stop the
+ * iteration early without signaling an error. INT_MIN does not collide with
+ * errno values, -errno values, or -1. */
+#define STRSET_STOP INT_MIN
+
+/* strset_foreach calls "cb" for each string in the set, in sorted order. The
+ * callback controls the iteration with its return value:
+ *
+ *   0:           continue with the next string.
+ *   STRSET_STOP: stop iterating; strset_foreach returns zero.
+ *   other:       stop iterating; strset_foreach returns this value.
+ *
+ * Returns zero if all strings were visited or the callback returned
+ * STRSET_STOP. */
+int strset_foreach(strset_t const *set, int (*cb)(char const *, void *),
+                   void *user_data);
 
 /* strset_remove removes the string "s" from the set. Returns true if "s" was
  * removed from the set and false otherwise, for example if the string is not

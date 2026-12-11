@@ -28,6 +28,7 @@
 #define UTILS_CMDS_H 1
 
 #include "plugin.h"
+#include "utils/strset/strset.h"
 
 #include <stdarg.h>
 
@@ -40,21 +41,17 @@ typedef enum {
   CMD_PUTMETRIC = 5,
 } cmd_type_t;
 #define CMD_TO_STRING(type)                                                    \
-  ((type) == CMD_FLUSH)                                                        \
-      ? "FLUSH"                                                                \
-      : ((type) == CMD_GETVAL)                                                 \
-            ? "GETVAL"                                                         \
-            : ((type) == CMD_LISTVAL)                                          \
-                  ? "LISTVAL"                                                  \
-                  : ((type) == CMD_PUTVAL)                                     \
-                        ? "PUTVAL"                                             \
-                        : ((type) == CMD_PUTMETRIC) ? "PUTMETRIC" : "UNKNOWN"
+  ((type) == CMD_FLUSH)       ? "FLUSH"                                        \
+  : ((type) == CMD_GETVAL)    ? "GETVAL"                                       \
+  : ((type) == CMD_LISTVAL)   ? "LISTVAL"                                      \
+  : ((type) == CMD_PUTVAL)    ? "PUTVAL"                                       \
+  : ((type) == CMD_PUTMETRIC) ? "PUTMETRIC"                                    \
+                              : "UNKNOWN"
 
 typedef struct {
   double timeout;
 
-  char **plugins;
-  size_t plugins_num;
+  strset_t *plugins; /* NULL flushes all plugins. */
   identifier_t *identifiers;
   size_t identifiers_num;
 } cmd_flush_t;

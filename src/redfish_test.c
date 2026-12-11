@@ -63,20 +63,25 @@ DEF_TEST(read_queries) {
   ci->values[2].value.string = "power";
   ci->values[2].type = OCONFIG_TYPE_STRING;
 
-  char **queries;
+  strset_t *queries = NULL;
   int ret = redfish_read_queries(ci, &queries);
 
   EXPECT_EQ_INT(0, ret);
-  EXPECT_EQ_STR("temperatures", queries[0]);
-  EXPECT_EQ_STR("fans", queries[1]);
-  EXPECT_EQ_STR("power", queries[2]);
+  EXPECT_EQ_UINT64(3, strset_size(queries));
+  EXPECT_EQ_INT(true, strset_contains(queries, "temperatures"));
+  EXPECT_EQ_INT(true, strset_contains(queries, "fans"));
+  EXPECT_EQ_INT(true, strset_contains(queries, "power"));
+
+  /* A second "Queries" option adds to the set; duplicates are ignored. */
+  ci->values_num = 1;
+  ci->values[0].value.string = "fans";
+  EXPECT_EQ_INT(0, redfish_read_queries(ci, &queries));
+  EXPECT_EQ_UINT64(3, strset_size(queries));
 
   sfree(ci->values);
   sfree(ci);
 
-  for (int j = 0; j < 3; j++)
-    sfree(queries[j]);
-  sfree(queries);
+  strset_destroy(queries);
   return 0;
 }
 
@@ -449,9 +454,7 @@ DEF_TEST(config_service) {
     sfree(serv->host);
     sfree(serv->user);
     sfree(serv->passwd);
-    for (int i = 0; i < serv->queries_num; i++)
-      sfree(serv->queries[i]);
-    sfree(serv->queries);
+    strset_destroy(serv->queries);
     sfree(serv);
   }
   llist_destroy(ctx.services);
@@ -514,10 +517,9 @@ DEF_TEST(service_destroy) {
   service->passwd = strdup("Password");
   service->token = strdup("Token");
 
-  service->queries = calloc(2, sizeof(*service->queries));
-  service->queries[0] = strdup("Query1");
-  service->queries[1] = strdup("Query2");
-  service->queries_num = 2;
+  service->queries = strset_create();
+  strset_add(service->queries, "Query1");
+  strset_add(service->queries, "Query2");
 
   service->query_ptrs = llist_create();
 

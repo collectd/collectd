@@ -582,7 +582,7 @@ libcmds_la_SOURCES = \
 	src/utils/cmds/putval.h \
 	src/utils/cmds/parse_option.c \
 	src/utils/cmds/parse_option.h
-libcmds_la_LIBADD = -lm
+libcmds_la_LIBADD = libstrset.la -lm
 
 test_utils_cmds_SOURCES = \
 	src/utils/cmds/cmds_test.c \
@@ -1160,11 +1160,11 @@ if BUILD_PLUGIN_ETHSTAT
 pkglib_LTLIBRARIES += ethstat.la
 ethstat_la_SOURCES = src/ethstat.c
 ethstat_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-ethstat_la_LIBADD = libignorelist.la
+ethstat_la_LIBADD = libignorelist.la libstrset.la
 
 test_plugin_ethstat_SOURCES = src/ethstat_test.c
 test_plugin_ethstat_LDFLAGS = $(PLUGIN_LDFLAGS)
-test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la
+test_plugin_ethstat_LDADD = libplugin_mock.la libavltree.la libstrset.la
 check_PROGRAMS += test_plugin_ethstat
 TESTS += test_plugin_ethstat
 endif
@@ -1699,7 +1699,7 @@ pkglib_LTLIBRARIES += notify_email.la
 notify_email_la_SOURCES = src/notify_email.c
 notify_email_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBESMTP_CPPFLAGS)
 notify_email_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBESMTP_LDFLAGS)
-notify_email_la_LIBADD = $(BUILD_WITH_LIBESMTP_LIBS)
+notify_email_la_LIBADD = libstrset.la $(BUILD_WITH_LIBESMTP_LIBS)
 endif
 
 if BUILD_PLUGIN_NOTIFY_NAGIOS
@@ -1943,12 +1943,12 @@ pkglib_LTLIBRARIES += redfish.la
 redfish_la_SOURCES = src/redfish.c
 redfish_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBREDFISH_CPPFLAGS)
 redfish_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBREDFISH_LDFLAGS)
-redfish_la_LIBADD = $(BUILD_WITH_LIBREDFISH_LIBS) -lredfish
+redfish_la_LIBADD = libstrset.la $(BUILD_WITH_LIBREDFISH_LIBS) -lredfish
 
 test_plugin_redfish_SOURCES = src/redfish_test.c
 test_plugin_redfish_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBREDFISH_CPPFLAGS)
 test_plugin_redfish_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBREDFISH_LDFLAGS)
-test_plugin_redfish_LDADD = libplugin_mock.la libavltree.la libllist.la \
+test_plugin_redfish_LDADD = libplugin_mock.la libavltree.la libllist.la libstrset.la \
                             $(BUILD_WITH_LIBREDFISH_LIBS) -lredfish -ljansson
 check_PROGRAMS += test_plugin_redfish
 TESTS += test_plugin_redfish
@@ -1989,7 +1989,7 @@ rrdtool_la_SOURCES = \
 	src/utils/rrdcreate/rrdcreate.h
 rrdtool_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBRRD_CFLAGS)
 rrdtool_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBRRD_LDFLAGS)
-rrdtool_la_LIBADD = $(BUILD_WITH_LIBRRD_LIBS)
+rrdtool_la_LIBADD = libstrset.la $(BUILD_WITH_LIBRRD_LIBS)
 endif
 
 if BUILD_PLUGIN_SENSORS
@@ -2075,7 +2075,7 @@ if BUILD_PLUGIN_STATSD
 pkglib_LTLIBRARIES += statsd.la
 statsd_la_SOURCES = src/statsd.c
 statsd_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-statsd_la_LIBADD = liblatency.la
+statsd_la_LIBADD = liblatency.la libstrset.la
 endif
 
 if BUILD_PLUGIN_SWAP

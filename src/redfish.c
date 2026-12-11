@@ -32,6 +32,7 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/deq/deq.h"
+#include "utils/strset/strset.h"
 #include "utils_llist.h"
 
 #include <redfish.h>
@@ -66,9 +67,8 @@ struct redfish_service_s {
   char *passwd;
   char *token;
   unsigned int flags;
-  char **queries;      /* List of queries */
+  strset_t *queries;   /* Names of queries */
   llist_t *query_ptrs; /* Pointers to query structs */
-  size_t queries_num;
   enumeratorAuthentication auth;
   redfishService *redfish;
 };
@@ -113,14 +113,17 @@ static int redfish_validate_config(void);
 static void *redfish_worker_thread(void __attribute__((unused)) * args);
 
 #if COLLECT_DEBUG
+static int redfish_print_query(char const *query, void *user_data) {
+  int *index = user_data;
+  DEBUG(PLUGIN_NAME ":    Query[%d]: %s", (*index)++, query);
+  return 0;
+}
+
 static void redfish_print_config(void) {
   DEBUG(PLUGIN_NAME ": ====================CONFIGURATION====================");
   DEBUG(PLUGIN_NAME ": SERVICES: %d", llist_size(ctx.services));
   for (llentry_t *le = llist_head(ctx.services); le != NULL; le = le->next) {
     redfish_service_t *s = (redfish_service_t *)le->value;
-    char queries_str[MAX_STR_LEN];
-
-    strjoin(queries_str, MAX_STR_LEN, s->queries, s->queries_num, ", ");
 
     DEBUG(PLUGIN_NAME ": --------------------");
     DEBUG(PLUGIN_NAME ": Service: %s", s->name);
@@ -132,8 +135,8 @@ static void redfish_print_config(void) {
     } else if (s->token)
       DEBUG(PLUGIN_NAME ":   Token: %s", s->token);
 
-    DEBUG(PLUGIN_NAME ":   Queries[%" PRIsz "]: (%s)", s->queries_num,
-          queries_str);
+    DEBUG(PLUGIN_NAME ":   Queries[%" PRIsz "]:", strset_size(s->queries));
+    strset_foreach(s->queries, redfish_print_query, &(int){0});
   }
 
   DEBUG(PLUGIN_NAME ": =====================================================");
@@ -173,14 +176,14 @@ static void redfish_service_destroy(redfish_service_t *service) {
   if (service->redfish != NULL)
     cleanupServiceEnumerator(service->redfish);
 
-  /* Destroy all service members, sfree() as well as strarray_free()
+  /* Destroy all service members, sfree() as well as strset_destroy()
    * and llist_destroy() are safe to call on NULL argument */
   sfree(service->name);
   sfree(service->host);
   sfree(service->user);
   sfree(service->passwd);
   sfree(service->token);
-  strarray_free(service->queries, (size_t)service->queries_num);
+  strset_destroy(service->queries);
   llist_destroy(service->query_ptrs);
 
   sfree(service);
@@ -189,6 +192,27 @@ static void redfish_service_destroy(redfish_service_t *service) {
 static void redfish_job_destroy(redfish_job_t *job) {
   sfree(job->service_query);
   sfree(job);
+}
+
+/* redfish_append_query_ptr looks up the query named "name" and appends it to
+ * the llist_t passed in "user_data". */
+static int redfish_append_query_ptr(char const *name, void *user_data) {
+  llist_t *query_ptrs = user_data;
+
+  redfish_query_t *ptr;
+  if (c_avl_get(ctx.queries, (void *)name, (void *)&ptr) != 0) {
+    ERROR(PLUGIN_NAME ": Cannot find a service query in a context");
+    return ENOENT;
+  }
+
+  llentry_t *entry = llentry_create(ptr->name, ptr);
+  if (entry == NULL) {
+    ERROR(PLUGIN_NAME ": Failed to allocate memory for a query list entry");
+    return ENOMEM;
+  }
+  llist_append(query_ptrs, entry);
+
+  return 0;
 }
 
 static int redfish_init(void) {
@@ -238,21 +262,9 @@ static int redfish_init(void) {
     }
 
     /* Preparing query pointers list for every service */
-    for (size_t i = 0; i < service->queries_num; i++) {
-      redfish_query_t *ptr;
-      if (c_avl_get(ctx.queries, (void *)service->queries[i], (void *)&ptr) !=
-          0) {
-        ERROR(PLUGIN_NAME ": Cannot find a service query in a context");
-        goto error;
-      }
-
-      llentry_t *entry = llentry_create(ptr->name, ptr);
-      if (entry != NULL)
-        llist_append(service->query_ptrs, entry);
-      else {
-        ERROR(PLUGIN_NAME ": Failed to allocate memory for a query list entry");
-        goto error;
-      }
+    if (strset_foreach(service->queries, redfish_append_query_ptr,
+                       service->query_ptrs) != 0) {
+      goto error;
     }
   }
 
@@ -465,21 +477,25 @@ free_all:
   return ret;
 }
 
-static int redfish_read_queries(oconfig_item_t *cfg_item, char ***queries_ptr) {
-  char **queries = NULL;
-  size_t queries_num = 0;
+/* redfish_read_queries adds the query names in "cfg_item" to "queries",
+ * creating the set if necessary. Duplicate names are ignored. */
+static int redfish_read_queries(oconfig_item_t *cfg_item, strset_t **queries) {
+  if (*queries == NULL) {
+    *queries = strset_create();
+    if (*queries == NULL) {
+      ERROR(PLUGIN_NAME ": Failed to allocate memory for query list");
+      return -ENOMEM;
+    }
+  }
 
   for (int i = 0; i < cfg_item->values_num; ++i) {
-    strarray_add(&queries, &queries_num, cfg_item->values[i].value.string);
+    int status = strset_add(*queries, cfg_item->values[i].value.string);
+    if ((status != 0) && (status != EEXIST)) {
+      ERROR(PLUGIN_NAME ": Failed to allocate memory for query list");
+      return -ENOMEM;
+    }
   }
 
-  if (queries_num != (size_t)cfg_item->values_num) {
-    ERROR(PLUGIN_NAME ": Failed to allocate memory for query list");
-    strarray_free(queries, queries_num);
-    return -ENOMEM;
-  }
-
-  *queries_ptr = queries;
   return 0;
 }
 
@@ -510,7 +526,6 @@ static int redfish_config_service(oconfig_item_t *cfg_item) {
       ret = cf_util_get_string(opt, &service->token);
     else if (strcasecmp("Queries", opt->key) == 0) {
       ret = redfish_read_queries(opt, &service->queries);
-      service->queries_num = opt->values_num;
     } else {
       ERROR(PLUGIN_NAME ": Invalid configuration option \"%s\".", opt->key);
     }
@@ -566,6 +581,21 @@ static int redfish_config(oconfig_item_t *cfg_item) {
   return 0;
 }
 
+/* redfish_validate_service_query checks that the query named "name", used by
+ * the redfish_service_t passed in "user_data", has been configured. */
+static int redfish_validate_service_query(char const *name, void *user_data) {
+  redfish_service_t const *service = user_data;
+
+  redfish_query_t *query;
+  if (c_avl_get(ctx.queries, (void *)name, (void *)&query) != 0) {
+    ERROR(PLUGIN_NAME ": Query named \"%s\" in service \"%s\" not found", name,
+          service->name);
+    return EINVAL;
+  }
+
+  return 0;
+}
+
 static int redfish_validate_config(void) {
   /* Service validation */
   for (llentry_t *llserv = llist_head(ctx.services); llserv != NULL;
@@ -592,32 +622,13 @@ static int redfish_validate_config(void) {
             service->name);
       return -EINVAL;
     }
-    if (service->queries_num == 0)
+    if (strset_size(service->queries) == 0)
       WARNING(PLUGIN_NAME ": Service \"%s\" does not have queries",
               service->name);
 
-    for (int i = 0; i < service->queries_num; i++) {
-      redfish_query_t *query_query;
-      bool found = false;
-      char *key;
-      c_avl_iterator_t *query_iter = c_avl_get_iterator(ctx.queries);
-      while (c_avl_iterator_next(query_iter, (void *)&key,
-                                 (void *)&query_query) == 0 &&
-             !found) {
-        if (query_query->name != NULL && service->queries[i] != NULL &&
-            strcmp(query_query->name, service->queries[i]) == 0) {
-          found = true;
-        }
-      }
-
-      if (!found) {
-        ERROR(PLUGIN_NAME ": Query named \"%s\" in service \"%s\" not found",
-              service->queries[i], service->name);
-        c_avl_iterator_destroy(query_iter);
-        return -EINVAL;
-      }
-
-      c_avl_iterator_destroy(query_iter);
+    if (strset_foreach(service->queries, redfish_validate_service_query,
+                       service) != 0) {
+      return -EINVAL;
     }
   }
 
