@@ -49,10 +49,6 @@
 #define SOURCE_ETH "ethtool"
 #define SOURCE_SYSFS "sysfs"
 
-#define STAT "/statistics/"
-#define MAX_SIZE_METRIC_NAME 256
-#define MAX_SIZE_PATH_TO_STAT PATH_MAX
-
 #define INVALID_NAME false
 #define VALID_NAME true
 
@@ -66,60 +62,19 @@ static c_avl_tree_t *value_map;
 
 static bool collect_mapped_only;
 
-typedef struct node {
-  int val;
-  struct node *next;
-} node_t;
-
+/* interface_metrics_t holds the settings of one "Interface" block. Which
+ * counters exist is determined on every read, not at configuration time, so
+ * that interfaces and counters that appear later are picked up. */
 typedef struct interface_metrics {
   char **interfaces;
   size_t interfaces_num;
   ignorelist_t *ignorelist_ethtool;
-  node_t **ethtool_metrics;
   ignorelist_t *ignorelist_sysfs;
   bool use_sys_class_net;
-  char **sysfs_metrics;
-  size_t sysfs_metrics_num;
-  size_t sysfs_metrics_size;
 } interface_metrics_t;
 
-interface_metrics_t *interface_metrics;
-size_t interfaces_group_num = 0;
-
-static struct node *getNewNode(size_t val) {
-  struct node *newNode = malloc(sizeof(struct node));
-  if (newNode == NULL) {
-    ERROR("ethstat plugin: malloc failed.");
-    return NULL;
-  }
-  newNode->val = val;
-  newNode->next = NULL;
-  return newNode;
-}
-
-static int push(node_t **head, size_t val) {
-
-  node_t *current = *head;
-  node_t *new_node = getNewNode(val);
-
-  if (new_node == NULL)
-    return ENOMEM;
-
-  if (*head == NULL) {
-    *head = new_node;
-    return 0;
-  }
-
-  while (current->next != NULL) {
-    current = current->next;
-    if (val == current->val) {
-      sfree(new_node);
-      return 0;
-    }
-  }
-  current->next = new_node;
-  return 0;
-}
+static interface_metrics_t *interface_metrics;
+static size_t interfaces_group_num;
 
 static bool check_oconfig_type_string(const oconfig_item_t *ci) {
   for (int i = 0; i < ci->values_num; i++) {
@@ -152,184 +107,75 @@ static bool check_name(const char *src, size_t size) {
   }
 }
 
-static int add_sysfs_metric_to_readable(interface_metrics_t *interface_group,
-                                        const char *metric) {
-
-  if (interface_group->sysfs_metrics_num >=
-      interface_group->sysfs_metrics_size) {
-    char **tmp;
-    tmp = realloc(interface_group->sysfs_metrics,
-                  sizeof(*interface_group->sysfs_metrics) *
-                      (interface_group->sysfs_metrics_num + 2));
-    if (tmp == NULL)
-      return -1;
-    interface_group->sysfs_metrics_size += 2;
-    interface_group->sysfs_metrics = tmp;
-    interface_group->sysfs_metrics[interface_group->sysfs_metrics_num] = NULL;
-  }
-  char *metric_to_save;
-  if (metric == NULL)
-    return -1;
-  metric_to_save = strdup(metric);
-  if (metric_to_save == NULL)
-    return -1;
-
-  interface_group->sysfs_metrics[interface_group->sysfs_metrics_num] =
-      metric_to_save;
-  if (check_name(
-          interface_group->sysfs_metrics[interface_group->sysfs_metrics_num],
-          strlen(interface_group
-                     ->sysfs_metrics[interface_group->sysfs_metrics_num])) !=
-      VALID_NAME) {
-
-    ERROR("ethstat plugin: Invalid metric name %s",
-          interface_group->sysfs_metrics[interface_group->sysfs_metrics_num]);
-    sfree(metric_to_save);
-    return -1;
+/* statistics_dir builds the path to the statistics directory of the interface.
+ */
+static int statistics_dir(char *buffer, size_t buffer_size,
+                          char const *interface) {
+  int status = ssnprintf(buffer, buffer_size, "%s/class/net/%s/statistics",
+                         sys_dir(), interface);
+  if (status < 0) {
+    return EINVAL;
+  } else if ((size_t)status >= buffer_size) {
+    return ENOMEM;
   }
 
-  interface_group->sysfs_metrics_num++;
-  INFO("ethstat plugin: Registered sysfs metric to read %s",
-       interface_group->sysfs_metrics[interface_group->sysfs_metrics_num - 1]);
-
-  return 0;
-} /* }}} int ethstat_add_sysfs_metric */
-
-static int
-create_arrary_of_sysfs_readable_metrics(const oconfig_item_t *ci,
-                                        interface_metrics_t *interface_group) {
-  if (ci != NULL) {
-    for (int i = 0; i < ci->values_num; i++) {
-      ignorelist_add(interface_group->ignorelist_sysfs,
-                     ci->values[i].value.string);
-    }
-  }
-
-  int status;
-  DIR *d;
-  struct dirent *dir;
-  char path[MAX_SIZE_PATH_TO_STAT + MAX_SIZE_METRIC_NAME];
-
-  for (int i = 0; i < interface_group->interfaces_num; i++) {
-    if (check_name(interface_group->interfaces[i],
-                   strlen(interface_group->interfaces[i])) != VALID_NAME) {
-      ERROR("ethstat plugin: Invalid interface name %s",
-            interface_group->interfaces[i]);
-      break;
-    }
-
-    status = ssnprintf(path, sizeof(path), "%s/class/net/%s%s", sys_dir(),
-                       interface_group->interfaces[i], STAT);
-    if ((status < 0) || (status >= sizeof(path))) {
-      ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
-            "long",
-            interface_group->interfaces[i]);
-      break;
-    }
-
-    d = opendir(path);
-    if (d != NULL) {
-      while ((dir = readdir(d)) != NULL) {
-        if (dir->d_type == DT_REG) {
-          if (ignorelist_match(interface_group->ignorelist_sysfs,
-                               dir->d_name) == 0) {
-            status = add_sysfs_metric_to_readable(interface_group, dir->d_name);
-            if (status != 0) {
-              return -1;
-            }
-            ignorelist_add(interface_group->ignorelist_sysfs, dir->d_name);
-          }
-        }
-      }
-      closedir(d);
-    } else {
-      ERROR("ethstat plugin: Can't read sysfs metrics for interface %s",
-            interface_group->interfaces[i]);
-      return -1;
-    }
-  }
   return 0;
 }
-/* function that adds to the ignorelist_ethtool all metrics that are read from
-   sysfs. As a result, two metrics with the same name will not be collected from
-   two different sources simultaneously */
-void add_readable_sysfs_metrics_to_ethtool_ignore_list(
-    interface_metrics_t *interface_group) {
-  if (interface_group->ignorelist_ethtool == NULL) {
-    interface_group->ignorelist_ethtool = ignorelist_create(0);
+
+static void free_interfaces_group(interface_metrics_t *interface_group) {
+  if (interface_group == NULL) {
+    return;
   }
-  for (int i = 0; i < interface_group->sysfs_metrics_num; i++) {
-    if (interface_group->sysfs_metrics[i] != NULL) {
-      ignorelist_add(interface_group->ignorelist_ethtool,
-                     interface_group->sysfs_metrics[i]);
-    }
+
+  for (size_t i = 0; i < interface_group->interfaces_num; i++) {
+    sfree(interface_group->interfaces[i]);
   }
+  sfree(interface_group->interfaces);
+  interface_group->interfaces_num = 0;
+
+  ignorelist_free(interface_group->ignorelist_ethtool);
+  interface_group->ignorelist_ethtool = NULL;
+  ignorelist_free(interface_group->ignorelist_sysfs);
+  interface_group->ignorelist_sysfs = NULL;
 }
 
 static int create_new_interfaces_group(const oconfig_item_t *ci,
                                        interface_metrics_t *interface_group) {
-
-  interface_group->interfaces_num = ci->values_num;
-  interface_group->use_sys_class_net = false;
-  interface_group->ignorelist_ethtool = ignorelist_create(0);
-  interface_group->ignorelist_sysfs = ignorelist_create(0);
+  *interface_group = (interface_metrics_t){
+      .ignorelist_ethtool = ignorelist_create(/* invert = */ 0),
+      .ignorelist_sysfs = ignorelist_create(/* invert = */ 0),
+  };
   if (interface_group->ignorelist_ethtool == NULL ||
       interface_group->ignorelist_sysfs == NULL) {
     ERROR("ethstat plugin: can't create ignorelist");
-    return 1;
+    free_interfaces_group(interface_group);
+    return ENOMEM;
   }
 
-  // standard interface statistics based on struct rtnl_link_stats64 which have
-  // 24 element. If this number increases, the size will increase later in the
-  // program
-  interface_group->sysfs_metrics_size = 24;
-
-  interface_group->sysfs_metrics =
-      malloc(sizeof(*interface_group->sysfs_metrics) *
-             interface_group->sysfs_metrics_size);
-  if (interface_group->sysfs_metrics == NULL) {
-    ERROR("ethstat plugin: malloc failed.");
-    return -1;
-  }
-  interface_group->sysfs_metrics[0] = NULL;
-  node_t **array_node =
-      malloc(sizeof(node_t *) * interface_group->interfaces_num);
-  if (array_node == NULL) {
-    ERROR("ethstat plugin: calloc failed.");
-    return 1;
-  }
-  interface_group->ethtool_metrics = array_node;
-  for (int i = 0; i < interface_group->interfaces_num; i++) {
-    interface_group->ethtool_metrics[i] = NULL;
-  }
-
-  interface_group->interfaces = malloc(sizeof(*interface_group->interfaces) *
-                                       (interface_group->interfaces_num));
-
+  interface_group->interfaces =
+      calloc(ci->values_num, sizeof(*interface_group->interfaces));
   if (interface_group->interfaces == NULL) {
-    ERROR("ethstat plugin: malloc failed.");
+    ERROR("ethstat plugin: calloc failed.");
+    free_interfaces_group(interface_group);
     return ENOMEM;
   }
 
   for (int i = 0; i < ci->values_num; i++) {
-    interface_group->interfaces[i] = NULL;
-    char *interface_name;
-    interface_name = strdup(ci->values[i].value.string);
-
-    if (interface_name == NULL) {
+    char const *name = ci->values[i].value.string;
+    interface_group->interfaces[i] = strdup(name);
+    if (interface_group->interfaces[i] == NULL) {
       ERROR("ethstat plugin: Failed to allocate interface name.");
-      sfree(interface_name);
+      free_interfaces_group(interface_group);
       return ENOMEM;
     }
-    interface_group->interfaces[i] = interface_name;
+    interface_group->interfaces_num++;
 
-    INFO("ethstat plugin: Registered interface %s",
-         interface_group->interfaces[i]);
+    INFO("ethstat plugin: Registered interface %s", name);
   }
   interfaces_group_num++;
 
   return 0;
-} /* }}} int ethstat_add_interface */
+} /* }}} int create_new_interfaces_group */
 
 static int ethstat_add_map(const oconfig_item_t *ci) /* {{{ */
 {
@@ -392,224 +238,86 @@ static int ethstat_add_map(const oconfig_item_t *ci) /* {{{ */
   return 0;
 } /* }}} int ethstat_add_map */
 
-static int complete_list_of_metrics_read_by_ethtool(
-    char *device, ignorelist_t *ignorelist_ethtool, node_t **ethtool_metrics) {
-
-  int fd;
-  struct ethtool_gstrings *strings;
-  struct ethtool_stats *stats;
-  size_t n_stats;
-  size_t strings_size;
-  size_t stats_size;
-  int status;
-
-  fd = socket(AF_INET, SOCK_DGRAM, /* protocol = */ 0);
-  if (fd < 0) {
-    ERROR("ethstat plugin: Failed to open control socket: %s", STRERRNO);
-    return 1;
+/* add_to_ignorelist adds all string values of "ci" to "il". */
+static int add_to_ignorelist(ignorelist_t *il, const oconfig_item_t *ci) {
+  if (!check_oconfig_type_string(ci)) {
+    return EINVAL;
   }
 
-  struct ethtool_drvinfo drvinfo = {.cmd = ETHTOOL_GDRVINFO};
-
-  struct ifreq req = {.ifr_data = (void *)&drvinfo};
-
-  sstrncpy(req.ifr_name, device, sizeof(req.ifr_name));
-
-  status = ioctl(fd, SIOCETHTOOL, &req);
-  if (status < 0) {
-    close(fd);
-    ERROR("ethstat plugin: Failed to get driver information "
-          "from %s: %s",
-          device, STRERRNO);
-    return -1;
+  for (int i = 0; i < ci->values_num; i++) {
+    ignorelist_add(il, ci->values[i].value.string);
   }
-
-  n_stats = (size_t)drvinfo.n_stats;
-  if (n_stats < 1) {
-    close(fd);
-    ERROR("ethstat plugin: No stats available for %s", device);
-    return -1;
-  }
-
-  strings_size = sizeof(struct ethtool_gstrings) + (n_stats * ETH_GSTRING_LEN);
-  stats_size = sizeof(struct ethtool_stats) + (n_stats * sizeof(uint64_t));
-
-  strings = malloc(strings_size);
-  stats = malloc(stats_size);
-  if ((strings == NULL) || (stats == NULL)) {
-    close(fd);
-    sfree(strings);
-    sfree(stats);
-    ERROR("ethstat plugin: malloc failed.");
-    return -1;
-  }
-
-  strings->cmd = ETHTOOL_GSTRINGS;
-  strings->string_set = ETH_SS_STATS;
-  strings->len = n_stats;
-  req.ifr_data = (void *)strings;
-  status = ioctl(fd, SIOCETHTOOL, &req);
-  if (status < 0) {
-    close(fd);
-    free(strings);
-    free(stats);
-    ERROR("ethstat plugin: Cannot get strings from %s: %s", device, STRERRNO);
-    return -1;
-  }
-
-  stats->cmd = ETHTOOL_GSTATS;
-  stats->n_stats = n_stats;
-  req.ifr_data = (void *)stats;
-  status = ioctl(fd, SIOCETHTOOL, &req);
-  if (status < 0) {
-    close(fd);
-    free(strings);
-    free(stats);
-    ERROR("ethstat plugin: Reading statistics from %s failed: %s", device,
-          STRERRNO);
-    return -1;
-  }
-
-  for (size_t i = 0; i < n_stats; i++) {
-    char *stat_name;
-
-    stat_name = (char *)&strings->data[i * ETH_GSTRING_LEN];
-
-    /* Remove leading spaces in key name */
-    while (isspace((int)*stat_name))
-      stat_name++;
-    // if the metric is not on the ignorelist_ethtool, add its number to the
-    // list of read metrics
-    if (ignorelist_match(ignorelist_ethtool, stat_name) == 0) {
-      status = push(ethtool_metrics, i);
-      if (status != 0) {
-        ERROR("ethstat plugin: Unable to add item %s to list", stat_name);
-        return -1;
-      }
-    }
-  }
-
-  close(fd);
-  sfree(strings);
-  sfree(stats);
-
   return 0;
-};
+}
 
 static int ethstat_config(oconfig_item_t *ci) /* {{{ */
 {
   int ret;
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
+    interface_metrics_t *group = NULL;
+    if (interfaces_group_num > 0) {
+      group = &interface_metrics[interfaces_group_num - 1];
+    }
 
     if (strcasecmp("Interface", child->key) == 0) {
-      if (check_oconfig_type_string(child) == true) {
-        if (interface_metrics == NULL) {
-          interface_metrics =
-              (interface_metrics_t *)calloc(1, sizeof(*interface_metrics));
-          if (interface_metrics == NULL) {
-            ERROR("ethstat plugin: calloc failed.");
-            return -1;
-          }
-        } else {
-          interface_metrics_t *tmp;
-          tmp = realloc(interface_metrics,
-                        sizeof(*tmp) * (interfaces_group_num + 1));
-          if (tmp == NULL) {
-            ERROR("ethstat plugin: realloc failed.");
-            return -1;
-          }
-          interface_metrics = tmp;
-        }
-
-        ret = create_new_interfaces_group(
-            child, &interface_metrics[interfaces_group_num]);
-        if (ret != 0) {
-          ERROR("ethstat plugin: can't read interface config");
-          return ret;
-        }
+      if (!check_oconfig_type_string(child)) {
+        continue;
       }
 
-    } else if (strcasecmp("Map", child->key) == 0)
+      interface_metrics_t *tmp =
+          realloc(interface_metrics, sizeof(*tmp) * (interfaces_group_num + 1));
+      if (tmp == NULL) {
+        ERROR("ethstat plugin: realloc failed.");
+        return ENOMEM;
+      }
+      interface_metrics = tmp;
+
+      ret = create_new_interfaces_group(
+          child, &interface_metrics[interfaces_group_num]);
+      if (ret != 0) {
+        ERROR("ethstat plugin: can't read interface config");
+        return ret;
+      }
+    } else if (strcasecmp("Map", child->key) == 0) {
       ethstat_add_map(child);
-    else if (strcasecmp("MappedOnly", child->key) == 0) {
+    } else if (strcasecmp("MappedOnly", child->key) == 0) {
       ret = cf_util_get_boolean(child, &collect_mapped_only);
       if (ret != 0) {
         ERROR("ethstat plugin: Unable to set MappedOnly");
-        return 1;
+        return ret;
       }
     } else if (strcasecmp("EthtoolExcludeMetrics", child->key) == 0) {
-      if (interfaces_group_num > 0) {
-        if (check_oconfig_type_string(child) == true) {
-          for (int j = 0; j < child->values_num; j++) {
-            ignorelist_add(
-                interface_metrics[interfaces_group_num - 1].ignorelist_ethtool,
-                child->values[j].value.string);
-          }
-        }
-      } else {
+      if (group == NULL) {
         ERROR("ethstat plugin: Interface names must appear before adding "
               "EthtoolExcludeMetrics");
-        return 1;
+        return EINVAL;
       }
+      add_to_ignorelist(group->ignorelist_ethtool, child);
     } else if (strcasecmp("UseSysClassNet", child->key) == 0) {
-      if (interfaces_group_num > 0) {
-        ret = cf_util_get_boolean(
-            child,
-            &interface_metrics[interfaces_group_num - 1].use_sys_class_net);
-        if (ret != 0) {
-          ERROR("ethstat plugin: Unable to set UseSysClassNet");
-          return 1;
-        }
-      } else {
-        ERROR(
-            "Interface names must appear before adding EthtoolExcludeMetrics");
-        return 1;
+      if (group == NULL) {
+        ERROR("ethstat plugin: Interface names must appear before adding "
+              "UseSysClassNet");
+        return EINVAL;
+      }
+      ret = cf_util_get_boolean(child, &group->use_sys_class_net);
+      if (ret != 0) {
+        ERROR("ethstat plugin: Unable to set UseSysClassNet");
+        return ret;
       }
     } else if (strcasecmp("SysClassNetExcludeMetrics", child->key) == 0) {
-
-      if (interfaces_group_num > 0) {
-        if (check_oconfig_type_string(child) == true) {
-          ret = create_arrary_of_sysfs_readable_metrics(
-              child, &interface_metrics[interfaces_group_num - 1]);
-          if (ret != 0) {
-            ERROR("ethstat plugin: Unable to create metric reading list from "
-                  "sysfs");
-            return 1;
-          }
-        }
-      } else {
-        ERROR("Interface names must appear before adding "
+      if (group == NULL) {
+        ERROR("ethstat plugin: Interface names must appear before adding "
               "SysClassNetExcludeMetrics");
-        return 1;
+        return EINVAL;
       }
-    } else
+      add_to_ignorelist(group->ignorelist_sysfs, child);
+    } else {
       WARNING("ethstat plugin: The config option \"%s\" is unknown.",
               child->key);
-  }
-  for (int i = 0; i < interfaces_group_num; i++) {
-    for (int j = 0; j < interface_metrics[i].interfaces_num; j++) {
-      if (interface_metrics[i].use_sys_class_net == true) {
-        if (interface_metrics[i].sysfs_metrics[0] == NULL) {
-          // This mean use_sys_class_net is set to true, but
-          // SysClassNetExcludeMetrics is not used in config
-          ret = create_arrary_of_sysfs_readable_metrics(NULL,
-                                                        &interface_metrics[i]);
-          if (ret != 0) {
-            ERROR("ethstat plugin: Unable to create metric reading list "
-                  "from sysfs");
-            break;
-          }
-        }
-        add_readable_sysfs_metrics_to_ethtool_ignore_list(
-            &interface_metrics[i]);
-      }
-      complete_list_of_metrics_read_by_ethtool(
-          interface_metrics[i].interfaces[j],
-          interface_metrics[i].ignorelist_ethtool,
-          &interface_metrics[i].ethtool_metrics[j]);
     }
   }
+
   return 0;
 } /* }}} */
 
@@ -667,106 +375,129 @@ static void ethstat_submit_value(const char *device, const char *name,
   metric_family_metric_reset(&fam);
 }
 
-static int read_sysfs_metrics(char *device, char **sysfs_metrics,
-                              size_t sysfs_metrics_num) {
-
-  if (sysfs_metrics[0] == NULL) {
-    return 1;
-  }
-
-  FILE *fp;
-  int status;
-  char path_base[MAX_SIZE_PATH_TO_STAT];
-  char path_metric[MAX_SIZE_PATH_TO_STAT + MAX_SIZE_METRIC_NAME];
-  if (check_name(device, strlen(device)) != VALID_NAME) {
-    ERROR("ethstat plugin: Invalid interface name %s", device);
-    return 1;
-  };
-  status = ssnprintf(path_base, sizeof(path_base), "%s/class/net/%s%s",
-                     sys_dir(), device, STAT);
-  if ((status < 0) || (status >= sizeof(path_base))) {
-    ERROR("ethstat plugin: The interface name %s is illegal. Probably is too "
-          "long",
-          device);
-    return ENOMEM;
-  }
-
-  uint64_t buff;
-
-  for (int i = 0; i < sysfs_metrics_num; i++) {
-    status = ssnprintf(path_metric, sizeof(path_metric), "%s%s", path_base,
-                       sysfs_metrics[i]);
-    if ((status < 0) || (status >= sizeof(path_metric))) {
-      ERROR(
-          "ethstat plugin: The metric name %s is illegal. Probably is too long",
-          sysfs_metrics[i]);
-      return ENOMEM;
-    }
-
-    fp = fopen(path_metric, "r");
-    if (fp == NULL) {
-      ERROR("ethstat plugin: Can't open file %s", path_metric);
-    } else {
-      if (fscanf(fp, "%" PRIu64, &buff) != 0) {
-        ethstat_submit_value(device, sysfs_metrics[i], (counter_t)buff,
-                             SOURCE_SYSFS);
-      } else {
-        ERROR("ethstat plugin: Can't read metric from %s", path_metric);
-      };
-      fclose(fp);
+static bool string_in_array(char const *s, char **array, size_t array_len) {
+  for (size_t i = 0; i < array_len; i++) {
+    if (strcmp(s, array[i]) == 0) {
+      return true;
     }
   }
-  return 0;
+  return false;
 }
 
-static int ethstat_read_interface(char *device, node_t *ethtool_metrics) {
-  int fd;
-  struct ethtool_gstrings *strings;
-  struct ethtool_stats *stats;
-  size_t n_stats;
-  size_t strings_size;
-  size_t stats_size;
-  int status;
+/* read_sysfs_metrics reads all counters in the statistics directory of
+ * "device" and submits those that are not excluded by "ignorelist". The names
+ * of the submitted counters are appended to "ret_names", so that the same
+ * counter is not also submitted from ethtool. */
+static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
+                              char ***ret_names, size_t *ret_names_num) {
+  /* The interface name is used to build a path. */
+  if (check_name(device, strlen(device)) != VALID_NAME) {
+    ERROR("ethstat plugin: Invalid interface name %s", device);
+    return EINVAL;
+  }
 
-  fd = socket(AF_INET, SOCK_DGRAM, /* protocol = */ 0);
+  char path[PATH_MAX] = {0};
+  int status = statistics_dir(path, sizeof(path), device);
+  if (status != 0) {
+    ERROR("ethstat plugin: Building the path to the statistics directory of "
+          "the interface %s failed",
+          device);
+    return status;
+  }
+
+  DIR *dh = opendir(path);
+  if (dh == NULL) {
+    status = errno;
+    ERROR("ethstat plugin: opendir(\"%s\") failed: %s", path, STRERROR(status));
+    return status;
+  }
+
+  struct dirent *de = NULL;
+  while ((de = readdir(dh)) != NULL) {
+    if (de->d_type != DT_REG) {
+      continue;
+    }
+    if (check_name(de->d_name, strlen(de->d_name)) != VALID_NAME) {
+      continue;
+    }
+    if (ignorelist_match(ignorelist, de->d_name)) {
+      continue;
+    }
+
+    char file[PATH_MAX] = {0};
+    status = ssnprintf(file, sizeof(file), "%s/%s", path, de->d_name);
+    if ((status < 0) || ((size_t)status >= sizeof(file))) {
+      WARNING("ethstat plugin: Building the path to the \"%s\" metric failed.",
+              de->d_name);
+      continue;
+    }
+
+    value_t v = {.counter = 0};
+    status = parse_value_file(file, &v, METRIC_TYPE_COUNTER);
+    if (status != 0) {
+      WARNING("ethstat plugin: Reading \"%s\" failed.", file);
+      continue;
+    }
+
+    status = strarray_add(ret_names, ret_names_num, de->d_name);
+    if (status != 0) {
+      WARNING("ethstat plugin: strarray_add(\"%s\") failed: %s", de->d_name,
+              STRERROR(status));
+    }
+
+    ethstat_submit_value(device, de->d_name, v.counter, SOURCE_SYSFS);
+  }
+
+  closedir(dh);
+  return 0;
+} /* int read_sysfs_metrics */
+
+/* read_ethtool_metrics reads the driver statistics of "device" using ioctl(2)
+ * and submits those that are neither excluded by "ignorelist" nor listed in
+ * "exclude". */
+static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
+                                char **exclude, size_t exclude_num) {
+  int fd = socket(AF_INET, SOCK_DGRAM, /* protocol = */ 0);
   if (fd < 0) {
-    ERROR("ethstat plugin: Failed to open control socket: %s", STRERRNO);
-    return 1;
+    int status = errno;
+    ERROR("ethstat plugin: Failed to open control socket: %s",
+          STRERROR(status));
+    return status;
   }
 
   struct ethtool_drvinfo drvinfo = {.cmd = ETHTOOL_GDRVINFO};
-
   struct ifreq req = {.ifr_data = (void *)&drvinfo};
-
   sstrncpy(req.ifr_name, device, sizeof(req.ifr_name));
 
-  status = ioctl(fd, SIOCETHTOOL, &req);
+  int status = ioctl(fd, SIOCETHTOOL, &req);
   if (status < 0) {
+    status = errno;
     close(fd);
-    ERROR("ethstat plugin: Failed to get driver information "
-          "from %s: %s",
-          device, STRERRNO);
-    return -1;
+    ERROR("ethstat plugin: Failed to get driver information from %s: %s",
+          device, STRERROR(status));
+    return status;
   }
 
-  n_stats = (size_t)drvinfo.n_stats;
+  size_t n_stats = (size_t)drvinfo.n_stats;
   if (n_stats < 1) {
     close(fd);
     ERROR("ethstat plugin: No stats available for %s", device);
-    return -1;
+    return ENOENT;
   }
 
-  strings_size = sizeof(struct ethtool_gstrings) + (n_stats * ETH_GSTRING_LEN);
-  stats_size = sizeof(struct ethtool_stats) + (n_stats * sizeof(uint64_t));
+  size_t strings_size =
+      sizeof(struct ethtool_gstrings) + (n_stats * ETH_GSTRING_LEN);
+  size_t stats_size =
+      sizeof(struct ethtool_stats) + (n_stats * sizeof(uint64_t));
 
-  strings = malloc(strings_size);
-  stats = malloc(stats_size);
+  struct ethtool_gstrings *strings = calloc(1, strings_size);
+  struct ethtool_stats *stats = calloc(1, stats_size);
   if ((strings == NULL) || (stats == NULL)) {
     close(fd);
     sfree(strings);
     sfree(stats);
-    ERROR("ethstat plugin: malloc failed.");
-    return -1;
+    ERROR("ethstat plugin: calloc failed.");
+    return ENOMEM;
   }
 
   strings->cmd = ETHTOOL_GSTRINGS;
@@ -775,11 +506,13 @@ static int ethstat_read_interface(char *device, node_t *ethtool_metrics) {
   req.ifr_data = (void *)strings;
   status = ioctl(fd, SIOCETHTOOL, &req);
   if (status < 0) {
+    status = errno;
     close(fd);
-    free(strings);
-    free(stats);
-    ERROR("ethstat plugin: Cannot get strings from %s: %s", device, STRERRNO);
-    return -1;
+    sfree(strings);
+    sfree(stats);
+    ERROR("ethstat plugin: Cannot get strings from %s: %s", device,
+          STRERROR(status));
+    return status;
   }
 
   stats->cmd = ETHTOOL_GSTATS;
@@ -787,115 +520,97 @@ static int ethstat_read_interface(char *device, node_t *ethtool_metrics) {
   req.ifr_data = (void *)stats;
   status = ioctl(fd, SIOCETHTOOL, &req);
   if (status < 0) {
+    status = errno;
     close(fd);
-    free(strings);
-    free(stats);
+    sfree(strings);
+    sfree(stats);
     ERROR("ethstat plugin: Reading statistics from %s failed: %s", device,
-          STRERRNO);
-    return -1;
+          STRERROR(status));
+    return status;
   }
-  if (ethtool_metrics->val == -1) {
-    for (size_t i = 0; i < n_stats; i++) {
-      char *stat_name;
-
-      stat_name = (char *)&strings->data[i * ETH_GSTRING_LEN];
-      /* Remove leading spaces in key name */
-      while (isspace((int)*stat_name)) {
-        stat_name++;
-      }
-
-      ethstat_submit_value(device, stat_name, (counter_t)stats->data[i],
-                           SOURCE_ETH);
-    }
-  } else {
-    node_t *current = ethtool_metrics;
-
-    while (current != NULL) {
-      if (current->val < n_stats) {
-        char *stat_name;
-
-        stat_name = (void *)&strings->data[current->val * ETH_GSTRING_LEN];
-        /* Remove leading spaces in key name */
-        while (isspace((int)*stat_name)) {
-          stat_name++;
-        }
-        ethstat_submit_value(device, stat_name,
-                             (counter_t)stats->data[current->val], SOURCE_ETH);
-      }
-      current = current->next;
-    }
-  }
-
   close(fd);
+
+  for (size_t i = 0; i < n_stats; i++) {
+    /* The names are not null-terminated if they are ETH_GSTRING_LEN long. */
+    char name[ETH_GSTRING_LEN + 1] = {0};
+    memcpy(name, &strings->data[i * ETH_GSTRING_LEN], ETH_GSTRING_LEN);
+
+    /* Remove leading spaces in key name */
+    char *stat_name = name;
+    while (isspace((int)*stat_name)) {
+      stat_name++;
+    }
+
+    if (ignorelist_match(ignorelist, stat_name)) {
+      continue;
+    }
+    if (string_in_array(stat_name, exclude, exclude_num)) {
+      continue;
+    }
+
+    ethstat_submit_value(device, stat_name, (counter_t)stats->data[i],
+                         SOURCE_ETH);
+  }
+
   sfree(strings);
   sfree(stats);
   return 0;
-} /* }}} ethstat_read_interface */
+} /* int read_ethtool_metrics */
+
+/* ethstat_read_interface reads the counters of one interface. Counters that are
+ * available from both sources are only submitted from sysfs. */
+static void ethstat_read_interface(interface_metrics_t const *group,
+                                   char const *device) {
+  char **sysfs_names = NULL;
+  size_t sysfs_names_num = 0;
+
+  if (group->use_sys_class_net) {
+    read_sysfs_metrics(device, group->ignorelist_sysfs, &sysfs_names,
+                       &sysfs_names_num);
+  }
+
+  read_ethtool_metrics(device, group->ignorelist_ethtool, sysfs_names,
+                       sysfs_names_num);
+
+  strarray_free(sysfs_names, sysfs_names_num);
+} /* void ethstat_read_interface */
 
 static int ethstat_read(void) {
   if (interfaces_group_num == 0) {
-    WARNING("No interface added to read");
-  } else {
-    for (size_t i = 0; i < interfaces_group_num; i++) {
-      for (size_t j = 0; j < interface_metrics[i].interfaces_num; j++) {
-        ethstat_read_interface(interface_metrics[i].interfaces[j],
-                               interface_metrics[i].ethtool_metrics[j]);
-        if (interface_metrics[i].use_sys_class_net) {
-          read_sysfs_metrics(interface_metrics[i].interfaces[j],
-                             interface_metrics[i].sysfs_metrics,
-                             interface_metrics[i].sysfs_metrics_num);
-        }
-      }
+    WARNING("ethstat plugin: No interface added to read");
+    return 0;
+  }
+
+  for (size_t i = 0; i < interfaces_group_num; i++) {
+    interface_metrics_t const *group = &interface_metrics[i];
+    for (size_t j = 0; j < group->interfaces_num; j++) {
+      ethstat_read_interface(group, group->interfaces[j]);
     }
   }
   return 0;
-}
+} /* int ethstat_read */
 
 static int ethstat_shutdown(void) {
   void *key = NULL;
   void *value = NULL;
 
-  if (value_map == NULL)
-    return 0;
-
-  while (c_avl_pick(value_map, &key, &value) == 0) {
-    sfree(key);
-    sfree(value);
+  if (value_map != NULL) {
+    while (c_avl_pick(value_map, &key, &value) == 0) {
+      sfree(key);
+      sfree(value);
+    }
+    c_avl_destroy(value_map);
+    value_map = NULL;
   }
 
-  c_avl_destroy(value_map);
-  value_map = NULL;
-
-  for (int i = 0; i < interfaces_group_num; i++) {
-
-    for (int j = 0; j < interface_metrics[i].interfaces_num; j++) {
-
-      sfree(interface_metrics[i].interfaces[j]);
-
-      node_t *current = interface_metrics[i].ethtool_metrics[0];
-      while (current != NULL) {
-        node_t *to_remove = current;
-        current = current->next;
-        sfree(to_remove);
-      }
-      sfree(interface_metrics[i].ethtool_metrics);
-    }
-    sfree(interface_metrics[i].interfaces);
-
-    if (interface_metrics[i].ignorelist_sysfs != NULL) {
-      ignorelist_free(interface_metrics[i].ignorelist_sysfs);
-    }
-    if (interface_metrics[i].ignorelist_ethtool != NULL) {
-      ignorelist_free(interface_metrics[i].ignorelist_ethtool);
-    }
-
-    for (size_t j = 0; j < interface_metrics[i].sysfs_metrics_size; j++) {
-      sfree(interface_metrics[i].sysfs_metrics[j]);
-    }
-    sfree(interface_metrics[i].sysfs_metrics);
+  for (size_t i = 0; i < interfaces_group_num; i++) {
+    free_interfaces_group(&interface_metrics[i]);
   }
+  sfree(interface_metrics);
+  interfaces_group_num = 0;
+
   return 0;
-}
+} /* int ethstat_shutdown */
 
 void module_register(void) {
   plugin_register_complex_config("ethstat", ethstat_config);

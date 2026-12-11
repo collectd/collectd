@@ -3357,6 +3357,10 @@ Collect statistical information about interfaces I<Name>. All configuration
 options below, up to the next interface tag, will apply to all interfaces
 mentioned in this tag outside of mapping
 
+The available metrics are determined each time the plugin reads, so the
+interfaces don't need to exist when collectd starts, and metrics that appear
+later, for example after a driver update, are collected too.
+
 =item B<EthtoolExcludeMetrics> I<Name>
 
 List of metrics passed by ethtool that will not be collected by the plugin
