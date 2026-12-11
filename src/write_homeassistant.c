@@ -381,6 +381,26 @@ static int wha_format_entity_name(strbuf_t *b, wha_conf_t const *conf,
   return status;
 }
 
+/* Unit of measurement. A configured unit is used as it is. Otherwise, the unit
+ * of counters which are converted to a rate is made a per-second unit, e.g.
+ * "By" becomes "By/s". */
+static int wha_format_unit(strbuf_t *b, wha_conf_t const *conf,
+                           metric_t const *m) {
+  metric_family_t const *fam = m->family;
+  wha_metric_t const *metric = wha_lookup_metric(conf, fam);
+  if ((metric != NULL) && (metric->unit != NULL))
+    return strbuf_print(b, metric->unit);
+
+  if ((fam->unit == NULL) || (fam->unit[0] == 0))
+    return 0;
+
+  /* Only counters are converted to a rate, see uc_update_rate(). */
+  bool is_counter = (fam->type == METRIC_TYPE_COUNTER) ||
+                    (fam->type == METRIC_TYPE_COUNTER_FP);
+  bool is_rate = is_counter && conf->store_rates;
+  return strbuf_printf(b, "%s%s", fam->unit, is_rate ? "/s" : "");
+}
+
 static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
                                 metric_t const *m) {
   metric_family_t const *fam = m->family;
@@ -423,8 +443,6 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
 
   wha_metric_t const *metric = wha_lookup_metric(conf, fam);
   char const *device_class = (metric != NULL) ? metric->device_class : NULL;
-  char const *unit =
-      ((metric != NULL) && (metric->unit != NULL)) ? metric->unit : fam->unit;
 
   if (kind == WHA_KIND_BINARY) {
     if (status == 0)
@@ -440,11 +458,15 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
     if (status == 0)
       status = strbuf_printf(b, ",\"state_class\":\"%s\"", sc);
 
-    if ((status == 0) && (unit != NULL) && (unit[0] != 0)) {
+    strbuf_t unit = STRBUF_CREATE;
+    if (status == 0)
+      status = wha_format_unit(&unit, conf, m);
+    if ((status == 0) && (unit.ptr != NULL) && (unit.ptr[0] != 0)) {
       status = strbuf_print(b, ",\"unit_of_measurement\":");
       if (status == 0)
-        status = wha_buf_json_string(b, unit);
+        status = wha_buf_json_string(b, unit.ptr);
     }
+    STRBUF_DESTROY(unit);
   }
 
   if ((status == 0) && (device_class != NULL) && (device_class[0] != 0)) {
@@ -610,9 +632,11 @@ static void wha_on_disconnect(__attribute__((unused)) struct mosquitto *mosq,
  * known yet when the configuration is being read. */
 static int wha_set_local_names(wha_conf_t *conf) {
   /* The mqtt plugin defaults to the plain host name. A broker only allows one
-   * connection per client ID, so don't use the same one. */
+   * connection per client ID, so don't use the same one, and include the node
+   * name so that several nodes can use the same broker. */
   if (conf->client_id == NULL) {
-    conf->client_id = ssnprintf_alloc("collectd-ha-%s", hostname_g);
+    conf->client_id =
+        ssnprintf_alloc("collectd-ha-%s-%s", hostname_g, conf->name);
     if (conf->client_id == NULL)
       return ENOMEM;
   }
@@ -834,14 +858,14 @@ static int wha_announce(wha_conf_t *conf, metric_t const *m) {
     return ENOMEM;
   }
 
-  /* c_avl_insert returns a positive value if the key exists already. */
   pthread_mutex_lock(&conf->lock);
   status = c_avl_insert(conf->announced, key, /* value = */ NULL);
   pthread_mutex_unlock(&conf->lock);
   if (status != 0) {
     sfree(key);
     STRBUF_DESTROY(topic);
-    return (status > 0) ? 0 : ENOMEM;
+    /* EEXIST means the discovery message has been published already. */
+    return (status == EEXIST) ? 0 : status;
   }
 
   status = wha_format_discovery(&payload, conf, m);

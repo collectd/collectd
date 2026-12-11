@@ -11365,7 +11365,9 @@ TCP port of the MQTT broker. Defaults to C<1883>.
 
 =item B<ClientId> I<Id>
 
-Client identifier sent to the broker. Defaults to C<collectd-ha-E<lt>hostnameE<gt>>.
+Client identifier sent to the broker. Defaults to
+C<collectd-ha-E<lt>hostnameE<gt>-E<lt>nodeE<gt>>, I<node> being the name of the
+B<Node> block.
 
 =item B<User> I<Username>
 
@@ -11393,7 +11395,9 @@ C<homeassistant>.
 Controls whether counter metrics are converted to a rate before sending.
 Defaults to B<true>. Rates and gauge metrics are announced with the state class
 C<measurement>. Calculated rates are rounded to two decimal places unless
-configured otherwise (see B<AccuracyDecimals> below). If set to B<false>, raw
+configured otherwise (see B<AccuracyDecimals> below). The unit of a rate is the
+counter's unit per second, e.g. C<By/s>, unless set with B<Unit>. If set to
+B<false>, raw
 counter values are published as they are and announced with the state class
 C<total_increasing> (for monotonic counters) or C<total>.
 

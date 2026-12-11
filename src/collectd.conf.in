@@ -2052,13 +2052,13 @@
 #		CertificateKeyFile "/etc/ssl/client.pem"
 #		TLSProtocol "tlsv1.2"
 #		CipherSuite "ciphers"
-#		<Metric "collectd_connectivity_interface_status">
-#			Unit ""
-#			DeviceClass "connectivity"
-#			Binary true
+#		<Metric "system.network.io">
+#			Unit "B/s"
+#			DeviceClass "data_rate"
+#			Binary false
 #			AccuracyDecimals 0
-#			IDFormat "connectivity_%{interface}"
-#			EntityNameFormat "%{interface}"
+#			IDFormat "network_io_%{system.device}_%{network.io.direction}"
+#			EntityNameFormat "%{system.device} %{network.io.direction}"
 #		</Metric>
 #	</Node>
 #</Plugin>

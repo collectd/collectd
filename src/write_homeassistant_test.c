@@ -107,6 +107,19 @@ static metric_t m_link = {
     .interval = TIME_T_TO_CDTIME_T(10),
 };
 
+static metric_family_t fam_used = {
+    .name = "system.memory.usage",
+    .unit = "By",
+    .type = METRIC_TYPE_UP_DOWN,
+    .resource = {.ptr = res_host, .num = STATIC_ARRAY_SIZE(res_host)},
+};
+
+static metric_t m_used = {
+    .family = &fam_used,
+    .value = {.up_down = 4096},
+    .interval = TIME_T_TO_CDTIME_T(10),
+};
+
 static metric_family_t fam_rounded = {
     .name = "custom_rounded",
     .type = METRIC_TYPE_GAUGE,
@@ -204,6 +217,17 @@ DEF_TEST(discovery_payload) {
       "\"origin\":{\"name\":\"collectd\",\"sw_version\":\"" PACKAGE_VERSION
       "\",\"support_url\":\"https://collectd.org/\"}}",
       buf.ptr);
+
+  /* A counter converted to a rate gets a per-second unit. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_if));
+  OK(strstr(buf.ptr, "\"state_class\":\"measurement\"") != NULL);
+  OK(strstr(buf.ptr, "\"unit_of_measurement\":\"By/s\"") != NULL);
+
+  /* Up-down counters are not converted to a rate and keep their unit. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_used));
+  OK(strstr(buf.ptr, "\"unit_of_measurement\":\"By\"") != NULL);
 
   /* Connectivity binary sensor with custom name and ID format. */
   strbuf_reset(&buf);
