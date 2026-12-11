@@ -273,17 +273,23 @@ static void format_metric_family_name(strbuf_t *buf,
   strbuf_print(buf, name);
 
   unit_map_t const *unit = unit_map_lookup(pfam->unit);
+  strbuf_t suffix = STRBUF_CREATE;
+
   if (unit != NULL) {
-    /* e.g. ratio metric names may already end in "_ratio" */
-    if (!string_has_suffix(name, unit->prometheus)) {
-      strbuf_printf(buf, "_%s", unit->prometheus);
-    }
+    strbuf_printf(&suffix, "_%s", unit->prometheus);
   } else if (pfam->unit != NULL && pfam->unit[0] != '{') {
-    strbuf_print(buf, "_");
-    strbuf_print_restricted(buf, pfam->unit, VALID_NAME_CHARS, '_');
+    strbuf_print(&suffix, "_");
+    strbuf_print_restricted(&suffix, pfam->unit, VALID_NAME_CHARS, '_');
   }
 
-  if (IS_MONOTONIC(pfam->type)) {
+  /* e.g. ratio metric names may already end in "_ratio" */
+  if (!string_has_suffix(buf->ptr, suffix.ptr)) {
+    strbuf_print(buf, suffix.ptr);
+  }
+
+  STRBUF_DESTROY(suffix);
+
+  if (IS_MONOTONIC(pfam->type) && !string_has_suffix(buf->ptr, "_total")) {
     strbuf_print(buf, "_total");
   }
 }
