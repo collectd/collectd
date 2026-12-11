@@ -2341,6 +2341,22 @@ write_graphite_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 write_graphite_la_LIBADD = libformat_graphite.la libstrbuf.la
 endif
 
+if BUILD_PLUGIN_WRITE_HOMEASSISTANT
+pkglib_LTLIBRARIES += write_homeassistant.la
+write_homeassistant_la_SOURCES = src/write_homeassistant.c
+write_homeassistant_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
+write_homeassistant_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
+write_homeassistant_la_LIBADD = libstrbuf.la $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm
+
+test_plugin_write_homeassistant_SOURCES = src/write_homeassistant_test.c \
+	src/daemon/utils_subst.c
+test_plugin_write_homeassistant_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBMOSQUITTO_CPPFLAGS)
+test_plugin_write_homeassistant_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBMOSQUITTO_LDFLAGS)
+test_plugin_write_homeassistant_LDADD = liboconfig.la libplugin_mock.la libavltree.la libstrbuf.la $(BUILD_WITH_LIBMOSQUITTO_LIBS) -lm
+check_PROGRAMS += test_plugin_write_homeassistant
+TESTS += test_plugin_write_homeassistant
+endif
+
 if BUILD_PLUGIN_WRITE_HTTP
 pkglib_LTLIBRARIES += write_http.la
 write_http_la_SOURCES = \
