@@ -484,6 +484,7 @@ static void format_metric_families(strbuf_t *buf,
   }
 
   target_info(buf, families, families_num);
+  strset_add(seen, "target_info");
 
   for (size_t i = 0; i < families_num; i++) {
     prometheus_metric_family_t const *pfam = families[i];
