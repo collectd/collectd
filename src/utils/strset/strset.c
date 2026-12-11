@@ -134,15 +134,26 @@ size_t strset_size(strset_t const *set) {
   return set->num;
 }
 
-void strset_foreach(strset_t const *set, void (*cb)(char const *, void *),
-                    void *user_data) {
-  if ((set == NULL) || (cb == NULL)) {
-    return;
+int strset_foreach(strset_t const *set, int (*cb)(char const *, void *),
+                   void *user_data) {
+  if (cb == NULL) {
+    return EINVAL;
+  }
+  if (set == NULL) {
+    return 0;
   }
 
   for (size_t i = 0; i < set->num; i++) {
-    cb(set->ptr[i], user_data);
+    int status = cb(set->ptr[i], user_data);
+    if (status == STRSET_STOP) {
+      return 0;
+    }
+    if (status != 0) {
+      return status;
+    }
   }
+
+  return 0;
 }
 
 bool strset_remove(strset_t *set, char const *s) {
