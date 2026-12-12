@@ -279,11 +279,10 @@ static int do_loop(void) {
 
     cdtime_t now = cdtime();
     if (now >= wait_until) {
-      WARNING("Not sleeping because the next interval is "
+      WARNING("Sleeping only 2s because the next interval is "
               "%.3f seconds in the past!",
               CDTIME_T_TO_DOUBLE(now - wait_until));
-      wait_until = now + interval;
-      continue;
+      wait_until = now + DOUBLE_TO_CDTIME_T(2);
     }
 
     struct timespec ts_wait = CDTIME_T_TO_TIMESPEC(wait_until - now);
