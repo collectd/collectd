@@ -1,6 +1,7 @@
 /**
  * collectd - src/cpufreq.c
  * Copyright (C) 2005-2007  Peter Holik
+ * Copyright (C) 2024       Florian Forster
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the
@@ -18,12 +19,14 @@
  *
  * Authors:
  *   Peter Holik <peter at holik.at>
+ *   Florian Forster <octo at collectd.org>
  **/
 
-#include "collectd.h"
-
-#include "plugin.h"
+#include "daemon/collectd.h"
+#include "daemon/plugin.h"
 #include "utils/common/common.h"
+
+static char const *const cpu_logical_number = "cpu.logical_number";
 
 #if KERNEL_FREEBSD
 #include <sys/sysctl.h>
@@ -31,259 +34,128 @@
 #endif
 
 #if KERNEL_LINUX
-static int max_avail_freqs = 128; // default MAX_AVAIL_FREQS
+static bool cpu_is_online(char const *cpu_dir) {
+  // Check whether the CPU is online.
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/devices/system/cpu/%s/online", sys_dir(),
+            cpu_dir);
 
-static int num_cpu;
-
-struct cpu_data_t {
-  value_to_rate_state_t *time_state;
-} *cpu_data;
-
-/* Flags denoting capability of reporting CPU frequency statistics. */
-static bool report_p_stats = false;
-
-static void cpufreq_stats_init(void) {
-  cpu_data = calloc(num_cpu, sizeof(*cpu_data));
-  if (cpu_data == NULL)
-    return;
-
-  report_p_stats = true;
-
-  /* Check for stats module and disable if not present. */
-  for (int i = 0; i < num_cpu; i++) {
-    char filename[PATH_MAX];
-
-    snprintf(filename, sizeof(filename),
-             "%s/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state",
-             sys_dir(), i);
-    if (access(filename, R_OK)) {
-      NOTICE("cpufreq plugin: File %s not exists or no access. P-State "
-             "statistics will not be reported. Check if `cpufreq-stats' kernel "
-             "module is loaded.",
-             filename);
-      report_p_stats = false;
-      break;
-    } else {
-      /* Count the number of lines in the file content:
-       * /sys/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state */
-      FILE *fh = fopen(filename, "r");
-      if (fh == NULL) {
-        ERROR("cpufreq plugin: File %s not exists or no access.", filename);
-        break;
-      }
-      int state_count = 0;
-      char line[DATA_MAX_NAME_LEN] = {0};
-      while (fgets(line, sizeof(line), fh) != NULL) {
-        state_count++;
-      }
-      fclose(fh);
-
-      /* variable: max_avail_freqs, takes the maximum value of the actual
-       * statistics. */
-      max_avail_freqs =
-          state_count > max_avail_freqs ? state_count : max_avail_freqs;
-    }
-
-    snprintf(filename, sizeof(filename),
-             "%s/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", sys_dir(),
-             i);
-    if (access(filename, R_OK)) {
-      NOTICE("cpufreq plugin: File %s not exists or no access. P-State "
-             "statistics will not be reported. Check if `cpufreq-stats' kernel "
-             "module is loaded.",
-             filename);
-      report_p_stats = false;
-      break;
-    }
+  value_t v = {0};
+  int status = parse_value_file(path, &v, DS_TYPE_GAUGE);
+  if (status == ENOENT) {
+    // The CPU is not hot-pluggable, so we can assume it's online.
+    return true;
+  }
+  if (status != 0) {
+    WARNING("cpufreq plugin: parse_value_file(\"%s\") failed: %s", path,
+            STRERROR(status));
+    return false;
   }
 
-  for (int i = 0; i < num_cpu; i++) {
-    cpu_data[i].time_state =
-        calloc(max_avail_freqs, sizeof(value_to_rate_state_t));
-    if (cpu_data[i].time_state == NULL) {
-      ERROR("cpufreq plugin: time_state memory allocation failed. P-State "
-            "statistics will not be reported.");
-      report_p_stats = false;
-      return;
-    }
-  }
-
-  return;
-}
-#endif /* KERNEL_LINUX */
-
-static int cpufreq_init(void) {
-#if KERNEL_LINUX
-  char filename[PATH_MAX];
-
-  num_cpu = 0;
-
-  while (1) {
-    int status = snprintf(filename, sizeof(filename),
-                          "%s/devices/system/cpu/cpu%d/cpufreq/"
-                          "scaling_cur_freq",
-                          sys_dir(), num_cpu);
-    if ((status < 1) || ((unsigned int)status >= sizeof(filename)))
-      break;
-
-    if (access(filename, R_OK))
-      break;
-
-    num_cpu++;
-  }
-
-  INFO("cpufreq plugin: Found %d CPU%s", num_cpu, (num_cpu == 1) ? "" : "s");
-  cpufreq_stats_init();
-
-  if (num_cpu == 0)
-    plugin_unregister_read("cpufreq");
-#elif KERNEL_FREEBSD
-  char mib[] = "dev.cpu.0.freq";
-  int cpufreq;
-  size_t cf_len = sizeof(cpufreq);
-
-  if (sysctlbyname(mib, &cpufreq, &cf_len, NULL, 0) != 0) {
-    WARNING("cpufreq plugin: sysctl \"%s\" failed.", mib);
-    plugin_unregister_read("cpufreq");
-  }
-#endif
-
-  return 0;
-} /* int cpufreq_init */
-
-static void cpufreq_submit(int cpu_num, const char *type,
-                           const char *type_instance, value_t *value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = value;
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "cpufreq", sizeof(vl.plugin));
-  snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%i", cpu_num);
-  if (type != NULL)
-    sstrncpy(vl.type, type, sizeof(vl.type));
-  if (type_instance != NULL)
-    sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
+  return v.gauge != 0;
 }
 
-#if KERNEL_LINUX
-static void cpufreq_read_stats(int cpu) {
-  char filename[PATH_MAX];
-  /* Read total transitions for cpu frequency */
-  snprintf(filename, sizeof(filename),
-           "%s/devices/system/cpu/cpu%d/cpufreq/stats/total_trans", sys_dir(),
-           cpu);
-
-  value_t v;
-  if (parse_value_file(filename, &v, DS_TYPE_DERIVE) != 0) {
-    ERROR("cpufreq plugin: Reading \"%s\" failed.", filename);
-    return;
-  }
-  cpufreq_submit(cpu, "transitions", NULL, &v);
-
-  /* Determine percentage time in each state for cpu during previous
-   * interval. */
-  snprintf(filename, sizeof(filename),
-           "%s/devices/system/cpu/cpu%d/cpufreq/stats/time_in_state", sys_dir(),
-           cpu);
-
-  FILE *fh = fopen(filename, "r");
-  if (fh == NULL) {
-    ERROR("cpufreq plugin: Reading \"%s\" failed.", filename);
-    return;
-  }
-
-  int state_index = 0;
-  cdtime_t now = cdtime();
-  char buffer[DATA_MAX_NAME_LEN];
-
-  while (fgets(buffer, sizeof(buffer), fh) != NULL) {
-    unsigned int frequency;
-    unsigned long long time;
-
-    /*
-     * State time units is 10ms. To get rate of seconds per second
-     * we have to divide by 100. To get percents we have to multiply it
-     * by 100 back. So, just use parsed value directly.
-     */
-    if (!sscanf(buffer, "%u%llu", &frequency, &time)) {
-      ERROR("cpufreq plugin: Reading \"%s\" failed.", filename);
-      break;
-    }
-
-    char state[DATA_MAX_NAME_LEN];
-    snprintf(state, sizeof(state), "%u", frequency);
-
-    if (state_index >= max_avail_freqs) {
-      NOTICE("cpufreq plugin: Found too many frequency states (%d > %d). "
-             "Please open a bug report for "
-             "this.",
-             (state_index + 1), max_avail_freqs);
-      break;
-    }
-
-    gauge_t g;
-    if (value_to_rate(&g, (value_t){.derive = time}, DS_TYPE_DERIVE, now,
-                      &(cpu_data[cpu].time_state[state_index])) == 0) {
-      /*
-       * Due to some inaccuracy reported value can be a bit greatrer than 100.1.
-       * That produces gaps on charts.
-       */
-      if (g > 100.1)
-        g = 100.1;
-      cpufreq_submit(cpu, "percent", state, &(value_t){.gauge = g});
-    }
-    state_index++;
-  }
-  fclose(fh);
-}
-#endif /* KERNEL_LINUX */
-
-static int cpufreq_read(void) {
-#if KERNEL_LINUX
-  for (int cpu = 0; cpu < num_cpu; cpu++) {
-    char filename[PATH_MAX];
-    /* Read cpu frequency */
-    snprintf(filename, sizeof(filename),
-             "%s/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", sys_dir(),
-             cpu);
-
-    value_t v;
-    if (parse_value_file(filename, &v, DS_TYPE_GAUGE) != 0) {
-      WARNING("cpufreq plugin: Reading \"%s\" failed.", filename);
-      continue;
-    }
-
-    /* convert kHz to Hz */
-    v.gauge *= 1000.0;
-
-    cpufreq_submit(cpu, "cpufreq", NULL, &v);
-
-    if (report_p_stats)
-      cpufreq_read_stats(cpu);
-  }
-#elif KERNEL_FREEBSD
-  /* FreeBSD currently only has 1 freq setting.  See BUGS in cpufreq(4) */
-  char mib[] = "dev.cpu.0.freq";
-  int cpufreq;
-  size_t cf_len = sizeof(cpufreq);
-
-  if (sysctlbyname(mib, &cpufreq, &cf_len, NULL, 0) != 0) {
-    WARNING("cpufreq plugin: sysctl \"%s\" failed.", mib);
+static int cpufreq_walk_callback(char const *dir, char const *entry,
+                                 void *user_data) {
+  // Skip all entries that cannot match "cpu<num>".
+  if (strlen(entry) < 4 || strncmp("cpu", entry, strlen("cpu")) != 0) {
     return 0;
   }
 
-  value_t v;
-  /* convert Mhz to Hz */
-  v.gauge = cpufreq * 1000000.0;
+  metric_family_t *fam = user_data;
+  char const *logical_number = entry + strlen("cpu");
 
-  cpufreq_submit(0, "cpufreq", NULL, &v);
-#endif
+  // Verify that the logical number is a valid integer.
+  for (size_t i = 0; logical_number[i] != 0; i++) {
+    if (!isdigit((int)logical_number[i])) {
+      return 0;
+    }
+  }
+
+  if (!cpu_is_online(entry)) {
+    return 0;
+  }
+
+  char scaling_cur_freq[PATH_MAX];
+  ssnprintf(scaling_cur_freq, sizeof(scaling_cur_freq),
+            "%s/%s/cpufreq/scaling_cur_freq", dir, entry);
+
+  value_t v = {0};
+  int status = parse_value_file(scaling_cur_freq, &v, DS_TYPE_GAUGE);
+  if (status == ENOENT) {
+    // The CPU does not support frequency scaling, skip it.
+    return 0;
+  }
+  if (status != 0) {
+    WARNING("cpufreq plugin: parse_value_file(\"%s\") failed: %s",
+            scaling_cur_freq, STRERROR(status));
+    return 0;
+  }
+
+  /* convert kHz to Hz */
+  v.gauge *= 1000.0;
+
+  metric_family_append(fam, cpu_logical_number, logical_number, v, NULL);
+
   return 0;
+}
+
+static int cpufreq_read_linux(metric_family_t *fam) {
+  char system_cpu[PATH_MAX];
+  snprintf(system_cpu, sizeof(system_cpu), "%s/devices/system/cpu", sys_dir());
+
+  return walk_directory(system_cpu, cpufreq_walk_callback, fam,
+                        WALK_DIR_ONLY_DIRECTORIES);
+}
+
+#elif KERNEL_FREEBSD
+static int cpufreq_read_freebsd(metric_family_t *fam) {
+  long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+  if (nproc == -1) {
+    ERROR("cpufreq plugin: sysconf(_SC_NPROCESSORS_ONLN) failed: %s", STRERRNO);
+    return errno;
+  }
+
+  for (long i = 0; i < nproc; i++) {
+    char mib[64] = {0};
+    snprintf(mib, sizeof(mib), "dev.cpu.%ld.freq", i);
+
+    int mhz = 0;
+    size_t mhz_len = sizeof(mhz);
+    int err = sysctlbyname(mib, &mhz, &mhz_len, NULL, 0);
+    if (err) {
+      WARNING("cpufreq plugin: sysctl \"%s\" failed: %s", mib, STRERRNO);
+      continue;
+    }
+
+    value_t v = {.gauge = (gauge_t)mhz * 1e6};
+
+    char label_value[32] = {0};
+    snprintf(label_value, sizeof(label_value), "%ld", i);
+    metric_family_append(fam, cpu_logical_number, label_value, v, NULL);
+  }
+  return 0;
+}
+#endif
+
+static int cpufreq_read(void) {
+  metric_family_t fam = {
+      .name = "system.cpu.frequency",
+      .help = "Operating frequency of the logical CPU in Hertz.",
+      .unit = "Hz",
+      .type = METRIC_TYPE_GAUGE,
+  };
+
+#if KERNEL_LINUX
+  int err = cpufreq_read_linux(&fam);
+#elif KERNEL_FREEBSD
+  int err = cpufreq_read_freebsd(&fam);
+#endif
+  if (!err) {
+    err = plugin_dispatch_metric_family(&fam);
+  }
+  metric_family_metric_reset(&fam);
+  return err;
 } /* int cpufreq_read */
 
-void module_register(void) {
-  plugin_register_init("cpufreq", cpufreq_init);
-  plugin_register_read("cpufreq", cpufreq_read);
-}
+void module_register(void) { plugin_register_read("cpufreq", cpufreq_read); }

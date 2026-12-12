@@ -346,13 +346,26 @@ plugin reports, separate the parsing from the I/O and dispatching:
 See [`src/buddyinfo_test.c`](../src/buddyinfo_test.c) and
 [`src/cpu_test.c`](../src/cpu_test.c) for examples.
 
-### Step 9: Document the change
+### Step 9: Enable the plugin without compatibility mode
+
+`configure` disables plugins that still use the v5 API unless you pass
+`--enable-compatibility-mode`. Plugins that use the shim are listed in
+`configure.ac` in the `if test "x$enable_compatibility_mode" = "xno"` block,
+with the reason `"no (requires v5 compatibility mode)"`. Once the plugin no
+longer uses `value_list_t` or `plugin_dispatch_values()`, delete its line from
+that block. Otherwise the plugin is still not built by default.
+
+The CI build jobs pass `--enable-compatibility-mode`, and no CI job fails
+when a plugin is disabled, so CI won't catch a forgotten line. To check, run
+`./configure` without that option and confirm that the summary lists the
+plugin as `yes`.
+
+### Step 10: Document the change
 
 - Update the plugin's section in `src/collectd.conf.pod` for any renamed or
   added option.
-- Add a `ChangeLog:` line to your commit message and pull request. Name the
-  old and new metric names, because renamed metrics break existing dashboards
-  and alerts. See [CONTRIBUTING.md](CONTRIBUTING.md) for the format.
+- Add a `ChangeLog:` line to your commit message and pull request.
+- Name the old and new metric names in the PR description, because renamed metrics break existing dashboards and alerts. See [CONTRIBUTING.md](CONTRIBUTING.md) for the format.
 
 ## How to migrate a write plugin
 
@@ -472,6 +485,8 @@ Use this list to plan and review a migration:
       registered in `Makefile.am`.
 - [ ] `src/collectd.conf.pod` is updated.
 - [ ] The commit message has a `ChangeLog:` line that names renamed metrics.
+- [ ] The plugin is removed from the "requires v5 compatibility mode" list in
+      `configure.ac` and builds without `--enable-compatibility-mode`.
 - [ ] The code follows [AGENTS.md](../AGENTS.md): `static` functions,
       variables defined on first use, designated initializers, and
       `clang-format` formatting.

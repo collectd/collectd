@@ -7380,7 +7380,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_ceph="no (requires v5 compatibility mode)"
 	plugin_connectivity="no (requires v5 compatibility mode)"
 	plugin_conntrack="no (requires v5 compatibility mode)"
-	plugin_cpufreq="no (requires v5 compatibility mode)"
 	plugin_curl="no (requires v5 compatibility mode)"
 	plugin_curl_json="no (requires v5 compatibility mode)"
 	plugin_dbi="no (requires v5 compatibility mode)"
