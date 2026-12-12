@@ -757,20 +757,6 @@ static int disk_read(void) {
   char *fields[32];
   static unsigned int poll_count = 0;
 
-  counter_t read_sectors = 0;
-  counter_t write_sectors = 0;
-
-  counter_t read_ops = 0;
-  counter_t read_merged = 0;
-  counter_t read_time_ms = 0;
-  counter_t write_ops = 0;
-  counter_t write_merged = 0;
-  counter_t write_time_ms = 0;
-  gauge_t in_progress = NAN;
-  counter_t io_time_ms = 0;
-  counter_t weighted_time_ms = 0;
-  gauge_t io_time_rate_ms = NAN; // unit: ms/s
-
   diskstats_t *ds, *pre_ds;
 
   char proc_diskstats[PATH_MAX] = {0};
@@ -790,6 +776,22 @@ static int disk_read(void) {
       continue;
 
     char *disk_name = fields[2];
+
+    /* Partitions only report some of the fields. Reset all counters so that
+     * values from the previous line are not reported for this one. */
+    counter_t read_sectors = 0;
+    counter_t write_sectors = 0;
+
+    counter_t read_ops = 0;
+    counter_t read_merged = 0;
+    counter_t read_time_ms = 0;
+    counter_t write_ops = 0;
+    counter_t write_merged = 0;
+    counter_t write_time_ms = 0;
+    gauge_t in_progress = NAN;
+    counter_t io_time_ms = 0;
+    counter_t weighted_time_ms = 0;
+    gauge_t io_time_rate_ms = NAN; // unit: ms/s
 
     for (ds = disklist, pre_ds = disklist; ds != NULL;
          pre_ds = ds, ds = ds->next)
@@ -849,8 +851,9 @@ static int disk_read(void) {
       ds->write_sectors = write_sectors;
     }
 
-    value_to_rate(&io_time_rate_ms, (value_t){.counter = io_time_ms},
-                  DS_TYPE_COUNTER, cdtime(), &ds->io_time_state);
+    if (numfields >= 14)
+      value_to_rate(&io_time_rate_ms, (value_t){.counter = io_time_ms},
+                    DS_TYPE_COUNTER, cdtime(), &ds->io_time_state);
 
     ds->poll_count = poll_count;
 
