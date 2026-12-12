@@ -585,10 +585,11 @@ static void *plugin_read_thread(void __attribute__((unused)) * args) {
 
     /* Check, if `rf_next_read' is in the past. */
     if (rf->rf_next_read < now) {
-      /* `rf_next_read' is in the past. Insert `now'
+      /* `rf_next_read' is in the past. Insert `now'+2s
        * so this value doesn't trail off into the
        * past too much. */
-      rf->rf_next_read = now;
+      rf->rf_next_read = now + DOUBLE_TO_CDTIME_T(2);
+      DEBUG("plugin_read_thread: Next read is in the past. Adjusted to now+2s");
     }
 
     DEBUG("plugin_read_thread: Next read of the `%s' plugin at %.3f.",
