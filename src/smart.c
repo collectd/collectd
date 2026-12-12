@@ -44,7 +44,6 @@
 #include <sys/capability.h>
 #endif
 
-#define O_RDWR 02
 #define NVME_SMART_CDW10(numdl) (((((numdl) >> 2) - 1) << 16) | 0x00000002)
 #define SHIFT_BYTE_LEFT 256
 #define PLUGIN_NAME "smart"
@@ -298,7 +297,7 @@ static void smart_nvme_submit_16b(char const *name, __u8 *raw) {
 static int get_vendor_id(const char *dev, char const *name) {
   nvme_buffer_t buffer = {0};
 
-  int fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open failed with %s\n", strerror(errno));
     return fd;
@@ -327,7 +326,7 @@ static int smart_read_nvme_disk(const char *dev, char const *name) {
   nvme_buffer_t buffer = {0};
   int fd, status;
 
-  fd = open(dev, O_RDWR);
+  fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open failed with %s\n", strerror(errno));
     return fd;
@@ -406,7 +405,7 @@ static int smart_read_nvme_disk(const char *dev, char const *name) {
 static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
   nvme_buffer_t buffer = {0};
 
-  int fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open failed with %s\n", strerror(errno));
     return fd;
