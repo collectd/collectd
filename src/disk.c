@@ -80,6 +80,10 @@ static char const *const direction_label = "disk.io.direction";
 
 static char const *const read_direction = "read";
 static char const *const write_direction = "write";
+#if KERNEL_LINUX
+static char const *const discard_direction = "discard";
+static char const *const flush_direction = "flush";
+#endif
 
 #if (MAC_OS_X_VERSION_MIN_REQUIRED < 120000) // Before macOS 12 Monterey
 #define IOMainPort IOMasterPort
@@ -101,9 +105,11 @@ typedef struct diskstats {
 
   counter_t read_sectors;
   counter_t write_sectors;
+  counter_t discard_sectors;
 
   counter_t read_bytes;
   counter_t write_bytes;
+  counter_t discard_bytes;
 
   value_to_rate_state_t io_time_state;
 
@@ -788,6 +794,12 @@ static int disk_read(void) {
     counter_t write_ops = 0;
     counter_t write_merged = 0;
     counter_t write_time_ms = 0;
+    counter_t discard_sectors = 0;
+    counter_t discard_ops = 0;
+    counter_t discard_merged = 0;
+    counter_t discard_time_ms = 0;
+    counter_t flush_ops = 0;
+    counter_t flush_time_ms = 0;
     gauge_t in_progress = NAN;
     counter_t io_time_ms = 0;
     counter_t weighted_time_ms = 0;
@@ -836,6 +848,20 @@ static int disk_read(void) {
 
       io_time_ms = parse_counter(fields[12]);
       weighted_time_ms = parse_counter(fields[13]);
+
+      /* Kernel 4.18+ */
+      if (numfields >= 18) {
+        discard_ops = parse_counter(fields[14]);
+        discard_merged = parse_counter(fields[15]);
+        discard_sectors = parse_counter(fields[16]);
+        discard_time_ms = parse_counter(fields[17]);
+      }
+
+      /* Kernel 5.5+ */
+      if (numfields >= 20) {
+        flush_ops = parse_counter(fields[18]);
+        flush_time_ms = parse_counter(fields[19]);
+      }
     }
 
     /* Scale the "sectors" counters to bytes. */
@@ -844,11 +870,15 @@ static int disk_read(void) {
           counter_diff(ds->read_sectors, read_sectors);
       counter_t diff_write_sectors =
           counter_diff(ds->write_sectors, write_sectors);
+      counter_t diff_discard_sectors =
+          counter_diff(ds->discard_sectors, discard_sectors);
 
       ds->read_bytes += 512 * diff_read_sectors;
       ds->write_bytes += 512 * diff_write_sectors;
+      ds->discard_bytes += 512 * diff_discard_sectors;
       ds->read_sectors = read_sectors;
       ds->write_sectors = write_sectors;
+      ds->discard_sectors = discard_sectors;
     }
 
     if (numfields >= 14)
@@ -914,6 +944,26 @@ static int disk_read(void) {
                            (value_t){.counter = (counter_t)read_merged}, &m);
       metric_family_append(&fam_merged, direction_label, write_direction,
                            (value_t){.counter = (counter_t)write_merged}, &m);
+    }
+
+    if (discard_ops != 0) {
+      metric_family_append(&fam_io, direction_label, discard_direction,
+                           (value_t){.counter = ds->discard_bytes}, &m);
+      metric_family_append(&fam_ops, direction_label, discard_direction,
+                           (value_t){.counter = discard_ops}, &m);
+      metric_family_append(
+          &fam_ops_time, direction_label, discard_direction,
+          (value_t){.counter_fp = ((double)discard_time_ms) / 1000}, &m);
+      metric_family_append(&fam_merged, direction_label, discard_direction,
+                           (value_t){.counter = discard_merged}, &m);
+    }
+
+    if (flush_ops != 0) {
+      metric_family_append(&fam_ops, direction_label, flush_direction,
+                           (value_t){.counter = flush_ops}, &m);
+      metric_family_append(
+          &fam_ops_time, direction_label, flush_direction,
+          (value_t){.counter_fp = ((double)flush_time_ms) / 1000}, &m);
     }
 
     if (!isnan(in_progress)) {
