@@ -73,9 +73,17 @@ jobs:
       run: make -j$(nproc) -sk CFLAGS="${CFLAGS} -Werror=strict-prototypes"
     - name: Run make check
       run: |
-        set +e
-        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes"
-        echo "$?" >make-check.status
+        status=0
+        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes" || status=$?
+        echo "${status}" >make-check.status
+        if [[ ${status} -ne 0 ]]; then
+          if [[ -e test-suite.log ]]; then
+            cat test-suite.log
+          else
+            echo "test-suite.log does not exist." >&2
+          fi
+        fi
+        exit "${status}"
       continue-on-error: true
     - name: Upload log files
       uses: actions/upload-artifact@v4
@@ -137,9 +145,17 @@ jobs:
       run: make -j$(nproc) -sk CFLAGS="${CFLAGS} -Werror=strict-prototypes"
     - name: Run make check
       run: |
-        set +e
-        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes"
-        echo "$?" >make-check.status
+        status=0
+        make $MAKEFLAGS check CFLAGS="${CFLAGS} -Werror=strict-prototypes" || status=$?
+        echo "${status}" >make-check.status
+        if [[ ${status} -ne 0 ]]; then
+          if [[ -e test-suite.log ]]; then
+            cat test-suite.log
+          else
+            echo "test-suite.log does not exist." >&2
+          fi
+        fi
+        exit "${status}"
       continue-on-error: true
     - name: Upload log files
       uses: actions/upload-artifact@v4

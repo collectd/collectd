@@ -9148,12 +9148,36 @@ function properly.
 =head2 Plugin C<smart>
 
 The C<smart> plugin collects SMART information from physical
-disks. Values collectd include temperature, power cycle count, poweron
-time and bad sectors. Also, all SMART attributes are collected along
-with the normalized current value, the worst value, the threshold and
-a human readable value. The plugin can also collect SMART attributes
+disks. Values collected include temperature, power cycle count, power on
+time and bad sectors. Also, the normalized current value of all SMART
+attributes is collected. The plugin can also collect SMART attributes
 for NVMe disks (present in accordance with NVMe 1.4 spec) and Additional
 SMART Attributes from Intel® NVMe disks.
+
+Metric names follow the OpenTelemetry semantic conventions for physical disks,
+e.g. C<hw.physical_disk.smart> and C<hw.temperature>, where such a convention
+exists. Each metric identifies the disk with the following labels:
+
+=over 4
+
+=item C<hw.id>
+
+The disk's kernel name, e.g. C<sda> or C<nvme0n1>. If B<UseSerial> is enabled,
+the disk's serial number is used instead, see below.
+
+=item C<hw.name>
+
+The disk's kernel name, e.g. C<sda> or C<nvme0n1>.
+
+=item C<hw.serial_number>
+
+The disk's serial number, if available.
+
+=item C<hw.model>, C<hw.vendor>
+
+The disk's model and vendor as reported by udev, if available.
+
+=back
 
 Using the following two options you can ignore some disks or configure the
 collection only of specific disks.
@@ -9162,10 +9186,12 @@ collection only of specific disks.
 
 =item B<Disk> I<Name>
 
-Select the disk I<Name>. Whether it is collected or ignored depends on the
-B<IgnoreSelected> setting, see below. As with other plugins that use the
-daemon's ignorelist functionality, a string that starts and ends with a slash
-is interpreted as a regular expression. Examples:
+Select the disk I<Name>. I<Name> is matched against the disk's kernel name
+(e.g. C<sda>), i.e. the C<hw.name> label, regardless of the B<UseSerial>
+setting. Whether it is collected or ignored depends on the B<IgnoreSelected>
+setting, see below. As with other plugins that use the daemon's ignorelist
+functionality, a string that starts and ends with a slash is interpreted as a
+regular expression. Examples:
 
   Disk "sdd"
   Disk "/hda[34]/"
@@ -9193,10 +9219,12 @@ for newer idle states in the ATA spec.
 =item B<UseSerial> B<true>|B<false>
 
 A disk's kernel name (e.g., sda) can change from one boot to the next. If this
-option is enabled, the C<smart> plugin will use the disk's serial number (e.g.,
-HGST_HUH728080ALE600_2EJ8VH8X) instead of the kernel name as the key for
-storing data. This ensures that the data for a given disk will be kept together
-even if the kernel name changes.
+option is enabled, the C<smart> plugin will set the C<hw.id> label to the disk's
+serial number (e.g., HGST_HUH728080ALE600_2EJ8VH8X) instead of the kernel name.
+This ensures that the data for a given disk will be kept together even if the
+kernel name changes. Disks without a serial number keep using the kernel name.
+The C<hw.name> and C<hw.serial_number> labels are always set, regardless of this
+option. Defaults to B<false>.
 
 =back
 
