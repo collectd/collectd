@@ -44,7 +44,6 @@
 #include <sys/capability.h>
 #endif
 
-#define O_RDWR 02
 #define NVME_SMART_CDW10(numdl) (((((numdl) >> 2) - 1) << 16) | 0x00000002)
 #define NVME_MSG_PAD 4096
 
@@ -477,7 +476,7 @@ static void smart_append_kelvin(metric_family_t *fam, metric_t const *templ,
 static int get_vendor_id(const char *dev) {
   nvme_buffer_t buffer = {0};
 
-  int fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open(\"%s\") failed: %s", dev, STRERRNO);
     return fd;
@@ -505,7 +504,7 @@ static int smart_read_nvme_disk(const char *dev, smart_disk_t const *disk,
                                 metric_family_t *fams) {
   nvme_buffer_t buffer = {0};
 
-  int fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open(\"%s\") failed: %s", dev, STRERRNO);
     return fd;
@@ -668,7 +667,7 @@ static int smart_read_nvme_disk(const char *dev, smart_disk_t const *disk,
 
 static int smart_read_nvme_intel_disk(const char *dev, smart_disk_t const *disk,
                                       metric_family_t *fams) {
-  int fd = open(dev, O_RDWR);
+  int fd = open(dev, O_RDONLY);
   if (fd < 0) {
     ERROR(PLUGIN_NAME ": open(\"%s\") failed: %s", dev, STRERRNO);
     return fd;
