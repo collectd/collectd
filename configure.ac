@@ -599,7 +599,7 @@ AC_CHECK_HEADERS([sys/swap.h vm/anon.h],
 AC_CHECK_HEADERS([sys/loadavg.h utmp.h utmpx.h])
 
 AC_CHECK_MEMBER([struct taskstats.thrashing_delay_total], 
-    AC_DEFINE([HAVE_TASKSTATS_DELAY_TRASHING], [1], [Taskstats version 9]),
+    AC_DEFINE([HAVE_TASKSTATS_DELAY_THRASHING], [1], [Taskstats version 9]),
     [],
     [[
       #include <linux/taskstats.h>
