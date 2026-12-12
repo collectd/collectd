@@ -672,6 +672,11 @@ static int cgroups_read(void) {
     ERROR("cgroups plugin: Unable to read any cgroup mount point: neither a v1 "
           "mount point with the \"cpuacct\" option, nor a v2 mount point were "
           "found and read successfully.");
+
+    for (size_t i = 0; i < STATIC_ARRAY_SIZE(fams); i++) {
+      metric_family_metric_reset(fams[i]);
+    }
+
     return ENOENT;
   }
 
