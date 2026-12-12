@@ -159,7 +159,7 @@ typedef struct {
 static usage_t usage = {0};
 
 static char const *const label_state = "system.cpu.state";
-static char const *const label_number = "system.cpu.logical_number";
+static char const *const label_number = "cpu.logical_number";
 
 #ifdef PROCESSOR_CPU_LOAD_INFO
 static mach_port_t port_host;
