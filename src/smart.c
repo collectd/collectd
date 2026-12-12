@@ -57,10 +57,13 @@
  * libnvme and guarantees that controller transfers never exceed buffer bounds.
  */
 typedef union {
+  /* "raw" must be the first member: GCC >= 15 zeroes only the first member of a
+   * union when "{0}" is used for initialization, the remaining bytes are not
+   * initialized. */
+  uint8_t raw[NVME_MSG_PAD];
   __le16 vid;
   union nvme_smart_log smart_log;
   struct nvme_additional_smart_log additional_smart_log;
-  uint8_t raw[NVME_MSG_PAD];
 } nvme_buffer_t;
 struct nvme_admin_cmd {
   __u8 opcode;
