@@ -1640,21 +1640,86 @@ Specifies the path to the UNIX admin socket of the ceph daemon.
 
 =head2 Plugin C<cgroups>
 
-This plugin collects the CPU user/system time for each I<cgroup> by reading the
-F<cpuacct.stat> files in the first cpuacct-mountpoint (typically
-F</sys/fs/cgroup/cpu.cpuacct> on machines using systemd).
-
-The times are reported in seconds as the counter metric C<container.cpu.time>.
-The C<cgroup.name> label holds the name of the cgroup and the C<cpu.mode> label
-is either C<user> or C<system>.
+This plugin collects CPU and memory usage for each I<cgroup>. It supports both
+cgroup versions:
 
 =over 4
 
-=item B<CGroup> I<Directory>
+=item cgroup v1
 
-Select I<cgroup> based on the name. Whether only matching I<cgroups> are
-collected or if they are ignored is controlled by the B<IgnoreSelected> option;
-see below.
+The plugin reads the F<cpuacct.stat> files in the first mount point with the
+C<cpuacct> controller (typically F</sys/fs/cgroup/cpu,cpuacct>). Only cgroups
+exactly two levels below the mount point, such as
+F<system.slice/sshd.service>, are read.
+
+=item cgroup v2
+
+The plugin walks the entire hierarchy below each C<cgroup2> mount point
+(typically F</sys/fs/cgroup>) and reads the F<cpu.stat> and F<memory.current>
+files of each cgroup. The root cgroup is skipped. F<memory.current> only exists
+in cgroups whose parent has the C<memory> controller enabled.
+
+=back
+
+The following metrics are reported:
+
+=over 4
+
+=item C<cgroup.cpu.time>
+
+Counter of the CPU time used by the tasks in a cgroup, in seconds. The
+C<cpu.mode> label is either C<user> or C<system>.
+
+=item C<cgroup.memory.usage>
+
+Current memory usage of a cgroup in bytes, including the page cache, read from
+F<memory.current>. Only reported for cgroup v2.
+
+=item C<cgroup.memory.rss>
+
+Anonymous memory used by a cgroup in bytes, such as heap and stack, read from
+the C<anon> field of F<memory.stat>. Page cache and shared memory (e.g. tmpfs)
+are not included. Only reported for cgroup v2.
+
+=item C<cgroup.memory.working_set>
+
+Memory usage minus inactive file-backed memory (the C<inactive_file> field of
+F<memory.stat>), in bytes. The kernel can reclaim inactive file-backed memory
+easily. Only reported for cgroup v2.
+
+=item C<cgroup.memory.available>
+
+The cgroup's memory limit (F<memory.max>) minus its working set, in bytes. Only
+the cgroup's own limit is used; limits of parent cgroups are not taken into
+account. Not reported for cgroups without a memory limit. Only reported for
+cgroup v2.
+
+=back
+
+All metrics have the C<cgroup.name> label, which holds the last component of the
+cgroup's path, e.g. C<sshd.service>. Metrics from cgroup v2 also have the
+C<cgroup.path> label, which holds the path from the root of the hierarchy, e.g.
+C</system.slice/sshd.service>.
+
+A cgroup's values include those of all cgroups below it. Summing the values of
+nested cgroups counts the same resources several times. On systems that mount
+both cgroup v1 and cgroup v2, such as systemd's "hybrid" mode, both are read
+and CPU time may be reported twice.
+
+=over 4
+
+=item B<CGroup> I<Name>|I<Path>
+
+Select I<cgroups> to collect. For cgroup v1, the value is matched against the
+cgroup's name, e.g. C<sshd.service>; for cgroup v2, it is matched against the
+cgroup's path from the root of the hierarchy, e.g.
+C</system.slice/sshd.service>. Regular expressions are useful to select cgroups
+at any level, for example:
+
+  CGroup "/^/system\\.slice/docker-[0-9a-f]+\\.scope$/"
+
+Whether only matching I<cgroups> are collected or if they are ignored is
+controlled by the B<IgnoreSelected> option; see below.
 
 See F</"IGNORELISTS"> for details.
 

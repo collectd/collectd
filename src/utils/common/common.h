@@ -384,6 +384,8 @@ int notification_init(notification_t *n, int severity, const char *message,
 /* WALK_DIR_RECURSIVELY descends into subdirectories instead of passing them to
  * the callback. */
 #define WALK_DIR_RECURSIVELY (1U << 1)
+/* WALK_DIR_ONLY_DIRECTORIES passes only directories to the callback. */
+#define WALK_DIR_ONLY_DIRECTORIES (1U << 2)
 
 /* dirwalk_callback_f receives the containing directory and the entry's name;
  * returning non-zero marks the entry as failed. */
@@ -393,7 +395,10 @@ typedef int (*dirwalk_callback_f)(const char *dirname, const char *filename,
  * Entries whose name starts with a dot are skipped unless "opts" includes
  * WALK_DIR_INCLUDE_HIDDEN. With WALK_DIR_RECURSIVELY, subdirectories are walked
  * instead of being passed to the callback; symbolic links are not followed and
- * subdirectories that disappear during the walk are skipped silently.
+ * subdirectories that disappear during the walk are skipped silently. With
+ * WALK_DIR_ONLY_DIRECTORIES, only directories are passed to the callback; when
+ * combined with WALK_DIR_RECURSIVELY, each directory is passed to the callback
+ * before it is walked, even if the callback fails.
  * Returns zero on success, an errno value if "dir" cannot be opened, and -1 if
  * no entry succeeded and at least one failed. */
 int walk_directory(const char *dir, dirwalk_callback_f callback,

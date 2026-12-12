@@ -1181,37 +1181,66 @@ static bool_with_err_t is_directory(struct dirent const *ent,
 
 #define WALK_DIR_IS_RECURSIVE_CALL (1U << 31)
 
-/* walk_directory_recurse recurses into subdirectories. Returns true if handled,
- * false if not handled. */
-static bool_with_err_t walk_directory_recurse(char const *dir,
-                                              dirwalk_callback_f callback,
-                                              void *user_data,
-                                              unsigned int opts,
-                                              struct dirent const *ent) {
-  if ((opts & WALK_DIR_RECURSIVELY) == 0) {
-    return (bool_with_err_t){.value = false};
+/* walk_directory_entry handles a single directory entry and returns zero on
+ * success or an error otherwise. Sets "skipped" to true if the entry vanished
+ * or was neither passed to the callback nor walked. */
+static int walk_directory_entry(char const *dir, struct dirent const *ent,
+                                dirwalk_callback_f callback, void *user_data,
+                                unsigned int opts, bool *skipped) {
+  bool need_type = opts & (WALK_DIR_RECURSIVELY | WALK_DIR_ONLY_DIRECTORIES);
+  if (!need_type) {
+    return (*callback)(dir, ent->d_name, user_data);
   }
 
   bool_with_err_t is_dir = is_directory(ent, dir);
+  if (is_dir.err == ENOENT) {
+    *skipped = true;
+    return 0;
+  } else if (is_dir.err != 0) {
+    P_ERROR("walk_directory(\"%s\"): Determining the type of \"%s\" failed: "
+            "%s",
+            dir, ent->d_name, STRERROR(is_dir.err));
+    return is_dir.err;
+  }
+
   if (!is_dir.value) {
-    return is_dir;
+    if (opts & WALK_DIR_ONLY_DIRECTORIES) {
+      *skipped = true;
+      return 0;
+    }
+    return (*callback)(dir, ent->d_name, user_data);
+  }
+
+  if ((opts & WALK_DIR_RECURSIVELY) == 0) {
+    return (*callback)(dir, ent->d_name, user_data);
   }
 
   char subdir[PATH_MAX] = {0};
   int status = ssnprintf(subdir, sizeof(subdir), "%s/%s", dir, ent->d_name);
-  if (status < 0) {
-    return (bool_with_err_t){.err = EINVAL};
+  if (status < 0 || (size_t)status >= sizeof(subdir)) {
+    P_ERROR("walk_directory(\"%s\"): Path of \"%s\" is too long.", dir,
+            ent->d_name);
+    return ENAMETOOLONG;
   }
-  if ((size_t)status >= sizeof(subdir)) {
-    return (bool_with_err_t){.err = ENAMETOOLONG};
+
+  /* A failing callback does not prevent walking the subdirectory. */
+  int callback_status = 0;
+  if (opts & WALK_DIR_ONLY_DIRECTORIES) {
+    callback_status = (*callback)(dir, ent->d_name, user_data);
   }
 
   status = walk_directory(subdir, callback, user_data,
                           opts | WALK_DIR_IS_RECURSIVE_CALL);
-  return (bool_with_err_t){
-      .value = true,
-      .err = status,
-  };
+  if (status == ENOENT) {
+    /* The directory vanished. Only count the entry if the callback was
+     * called. */
+    *skipped = (opts & WALK_DIR_ONLY_DIRECTORIES) == 0;
+    return callback_status;
+  } else if (status != 0) {
+    return status;
+  }
+
+  return callback_status;
 }
 
 int walk_directory(const char *dir, dirwalk_callback_f callback,
@@ -1239,39 +1268,17 @@ int walk_directory(const char *dir, dirwalk_callback_f callback,
     if (opts & WALK_DIR_INCLUDE_HIDDEN) {
       if ((strcmp(".", ent->d_name) == 0) || (strcmp("..", ent->d_name) == 0))
         continue;
-    } else /* if (!include_hidden) */
-    {
-      if (ent->d_name[0] == '.')
-        continue;
-    }
-
-    bool_with_err_t handled =
-        walk_directory_recurse(dir, callback, user_data, opts, ent);
-    /* Ignore errors when recursing into directories that no longer exist. */
-    if (handled.err == ENOENT) {
+    } else if (ent->d_name[0] == '.') {
       continue;
     }
 
-    if (handled.value) {
-      /* value = true, err != 0 means the recursive "walk_directory" call
-       * returned a non-zero status code. */
-      if (handled.err != 0) {
-        failure++;
-      } else {
-        success++;
-      }
+    bool skipped = false;
+    int status =
+        walk_directory_entry(dir, ent, callback, user_data, opts, &skipped);
+    if (skipped) {
       continue;
     }
 
-    if (handled.err != 0) {
-      P_ERROR(
-          "walk_directory(\"%s\"): recursively walking into \"%s\" failed: %s",
-          dir, ent->d_name, STRERROR(handled.err));
-      failure++;
-      continue;
-    }
-
-    int status = (*callback)(dir, ent->d_name, user_data);
     if (status != 0)
       failure++;
     else

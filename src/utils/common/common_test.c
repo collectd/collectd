@@ -858,6 +858,22 @@ DEF_TEST(walk_directory) {
           .opts = WALK_DIR_RECURSIVELY | WALK_DIR_INCLUDE_HIDDEN,
           .want = ".hidden,a,link,sub/.hidsub/c,sub/b",
       },
+      {
+          .name = "only directories",
+          .opts = WALK_DIR_ONLY_DIRECTORIES,
+          .want = "sub",
+      },
+      {
+          .name = "only directories, recursively",
+          .opts = WALK_DIR_ONLY_DIRECTORIES | WALK_DIR_RECURSIVELY,
+          .want = "sub",
+      },
+      {
+          .name = "only directories, recursively, include hidden",
+          .opts = WALK_DIR_ONLY_DIRECTORIES | WALK_DIR_RECURSIVELY |
+                  WALK_DIR_INCLUDE_HIDDEN,
+          .want = "sub,sub/.hidsub",
+      },
   };
 
   int ret = 0;
@@ -898,6 +914,26 @@ DEF_TEST(walk_directory) {
   } else {
     printf("ok %i - walk_directory() with failing callback = -1\n",
            ++check_count__);
+  }
+
+  /* With WALK_DIR_ONLY_DIRECTORIES, a failing callback does not prevent walking
+   * the subdirectory. */
+  res = (walk_result_t){.root = root, .callback_status = -1};
+  status = walk_directory(root, walk_collect, &res,
+                          WALK_DIR_ONLY_DIRECTORIES | WALK_DIR_RECURSIVELY |
+                              WALK_DIR_INCLUDE_HIDDEN);
+  char got[1024];
+  walk_result_join(&res, got, sizeof(got));
+  walk_result_reset(&res);
+  if (status != -1 || strcmp("sub,sub/.hidsub", got) != 0) {
+    printf("not ok %i - walk_directory() with failing directory callback = %d, "
+           "\"%s\", want -1, \"sub,sub/.hidsub\"\n",
+           ++check_count__, status, got);
+    ret = -1;
+  } else {
+    printf("ok %i - walk_directory() with failing directory callback = -1, "
+           "\"%s\"\n",
+           ++check_count__, got);
   }
 
   /* A missing root directory is an error, even when walking recursively. */
