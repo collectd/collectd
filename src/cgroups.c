@@ -531,8 +531,10 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
 }
 
 static int cgroups_read_v2(cgroups_v2_ctx_t *ctx, char const *mnt) {
-  int status = walk_directory(mnt, cgroups_v2_callback, ctx,
-                              WALK_DIR_RECURSIVELY | WALK_DIR_ONLY_DIRECTORIES);
+  unsigned int opts = WALK_DIR_RECURSIVELY | WALK_DIR_ONLY_DIRECTORIES |
+                      WALK_DIR_INCLUDE_HIDDEN;
+
+  int status = walk_directory(mnt, cgroups_v2_callback, ctx, opts);
   if (status != 0) {
     ERROR("cgroups plugin: walk_directory(\"%s\") failed", mnt);
     return status;
@@ -645,8 +647,6 @@ static int cgroups_read(void) {
 
       cgroup_v1_found = true;
     } else if (strcmp(mnt->type, "cgroup2") == 0) {
-      cgroup_v2_found++;
-
       cgroups_v2_ctx_t ctx = {
           .path_prefix = mnt->dir,
           .fam_cpu = &fam_cpu,
@@ -661,15 +661,17 @@ static int cgroups_read(void) {
         /* Already logged. */
         continue;
       }
+
+      cgroup_v2_found++;
     }
   }
 
   cu_mount_freelist(mnt_list);
 
   if (!cgroup_v1_found && cgroup_v2_found == 0) {
-    WARNING(
-        "cgroups plugin: Unable to find cgroup mount-point: neither a v1 mount "
-        "point with the \"cpuacct\" option, nor a v2 mount point were found.");
+    ERROR("cgroups plugin: Unable to read any cgroup mount point: neither a v1 "
+          "mount point with the \"cpuacct\" option, nor a v2 mount point were "
+          "found and read successfully.");
     return ENOENT;
   }
 
