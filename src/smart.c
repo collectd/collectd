@@ -439,9 +439,8 @@ static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
       int48_to_double(buffer.additional_smart_log.program_fail_cnt.raw));
   smart_submit(name, "nvme_erase_fail_count", "norm",
                (double)buffer.additional_smart_log.erase_fail_cnt.norm);
-  smart_submit(
-      name, "nvme_erase_fail_count", "raw",
-      int48_to_double(buffer.additional_smart_log.program_fail_cnt.raw));
+  smart_submit(name, "nvme_erase_fail_count", "raw",
+               int48_to_double(buffer.additional_smart_log.erase_fail_cnt.raw));
   smart_submit(name, "nvme_wear_leveling", "norm",
                (double)buffer.additional_smart_log.wear_leveling_cnt.norm);
   smart_submit(
@@ -502,10 +501,10 @@ static int smart_read_nvme_intel_disk(const char *dev, char const *name) {
       name, "nvme_pll_lock_loss_count", "raw",
       int48_to_double(buffer.additional_smart_log.pll_lock_loss_cnt.raw));
   smart_submit(name, "nvme_nand_bytes_written", "norm",
-               (double)buffer.additional_smart_log.host_bytes_written.norm);
+               (double)buffer.additional_smart_log.nand_bytes_written.norm);
   smart_submit(
       name, "nvme_nand_bytes_written", "raw",
-      int48_to_double(buffer.additional_smart_log.host_bytes_written.raw));
+      int48_to_double(buffer.additional_smart_log.nand_bytes_written.raw));
   smart_submit(name, "nvme_host_bytes_written", "norm",
                (double)buffer.additional_smart_log.host_bytes_written.norm);
   smart_submit(
