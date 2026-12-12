@@ -26,39 +26,86 @@
 #include "daemon/plugin.h"
 #include "utils/common/common.h"
 
+static char const *const cpu_logical_number = "cpu.logical_number";
+
 #if KERNEL_FREEBSD
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #endif
 
 #if KERNEL_LINUX
-static int cpufreq_read_linux(metric_family_t *fam) {
-  long nproc = sysconf(_SC_NPROCESSORS_ONLN);
-  if (nproc == -1) {
-    ERROR("cpufreq plugin: sysconf(_SC_NPROCESSORS_ONLN) failed: %s", STRERRNO);
-    return errno;
+static bool cpu_is_online(char const *cpu_dir) {
+  // Check whether the CPU is online.
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/devices/system/cpu/%s/online", sys_dir(),
+            cpu_dir);
+
+  value_t v = {0};
+  int status = parse_value_file(path, &v, DS_TYPE_GAUGE);
+  if (status == ENOENT) {
+    // The CPU is not hot-pluggable, so we can assume it's online.
+    return true;
+  }
+  if (status != 0) {
+    WARNING("cpufreq plugin: parse_value_file(\"%s\") failed: %s", path,
+            STRERROR(status));
+    return false;
   }
 
-  for (long i = 0; i < nproc; i++) {
-    char filename[PATH_MAX] = {0};
-    snprintf(filename, sizeof(filename),
-             "%s/devices/system/cpu/cpu%ld/cpufreq/scaling_cur_freq", sys_dir(),
-             i);
+  return v.gauge != 0;
+}
 
-    value_t v = {0};
-    if (parse_value_file(filename, &v, DS_TYPE_GAUGE) != 0) {
-      WARNING("cpufreq plugin: Reading \"%s\" failed.", filename);
-      continue;
+static int cpufreq_walk_callback(char const *dir, char const *entry,
+                                 void *user_data) {
+  // Skip all entries that cannot match "cpu<num>".
+  if (strlen(entry) < 4 || strncmp("cpu", entry, strlen("cpu")) != 0) {
+    return 0;
+  }
+
+  metric_family_t *fam = user_data;
+  char const *logical_number = entry + strlen("cpu");
+
+  // Verify that the logical number is a valid integer.
+  for (size_t i = 0; logical_number[i] != 0; i++) {
+    if (!isdigit((int)logical_number[i])) {
+      return 0;
     }
-
-    /* convert kHz to Hz */
-    v.gauge *= 1000.0;
-
-    char label_value[32] = {0};
-    snprintf(label_value, sizeof(label_value), "%ld", i);
-    metric_family_append(fam, "cpu.logical_number", label_value, v, NULL);
   }
+
+  if (!cpu_is_online(entry)) {
+    return 0;
+  }
+
+  char scaling_cur_freq[PATH_MAX];
+  ssnprintf(scaling_cur_freq, sizeof(scaling_cur_freq),
+            "%s/%s/cpufreq/scaling_cur_freq", dir, entry);
+
+  value_t v = {0};
+  int status = parse_value_file(scaling_cur_freq, &v, DS_TYPE_GAUGE);
+  if (status == ENOENT) {
+    // The CPU does not support frequency scaling, skip it.
+    return 0;
+  }
+  if (status != 0) {
+    WARNING("cpufreq plugin: parse_value_file(\"%s\") failed: %s",
+            scaling_cur_freq, STRERROR(status));
+    return 0;
+  }
+
+  /* convert kHz to Hz */
+  v.gauge *= 1000.0;
+
+  metric_family_append(fam, cpu_logical_number, logical_number, v, NULL);
+
   return 0;
+}
+
+static int cpufreq_read_linux(metric_family_t *fam) {
+  char system_cpu[PATH_MAX];
+  snprintf(system_cpu, sizeof(system_cpu), "%s/devices/system/cpu", sys_dir());
+
+  return walk_directory(system_cpu, cpufreq_walk_callback, fam,
+                        WALK_DIR_ONLY_DIRECTORIES);
 }
 
 #elif KERNEL_FREEBSD
@@ -81,10 +128,11 @@ static int cpufreq_read_freebsd(metric_family_t *fam) {
       continue;
     }
 
+    value_t v = {.gauge = (gauge_t)mhz * 1e6};
+
     char label_value[32] = {0};
     snprintf(label_value, sizeof(label_value), "%ld", i);
-    metric_family_append(fam, "cpu.logical_number", label_value,
-                         (value_t){.gauge = ((gauge_t)mhz) * 1e6}, NULL);
+    metric_family_append(fam, cpu_logical_number, label_value, v, NULL);
   }
   return 0;
 }
