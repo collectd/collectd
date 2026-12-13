@@ -369,7 +369,7 @@ static int dispatch_resource(oconfig_item_t *ci) {
       char const *key = child->values[0].value.string;
 
       strbuf_t value = STRBUF_CREATE;
-      int status = format_config_value(&value, ci->values[1]);
+      int status = format_config_value(&value, child->values[1]);
       if (status != 0) {
         STRBUF_DESTROY(value);
         return status;
@@ -509,6 +509,8 @@ static int dispatch_block(oconfig_item_t *ci) {
     return dispatch_loadplugin(ci);
   else if (strcasecmp(ci->key, "Plugin") == 0)
     return dispatch_block_plugin(ci);
+  else if (strcasecmp(ci->key, "Resource") == 0)
+    return dispatch_resource(ci);
   else if (strcasecmp(ci->key, "Chain") == 0)
     return fc_configure(ci);
 

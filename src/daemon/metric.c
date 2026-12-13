@@ -112,18 +112,26 @@ char const *label_set_get(label_set_t labels, char const *name) {
   return l->value;
 }
 
+/* label_validate returns EINVAL unless "name" is a non-empty, valid UTF-8
+ * string and "value" is either NULL or valid UTF-8. */
+static int label_validate(char const *name, char const *value) {
+  if ((name == NULL) || (strlen(name) == 0) || !utf8_valid(name)) {
+    return EINVAL;
+  }
+  if ((value != NULL) && !utf8_valid(value)) {
+    return EINVAL;
+  }
+  return 0;
+}
+
 int label_set_add(label_set_t *labels, char const *name, char const *value) {
-  if ((labels == NULL) || (name == NULL) || (value == NULL)) {
+  if ((labels == NULL) || (value == NULL)) {
     return EINVAL;
   }
 
-  size_t name_len = strlen(name);
-  if (name_len == 0) {
-    return EINVAL;
-  }
-
-  if (!utf8_valid(name) || !utf8_valid(value)) {
-    return EINVAL;
+  int status = label_validate(name, value);
+  if (status != 0) {
+    return status;
   }
 
   if (label_set_get(*labels, name) != NULL) {
@@ -190,8 +198,13 @@ static int label_set_delete(label_set_t *labels, label_pair_t *elem) {
 }
 
 int label_set_update(label_set_t *labels, char const *name, char const *value) {
-  if ((labels == NULL) || (name == NULL)) {
+  if (labels == NULL) {
     return EINVAL;
+  }
+
+  int status = label_validate(name, value);
+  if (status != 0) {
+    return status;
   }
 
   label_pair_t *label = label_set_lookup(labels, name);

@@ -162,6 +162,7 @@ check_PROGRAMS = \
 	test_meta_data \
 	test_metric \
 	test_daemon_cache \
+	test_daemon_configfile \
 	test_utils_avltree \
 	test_utils_cmds \
 	test_utils_heap \
@@ -364,6 +365,9 @@ endif
 
 test_daemon_cache_SOURCES = src/daemon/utils_cache_test.c
 test_daemon_cache_LDADD = libplugin_mock.la
+
+test_daemon_configfile_SOURCES = src/daemon/configfile_test.c
+test_daemon_configfile_LDADD = libplugin_mock.la
 
 test_common_SOURCES = \
 	src/utils/common/common_test.c \
