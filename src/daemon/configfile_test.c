@@ -58,6 +58,11 @@ DEF_TEST(resource_attribute) {
                                 "\"production\"\n"
                                 "  Attribute \"test.number\" 42\n"
                                 "  Attribute \"test.boolean\" true\n"
+                                "  Attribute \"service.name\" \"my-service\"\n"
+                                "  Attribute \"test.overwrite\" \"first\"\n"
+                                "  Attribute \"test.overwrite\" \"second\"\n"
+                                "  Attribute \"test.delete\" \"value\"\n"
+                                "  Attribute \"test.delete\" \"\"\n"
                                 "</Resource>\n"));
 
   int status = cf_read(path);
@@ -69,6 +74,9 @@ DEF_TEST(resource_attribute) {
                 label_set_get(resource, "deployment.environment.name"));
   EXPECT_EQ_STR("42", label_set_get(resource, "test.number"));
   EXPECT_EQ_STR("true", label_set_get(resource, "test.boolean"));
+  EXPECT_EQ_STR("my-service", label_set_get(resource, "service.name"));
+  EXPECT_EQ_STR("second", label_set_get(resource, "test.overwrite"));
+  EXPECT_EQ_STR(NULL, label_set_get(resource, "test.delete"));
 
   return 0;
 }

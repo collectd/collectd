@@ -34,8 +34,9 @@
  * "type". Returns ENOENT if type is not known. */
 int resource_attributes_init(char const *type);
 
-/* resource_attribute_update adds a gobal resource attribute. If an
- * attribute of the same name already exists, it is overwritten. */
+/* resource_attribute_update adds a global resource attribute. If an
+ * attribute of the same name already exists, it is overwritten. If "value" is
+ * NULL or the empty string, the attribute is removed. */
 int resource_attribute_update(char const *key, char const *value);
 
 label_set_t default_resource_attributes(void);

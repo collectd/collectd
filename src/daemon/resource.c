@@ -141,7 +141,7 @@ int resource_attributes_init(char const *type) {
 
 int resource_attribute_update(char const *key, char const *value) {
   resource_host_init();
-  return label_set_add(&default_resource, key, value);
+  return label_set_update(&default_resource, key, value);
 }
 
 label_set_t default_resource_attributes(void) {
