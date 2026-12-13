@@ -30,8 +30,11 @@ directory.
 
 =item B<-t>
 
-Test the configuration only. The program immediately exits after parsing the
-config file. A return code not equal to zero indicates an error.
+Test the configuration only. The program reads the config file, loads the
+configured plugins and passes their configuration to them, changes to the
+B<BaseDir> and then exits without collecting any values. A return code not
+equal to zero indicates an error. Like a normal start, this creates the
+B<BaseDir> if it does not exist, unless B<-B> is given.
 
 =item B<-T>
 
