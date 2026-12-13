@@ -156,6 +156,32 @@ DEF_TEST(metric_label_set) {
           .label_value = "bar",
           .want_err = EINVAL,
       },
+      {
+          .name = "Add a label with invalid UTF-8",
+          .label_name = "a",
+          .label_value = "\xff",
+          .want_err = EINVAL,
+      },
+      {
+          .name = "Change a label to invalid UTF-8",
+          .state =
+              {
+                  .ptr =
+                      (label_pair_t[]){
+                          {"a", "1"},
+                      },
+                  .num = 1,
+              },
+          .label_name = "a",
+          .label_value = "\xff",
+          .want_err = EINVAL,
+      },
+      {
+          .name = "Name with invalid UTF-8",
+          .label_name = "\xff",
+          .label_value = "bar",
+          .want_err = EINVAL,
+      },
   };
 
   for (size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++) {
