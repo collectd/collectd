@@ -49,6 +49,10 @@ static int write_config(char *path, char const *content) {
 }
 
 DEF_TEST(resource_attribute) {
+  /* Keep the resource attributes independent of the environment. */
+  unsetenv("OTEL_RESOURCE_ATTRIBUTES");
+  unsetenv("OTEL_SERVICE_NAME");
+
   char path[] = "/tmp/collectd_configfile_test.XXXXXX";
   CHECK_ZERO(write_config(path, "TypesDB \"/dev/null\"\n"
                                 "<Resource \"Host\">\n"
@@ -69,7 +73,11 @@ DEF_TEST(resource_attribute) {
   unlink(path);
   EXPECT_EQ_INT(0, status);
 
+  /* The resource is empty until it is finalized. */
+  EXPECT_EQ_INT(0, default_resource_attributes().num);
+
   hostname_set("example.com");
+  CHECK_ZERO(resource_attributes_finalize());
 
   label_set_t resource = default_resource_attributes();
   EXPECT_EQ_STR("production",
@@ -81,6 +89,9 @@ DEF_TEST(resource_attribute) {
   EXPECT_EQ_STR(NULL, label_set_get(resource, "test.delete"));
   EXPECT_EQ_STR("example.com", label_set_get(resource, "host.name"));
   EXPECT_EQ_STR(NULL, label_set_get(resource, "host.id"));
+
+  /* Attributes can no longer be changed once finalized. */
+  EXPECT_EQ_INT(EBUSY, resource_attribute_update("too.late", "value"));
 
   return 0;
 }

@@ -32,17 +32,24 @@
 
 /* resource_attributes_init selects the default resource attributes depending
  * on "type". Returns ENOENT if type is not known. The defaults are populated
- * by the first call to default_resource_attributes(). */
+ * by resource_attributes_finalize(). */
 int resource_attributes_init(char const *type);
 
 /* resource_attribute_update configures a global resource attribute. It is
  * applied on top of the default attributes, overwriting an attribute of the
  * same name. If "value" is NULL or the empty string, the attribute is removed.
- * Must be called before the first call to default_resource_attributes(). */
+ * Returns EBUSY after resource_attributes_finalize() has been called. */
 int resource_attribute_update(char const *key, char const *value);
 
-/* default_resource_attributes returns the global resource attributes. The
- * first call builds them, so it must happen after "hostname_g" has been set. */
+/* resource_attributes_finalize builds the global resource attributes from the
+ * defaults and the configured attributes. It must be called after the
+ * configuration has been read and "hostname_g" has been set. If a configured
+ * attribute cannot be applied, an error is returned and the resource
+ * attributes stay empty. Calling it again has no effect. */
+int resource_attributes_finalize(void);
+
+/* default_resource_attributes returns the global resource attributes. Before
+ * resource_attributes_finalize() succeeds, the returned set is empty. */
 label_set_t default_resource_attributes(void);
 
 #endif

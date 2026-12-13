@@ -37,7 +37,10 @@ static label_pair_t *configured_attributes;
 static size_t configured_attributes_num;
 static bool resource_is_generic = false;
 
-static pthread_once_t default_resource_once = PTHREAD_ONCE_INIT;
+/* default_resource is empty until resource_attributes_finalize() builds it.
+ * After that it is never modified again. */
+static pthread_mutex_t default_resource_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool default_resource_finalized = false;
 static label_set_t default_resource;
 
 static void otel_service_name(void) {
@@ -113,31 +116,6 @@ static int machine_id(void) {
   return ENOENT;
 }
 
-/* default_resource_init builds the default resource. It runs once, on the
- * first call to default_resource_attributes(), so that "hostname_g" has been
- * set by the time the "Host" defaults are populated. */
-static void default_resource_init(void) {
-  otel_service_name();
-  otel_resource_attributes();
-  if (!resource_is_generic) {
-    host_name();
-    machine_id();
-  }
-
-  for (size_t i = 0; i < configured_attributes_num; i++) {
-    label_pair_t *attr = configured_attributes + i;
-    int status = label_set_update(&default_resource, attr->name, attr->value);
-    if (status != 0) {
-      ERROR("resource: Setting the \"%s\" attribute failed: %s", attr->name,
-            STRERROR(status));
-    }
-    free(attr->name);
-    free(attr->value);
-  }
-  sfree(configured_attributes);
-  configured_attributes_num = 0;
-}
-
 int resource_attributes_init(char const *type) {
   if (strcasecmp("Host", type) == 0) {
     resource_is_generic = false;
@@ -153,6 +131,16 @@ int resource_attributes_init(char const *type) {
 int resource_attribute_update(char const *key, char const *value) {
   if ((key == NULL) || (strlen(key) == 0)) {
     return EINVAL;
+  }
+
+  pthread_mutex_lock(&default_resource_lock);
+  bool finalized = default_resource_finalized;
+  pthread_mutex_unlock(&default_resource_lock);
+  if (finalized) {
+    ERROR("resource: Unable to set the \"%s\" attribute: the resource "
+          "attributes have already been finalized.",
+          key);
+    return EBUSY;
   }
 
   label_pair_t *tmp =
@@ -178,7 +166,53 @@ int resource_attribute_update(char const *key, char const *value) {
   return 0;
 }
 
+static void configured_attributes_reset(void) {
+  for (size_t i = 0; i < configured_attributes_num; i++) {
+    free(configured_attributes[i].name);
+    free(configured_attributes[i].value);
+  }
+  sfree(configured_attributes);
+  configured_attributes_num = 0;
+}
+
+int resource_attributes_finalize(void) {
+  pthread_mutex_lock(&default_resource_lock);
+  if (default_resource_finalized) {
+    pthread_mutex_unlock(&default_resource_lock);
+    return 0;
+  }
+
+  otel_service_name();
+  otel_resource_attributes();
+  if (!resource_is_generic) {
+    host_name();
+    machine_id();
+  }
+
+  int status = 0;
+  for (size_t i = 0; i < configured_attributes_num; i++) {
+    label_pair_t *attr = configured_attributes + i;
+    status = label_set_update(&default_resource, attr->name, attr->value);
+    if (status != 0) {
+      ERROR("resource: Setting the \"%s\" attribute failed: %s", attr->name,
+            STRERROR(status));
+      break;
+    }
+  }
+  configured_attributes_reset();
+
+  if (status != 0) {
+    label_set_reset(&default_resource);
+  } else {
+    default_resource_finalized = true;
+  }
+  pthread_mutex_unlock(&default_resource_lock);
+  return status;
+}
+
 label_set_t default_resource_attributes(void) {
-  pthread_once(&default_resource_once, default_resource_init);
-  return default_resource;
+  pthread_mutex_lock(&default_resource_lock);
+  label_set_t ret = default_resource;
+  pthread_mutex_unlock(&default_resource_lock);
+  return ret;
 }

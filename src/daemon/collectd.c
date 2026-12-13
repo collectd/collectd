@@ -30,6 +30,7 @@
 #include "cmd.h"
 #include "configfile.h"
 #include "plugin.h"
+#include "resource.h"
 #include "utils/common/common.h"
 
 #include <netdb.h>
@@ -135,6 +136,9 @@ static int init_global_variables(void) {
   if (init_hostname() != 0)
     return -1;
   DEBUG("hostname_g = %s;", hostname_g);
+
+  if (resource_attributes_finalize() != 0)
+    return -1;
 
   return 0;
 } /* int init_global_variables */
