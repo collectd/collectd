@@ -11323,11 +11323,39 @@ doesn't disappear periodically.
 =head2 Plugin C<write_homeassistant>
 
 The I<write_homeassistant> plugin publishes metrics to an MQTT broker in the
-format expected by Home Assistant's MQTT discovery. Each host (taken from the
-C<host.name> resource attribute, falling back to the local hostname) becomes a
+format expected by Home Assistant's MQTT discovery. Each resource becomes a
 device and each metric becomes a sensor (or binary sensor) under that device,
 announced with a retained discovery message and updated on a state topic of its
 own.
+
+The device is named after the C<service.name> resource attribute, followed by
+C<service.instance.id> if that is set. If the service has not been named, i.e.
+C<service.name> is unset or starts with C<unknown_service>, the C<host.name>
+resource attribute is used, falling back to the local hostname. For metrics
+collected by collectd itself, the device is therefore the host.
+
+Devices and sensors are identified by a I<node ID> and an I<object ID>:
+
+=over 4
+
+=item *
+
+The node ID is the name of the device, followed by a hash of the resource
+attributes which identify it: C<service.namespace>, C<service.name>,
+C<service.instance.id>, C<host.id> and C<host.name>. Other resource attributes,
+such as C<service.version>, do not change the node ID.
+
+=item *
+
+The object ID is the name of the metric family, followed by a hash of that name
+and of the metric's labels.
+
+=back
+
+Characters which Home Assistant does not accept in IDs are replaced with
+underscores, e.g. C<host_example_com_51fb4844> and
+C<system_network_io_0123456789abcdef>. Home Assistant keeps the settings of
+devices and entities, e.g. their names and areas, by these IDs.
 
 B<Synopsis:>
 
@@ -11382,8 +11410,8 @@ MQTT quality of service level. Defaults to B<0>.
 =item B<Prefix> I<Prefix>
 
 Topic prefix for state and availability topics. State topics are formatted as
-C<E<lt>PrefixE<gt>/E<lt>hostE<gt>/E<lt>metricE<gt>[/E<lt>label_valuesE<gt>...]>.
-Defaults to C<collectd>.
+C<E<lt>PrefixE<gt>/E<lt>node IDE<gt>/E<lt>object IDE<gt>>. Defaults to
+C<collectd>.
 
 =item B<DiscoveryPrefix> I<Prefix>
 
@@ -11452,17 +11480,17 @@ consumers would record and act on. Trailing zeros are not published. By
 default, gauge values are published as they are and rates are rounded to B<2>
 decimal places. Raw counter values are not affected.
 
-=item B<IDFormat> I<Format>
-
 =item B<EntityNameFormat> I<Format>
 
-Set the object ID and the name of the entity. By default both are made of the
-metric family name and label values, e.g.
-C<collectd_sensors_temperature_coretemp-isa-0000_temp1> and
-C<collectd_sensors_temperature coretemp-isa-0000 temp1>. In I<Format>, the
-placeholders C<%{host}>, C<%{name}> and any label names (such as C<%{interface}>)
-are replaced with the corresponding values. Characters which are not allowed in
-an object ID are replaced with underscores.
+Sets the name of the entity, which Home Assistant shows after the name of the
+device. By default it is made of the metric family name and label values, e.g.
+C<system.network.io receive eth0>. In I<Format>, the placeholders C<%{host}>,
+C<%{name}> and any label or resource attribute names (such as
+C<%{system.device}>) are replaced with the corresponding values.
+
+=item B<IDFormat> I<Format>
+
+This option is no longer supported and is ignored.
 
 =back
 

@@ -2057,7 +2057,6 @@
 #			DeviceClass "data_rate"
 #			Binary false
 #			AccuracyDecimals 0
-#			IDFormat "network_io_%{system.device}_%{network.io.direction}"
 #			EntityNameFormat "%{system.device} %{network.io.direction}"
 #		</Metric>
 #	</Node>

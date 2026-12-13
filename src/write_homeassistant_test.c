@@ -31,7 +31,6 @@ static wha_metric_t test_metrics[] = {
     {.name = "collectd_connectivity_interface_status",
      .device_class = "connectivity",
      .binary = true,
-     .id_format = "connectivity_%{interface}",
      .entity_name_format = "%{interface}"},
     {.name = "custom_co2", .unit = "ppm", .device_class = "carbon_dioxide"},
     {.name = "custom_flag", .binary = true},
@@ -49,8 +48,28 @@ static wha_conf_t test_conf = {
     .metrics_num = STATIC_ARRAY_SIZE(test_metrics),
 };
 
+/* Resources must be sorted by name, like label sets are. */
 static label_pair_t res_host[] = {
     {"host.name", "host.example.com"},
+};
+
+static label_pair_t res_unknown_service[] = {
+    {"host.name", "host.example.com"},
+    {"service.name", "unknown_service:collectd"},
+};
+
+static label_pair_t res_service[] = {
+    {"host.name", "host.example.com"},
+    {"service.instance.id", "inst-1"},
+    {"service.name", "myapp"},
+    {"service.version", "1.2.3"},
+};
+
+static label_pair_t res_service_upgraded[] = {
+    {"host.name", "host.example.com"},
+    {"service.instance.id", "inst-1"},
+    {"service.name", "myapp"},
+    {"service.version", "2.0.0"},
 };
 
 static label_pair_t lbl_temp[] = {
@@ -132,20 +151,93 @@ static metric_t m_rounded = {
     .interval = TIME_T_TO_CDTIME_T(10),
 };
 
+/* Returns the object ID of a "test.metric" with a single label. */
+static int format_object_id_with_label(strbuf_t *b, char const *name,
+                                       char const *value) {
+  metric_family_t fam = {
+      .name = "test.metric",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  label_pair_t label = {.name = (char *)name, .value = (char *)value};
+  metric_t m = {
+      .family = &fam,
+      .label = {.ptr = &label, .num = 1},
+  };
+  return wha_format_object_id(b, &m);
+}
+
+/* Returns the node ID of a metric with the resource "res". */
+static int format_node_id_with_resource(strbuf_t *b, label_pair_t *res,
+                                        size_t res_num) {
+  metric_family_t fam = {
+      .name = "test.metric",
+      .type = METRIC_TYPE_GAUGE,
+      .resource = {.ptr = res, .num = res_num},
+  };
+  metric_t m = {.family = &fam};
+  return wha_format_node_id(b, &m);
+}
+
+DEF_TEST(node_id) {
+  strbuf_t buf = STRBUF_CREATE;
+
+  CHECK_ZERO(format_node_id_with_resource(&buf, res_host,
+                                          STATIC_ARRAY_SIZE(res_host)));
+  EXPECT_EQ_STR("host_example_com_51fb4844", buf.ptr);
+
+  /* The default service name is not used as the name of the node. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(format_node_id_with_resource(
+      &buf, res_unknown_service, STATIC_ARRAY_SIZE(res_unknown_service)));
+  EXPECT_EQ_STR("host_example_com_5f4fd977", buf.ptr);
+
+  strbuf_reset(&buf);
+  CHECK_ZERO(format_node_id_with_resource(&buf, res_service,
+                                          STATIC_ARRAY_SIZE(res_service)));
+  EXPECT_EQ_STR("myapp_inst-1_c7486932", buf.ptr);
+
+  /* Attributes which do not identify the resource are not hashed. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(format_node_id_with_resource(
+      &buf, res_service_upgraded, STATIC_ARRAY_SIZE(res_service_upgraded)));
+  EXPECT_EQ_STR("myapp_inst-1_c7486932", buf.ptr);
+
+  STRBUF_DESTROY(buf);
+  return 0;
+}
+
+DEF_TEST(object_id) {
+  strbuf_t buf = STRBUF_CREATE;
+  strbuf_t other = STRBUF_CREATE;
+
+  CHECK_ZERO(wha_format_object_id(&buf, &m_temp));
+  EXPECT_EQ_STR("collectd_sensors_temperature_7c25b03b0aa6e1d9", buf.ptr);
+
+  /* Labels with the same value but different names are told apart. */
+  strbuf_reset(&buf);
+  CHECK_ZERO(format_object_id_with_label(&buf, "a", "x"));
+  CHECK_ZERO(format_object_id_with_label(&other, "b", "x"));
+  OK(strcmp(buf.ptr, other.ptr) != 0);
+
+  /* Values which are the same once sanitized are told apart. */
+  strbuf_reset(&buf);
+  strbuf_reset(&other);
+  CHECK_ZERO(format_object_id_with_label(&buf, "system.device", "eth0.1"));
+  CHECK_ZERO(format_object_id_with_label(&other, "system.device", "eth0_1"));
+  OK(strcmp(buf.ptr, other.ptr) != 0);
+
+  STRBUF_DESTROY(buf);
+  STRBUF_DESTROY(other);
+  return 0;
+}
+
 DEF_TEST(state_topic) {
   strbuf_t buf = STRBUF_CREATE;
 
   CHECK_ZERO(wha_format_state_topic(&buf, &test_conf, &m_temp));
-  EXPECT_EQ_STR("collectd/host.example.com/collectd_sensors_temperature/"
-                "coretemp-isa-0000/temp1",
+  EXPECT_EQ_STR("collectd/host_example_com_51fb4844/"
+                "collectd_sensors_temperature_7c25b03b0aa6e1d9",
                 buf.ptr);
-
-  /* Wildcards are replaced in topics. */
-  strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_state_topic(&buf, &test_conf, &m_if));
-  EXPECT_EQ_STR(
-      "collectd/host.example.com/collectd_interface_rx_bytes_total/eth_0_\"x\"",
-      buf.ptr);
 
   STRBUF_DESTROY(buf);
   return 0;
@@ -155,22 +247,15 @@ DEF_TEST(discovery_topic) {
   strbuf_t buf = STRBUF_CREATE;
 
   CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_temp));
-  EXPECT_EQ_STR("homeassistant/sensor/host_example_com/"
-                "collectd_sensors_temperature_coretemp-isa-0000_temp1/config",
+  EXPECT_EQ_STR("homeassistant/sensor/host_example_com_51fb4844/"
+                "collectd_sensors_temperature_7c25b03b0aa6e1d9/config",
                 buf.ptr);
 
-  strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_if));
-  EXPECT_EQ_STR("homeassistant/sensor/host_example_com/"
-                "collectd_interface_rx_bytes_total_eth_0__x_/config",
-                buf.ptr);
-
-  /* Custom IDFormat on connectivity: "connectivity_%{interface}" ->
-   * "connectivity_eth0" */
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_link));
-  EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com/"
-                "connectivity_eth0/config",
+  EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com_51fb4844/"
+                "collectd_connectivity_interface_status_54c74241dbb17213/"
+                "config",
                 buf.ptr);
 
   STRBUF_DESTROY(buf);
@@ -182,15 +267,15 @@ DEF_TEST(discovery_topic) {
 DEF_TEST(unique_id) {
   strbuf_t buf = STRBUF_CREATE;
 
-  CHECK_ZERO(wha_format_unique_id(&buf, &test_conf, &m_temp));
-  EXPECT_EQ_STR("collectd_host_example_com_"
-                "collectd_sensors_temperature_coretemp-isa-0000_temp1",
+  CHECK_ZERO(wha_format_unique_id(&buf, &m_temp));
+  EXPECT_EQ_STR("collectd_host_example_com_51fb4844_"
+                "collectd_sensors_temperature_7c25b03b0aa6e1d9",
                 buf.ptr);
 
   strbuf_reset(&buf);
-  CHECK_ZERO(wha_format_unique_id(&buf, &test_conf, &m_if));
-  EXPECT_EQ_STR("collectd_host_example_com_"
-                "collectd_interface_rx_bytes_total_eth_0__x_",
+  CHECK_ZERO(wha_format_unique_id(&buf, &m_if));
+  EXPECT_EQ_STR("collectd_host_example_com_51fb4844_"
+                "collectd_interface_rx_bytes_total_afa42d38fb50cbba",
                 buf.ptr);
 
   STRBUF_DESTROY(buf);
@@ -202,7 +287,7 @@ DEF_TEST(device_id) {
   strbuf_t buf = STRBUF_CREATE;
 
   CHECK_ZERO(wha_format_device_id(&buf, &m_temp));
-  EXPECT_EQ_STR("collectd_host_example_com", buf.ptr);
+  EXPECT_EQ_STR("collectd_host_example_com_51fb4844", buf.ptr);
 
   STRBUF_DESTROY(buf);
   return 0;
@@ -214,15 +299,15 @@ DEF_TEST(discovery_payload) {
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_temp));
   EXPECT_EQ_STR(
       "{\"name\":\"collectd_sensors_temperature coretemp-isa-0000 temp1\","
-      "\"unique_id\":\"collectd_host_example_com_"
-      "collectd_sensors_temperature_coretemp-isa-0000_temp1\","
-      "\"state_topic\":\"collectd/host.example.com/"
-      "collectd_sensors_temperature/coretemp-isa-0000/temp1\","
+      "\"unique_id\":\"collectd_host_example_com_51fb4844_"
+      "collectd_sensors_temperature_7c25b03b0aa6e1d9\","
+      "\"state_topic\":\"collectd/host_example_com_51fb4844/"
+      "collectd_sensors_temperature_7c25b03b0aa6e1d9\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"state_class\":\"measurement\","
       "\"unit_of_measurement\":\"Cel\","
       "\"expire_after\":20,"
-      "\"device\":{\"identifiers\":[\"collectd_host_example_com\"],"
+      "\"device\":{\"identifiers\":[\"collectd_host_example_com_51fb4844\"],"
       "\"name\":\"host.example.com\",\"model\":\"collectd\"},"
       "\"origin\":{\"name\":\"collectd\",\"sw_version\":\"" PACKAGE_VERSION
       "\",\"support_url\":\"https://collectd.org/\"}}",
@@ -235,15 +320,15 @@ DEF_TEST(discovery_payload) {
   CHECK_ZERO(wha_format_discovery(&buf, &raw_conf, &m_if));
   EXPECT_EQ_STR(
       "{\"name\":\"collectd_interface_rx_bytes_total eth+0#\\\"x\\\"\","
-      "\"unique_id\":\"collectd_host_example_com_"
-      "collectd_interface_rx_bytes_total_eth_0__x_\","
-      "\"state_topic\":\"collectd/host.example.com/"
-      "collectd_interface_rx_bytes_total/eth_0_\\\"x\\\"\","
+      "\"unique_id\":\"collectd_host_example_com_51fb4844_"
+      "collectd_interface_rx_bytes_total_afa42d38fb50cbba\","
+      "\"state_topic\":\"collectd/host_example_com_51fb4844/"
+      "collectd_interface_rx_bytes_total_afa42d38fb50cbba\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"state_class\":\"total_increasing\","
       "\"unit_of_measurement\":\"By\","
       "\"expire_after\":20,"
-      "\"device\":{\"identifiers\":[\"collectd_host_example_com\"],"
+      "\"device\":{\"identifiers\":[\"collectd_host_example_com_51fb4844\"],"
       "\"name\":\"host.example.com\",\"model\":\"collectd\"},"
       "\"origin\":{\"name\":\"collectd\",\"sw_version\":\"" PACKAGE_VERSION
       "\",\"support_url\":\"https://collectd.org/\"}}",
@@ -260,20 +345,20 @@ DEF_TEST(discovery_payload) {
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_used));
   OK(strstr(buf.ptr, "\"unit_of_measurement\":\"By\"") != NULL);
 
-  /* Connectivity binary sensor with custom name and ID format. */
+  /* Connectivity binary sensor with a custom name. */
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR(
       "{\"name\":\"eth0\","
-      "\"unique_id\":\"collectd_host_example_com_"
-      "connectivity_eth0\","
-      "\"state_topic\":\"collectd/host.example.com/"
-      "collectd_connectivity_interface_status/eth0\","
+      "\"unique_id\":\"collectd_host_example_com_51fb4844_"
+      "collectd_connectivity_interface_status_54c74241dbb17213\","
+      "\"state_topic\":\"collectd/host_example_com_51fb4844/"
+      "collectd_connectivity_interface_status_54c74241dbb17213\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"payload_on\":\"1\",\"payload_off\":\"0\","
       "\"device_class\":\"connectivity\","
       "\"expire_after\":20,"
-      "\"device\":{\"identifiers\":[\"collectd_host_example_com\"],"
+      "\"device\":{\"identifiers\":[\"collectd_host_example_com_51fb4844\"],"
       "\"name\":\"host.example.com\",\"model\":\"collectd\"},"
       "\"origin\":{\"name\":\"collectd\",\"sw_version\":\"" PACKAGE_VERSION
       "\",\"support_url\":\"https://collectd.org/\"}}",
@@ -321,6 +406,8 @@ DEF_TEST(lookup_metric) {
 }
 
 int main(void) {
+  RUN_TEST(node_id);
+  RUN_TEST(object_id);
   RUN_TEST(state_topic);
   RUN_TEST(discovery_topic);
   RUN_TEST(unique_id);

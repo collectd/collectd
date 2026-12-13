@@ -45,6 +45,7 @@
 
 #include <math.h>
 #include <mosquitto.h>
+#include <openssl/evp.h>
 
 #if LIBMOSQUITTO_MAJOR == 0
 #error "The write_homeassistant plugin requires libmosquitto 1.0 or later."
@@ -62,6 +63,11 @@
 #define WHA_PAYLOAD_OFFLINE "offline"
 #define WHA_PAYLOAD_ON "1"
 #define WHA_PAYLOAD_OFF "0"
+/* Default of "service.name" for services which have not been named. */
+#define WHA_UNKNOWN_SERVICE "unknown_service"
+/* Hexadecimal digits of the hashes in node IDs and object IDs. */
+#define WHA_NODE_HASH_DIGITS 8
+#define WHA_OBJECT_HASH_DIGITS 16
 #ifndef SSL_VERIFY_PEER
 #define SSL_VERIFY_PEER 1
 #endif
@@ -76,7 +82,6 @@ struct wha_metric_s {
   bool binary;
   bool has_accuracy_decimals;
   int accuracy_decimals;
-  char *id_format;
   char *entity_name_format;
 };
 typedef struct wha_metric_s wha_metric_t;
@@ -240,10 +245,8 @@ static int wha_accuracy_decimals(wha_conf_t const *conf, metric_t const *m) {
  */
 
 static int wha_append_label_values(strbuf_t *b, char const *sep,
-                                   label_set_t labels, char const *skip_name) {
+                                   label_set_t labels) {
   for (size_t i = 0; i < labels.num; i++) {
-    if ((skip_name != NULL) && (strcmp(labels.ptr[i].name, skip_name) == 0))
-      continue;
     int status = strbuf_printf(b, "%s%s", sep, labels.ptr[i].value);
     if (status != 0)
       return status;
@@ -287,29 +290,6 @@ static int wha_subst(strbuf_t *buf, char const *format, metric_t const *m) {
   return strbuf_print(buf, res);
 }
 
-/* State topic:
- * <prefix>/<host>/<metric>[/<resource_values>...][/<label_values>...] */
-static int wha_format_state_topic(strbuf_t *b, wha_conf_t const *conf,
-                                  metric_t const *m) {
-  metric_family_t const *fam = m->family;
-  char const *host = wha_host_name(fam);
-  int status = 0;
-
-  if ((conf->topic_prefix != NULL) && (conf->topic_prefix[0] != 0))
-    status = strbuf_printf(b, "%s/", conf->topic_prefix);
-  if (status == 0)
-    status = strbuf_printf(b, "%s/%s", host, fam->name);
-  if (status == 0)
-    status = wha_append_label_values(b, "/", fam->resource, "host.name");
-  if (status == 0)
-    status = wha_append_label_values(b, "/", m->label, NULL);
-  if (status != 0)
-    return status;
-
-  wha_sanitize_topic(b->ptr);
-  return 0;
-}
-
 /* Replaces the characters which are not allowed in an ID in the part of "b"
  * starting at "start". */
 static void wha_sanitize_id_from(strbuf_t *b, size_t start) {
@@ -318,39 +298,130 @@ static void wha_sanitize_id_from(strbuf_t *b, size_t start) {
   wha_sanitize_id(b->ptr + start);
 }
 
-/* Appends the node ID, which identifies the host. */
-static int wha_format_node_id(strbuf_t *b, metric_t const *m) {
-  size_t start = b->pos;
+/* Appends the first "digits" hexadecimal digits of the SHA-256 hash of
+ * "strings". Each string is hashed including its terminating null byte, which
+ * separates it from the next one. */
+static int wha_format_hash(strbuf_t *b, char const *const *strings,
+                           size_t strings_num, size_t digits) {
+  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+  if (ctx == NULL)
+    return ENOMEM;
 
-  int status = strbuf_print(b, wha_host_name(m->family));
-  if (status != 0)
-    return status;
+  int status = (EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1) ? 0 : EIO;
+  for (size_t i = 0; (i < strings_num) && (status == 0); i++) {
+    if (EVP_DigestUpdate(ctx, strings[i], strlen(strings[i]) + 1) != 1)
+      status = EIO;
+  }
 
-  wha_sanitize_id_from(b, start);
-  return 0;
+  unsigned char md[EVP_MAX_MD_SIZE];
+  unsigned int md_len = 0;
+  if ((status == 0) && (EVP_DigestFinal_ex(ctx, md, &md_len) != 1))
+    status = EIO;
+  EVP_MD_CTX_free(ctx);
+
+  for (size_t i = 0; (status == 0) && (2 * i < digits) && (i < md_len); i++)
+    status = strbuf_printf(b, "%02x", (unsigned int)md[i]);
+  return status;
 }
 
-/* Appends the object ID, which identifies the metric on the host. */
-static int wha_format_object_id(strbuf_t *b, wha_conf_t const *conf,
-                                metric_t const *m) {
+/* The resource attributes which OpenTelemetry defines to identify a service or
+ * a host. Only these are hashed into the node ID: other attributes, such as
+ * "service.version" or "process.pid", change on upgrades or restarts. */
+static char const *const wha_identifying_attributes[] = {
+    "service.namespace", "service.name", "service.instance.id",
+    "host.id",           "host.name",
+};
+
+/* Name of the resource: the name of the service, or the host name if the
+ * service has not been named. */
+static char const *wha_resource_name(metric_family_t const *fam) {
+  char const *service = label_set_get(fam->resource, "service.name");
+  if ((service != NULL) && (service[0] != 0) &&
+      (strncmp(service, WHA_UNKNOWN_SERVICE, strlen(WHA_UNKNOWN_SERVICE)) != 0))
+    return service;
+  return wha_host_name(fam);
+}
+
+static char const *wha_service_instance(metric_family_t const *fam) {
+  char const *instance = label_set_get(fam->resource, "service.instance.id");
+  if ((instance == NULL) || (instance[0] == 0))
+    return NULL;
+  return instance;
+}
+
+/* Appends the node ID, which identifies the resource:
+ * <name>[_<service.instance.id>]_<hash of the identifying attributes> */
+static int wha_format_node_id(strbuf_t *b, metric_t const *m) {
   metric_family_t const *fam = m->family;
   size_t start = b->pos;
-  int status = 0;
 
-  wha_metric_t const *metric = wha_lookup_metric(conf, fam);
-  if ((metric != NULL) && (metric->id_format != NULL)) {
-    status = wha_subst(b, metric->id_format, m);
-  } else {
-    status = strbuf_print(b, fam->name);
-    if (status == 0)
-      status = wha_append_label_values(b, "_", fam->resource, "host.name");
-    if (status == 0)
-      status = wha_append_label_values(b, "_", m->label, NULL);
+  int status = strbuf_print(b, wha_resource_name(fam));
+  char const *instance = wha_service_instance(fam);
+  if ((status == 0) && (instance != NULL))
+    status = strbuf_printf(b, "_%s", instance);
+  if (status != 0)
+    return status;
+  wha_sanitize_id_from(b, start);
+
+  char const *strings[2 * STATIC_ARRAY_SIZE(wha_identifying_attributes)];
+  size_t strings_num = 0;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(wha_identifying_attributes); i++) {
+    char const *name = wha_identifying_attributes[i];
+    char const *value = label_set_get(fam->resource, name);
+    if (value == NULL)
+      continue;
+    strings[strings_num++] = name;
+    strings[strings_num++] = value;
   }
+
+  status = strbuf_print(b, "_");
+  if (status == 0)
+    status = wha_format_hash(b, strings, strings_num, WHA_NODE_HASH_DIGITS);
+  return status;
+}
+
+/* Appends the object ID, which identifies the metric within the resource:
+ * <metric family>_<hash of the family name and the labels> */
+static int wha_format_object_id(strbuf_t *b, metric_t const *m) {
+  metric_family_t const *fam = m->family;
+  size_t start = b->pos;
+
+  int status = strbuf_print(b, fam->name);
+  if (status != 0)
+    return status;
+  wha_sanitize_id_from(b, start);
+
+  /* Labels are sorted by name, so the order is the same for every metric. */
+  char const *strings[1 + 2 * m->label.num];
+  size_t strings_num = 0;
+  strings[strings_num++] = fam->name;
+  for (size_t i = 0; i < m->label.num; i++) {
+    strings[strings_num++] = m->label.ptr[i].name;
+    strings[strings_num++] = m->label.ptr[i].value;
+  }
+
+  status = strbuf_print(b, "_");
+  if (status == 0)
+    status = wha_format_hash(b, strings, strings_num, WHA_OBJECT_HASH_DIGITS);
+  return status;
+}
+
+/* State topic: <prefix>/<node ID>/<object ID> */
+static int wha_format_state_topic(strbuf_t *b, wha_conf_t const *conf,
+                                  metric_t const *m) {
+  int status = 0;
+  if ((conf->topic_prefix != NULL) && (conf->topic_prefix[0] != 0))
+    status = strbuf_printf(b, "%s/", conf->topic_prefix);
+  if (status == 0)
+    status = wha_format_node_id(b, m);
+  if (status == 0)
+    status = strbuf_print(b, "/");
+  if (status == 0)
+    status = wha_format_object_id(b, m);
   if (status != 0)
     return status;
 
-  wha_sanitize_id_from(b, start);
+  wha_sanitize_topic(b->ptr);
   return 0;
 }
 
@@ -364,36 +435,48 @@ static int wha_format_object_id(strbuf_t *b, wha_conf_t const *conf,
  * "_2") and the old one is left behind as "no longer provided".
  *
  * Do not change how it is formed, and do not change anything it is formed from
- * (e.g. wha_format_node_id(), wha_format_object_id() or wha_sanitize_id()),
- * without a migration plan. */
-static int wha_format_unique_id(strbuf_t *b, wha_conf_t const *conf,
-                                metric_t const *m) {
+ * (wha_format_node_id(), wha_format_object_id(), wha_format_hash(),
+ * wha_identifying_attributes or wha_sanitize_id()), without a migration plan.
+ */
+static int wha_format_unique_id(strbuf_t *b, metric_t const *m) {
   int status = strbuf_print(b, "collectd_");
   if (status == 0)
     status = wha_format_node_id(b, m);
   if (status == 0)
     status = strbuf_print(b, "_");
   if (status == 0)
-    status = wha_format_object_id(b, conf, m);
+    status = wha_format_object_id(b, m);
   return status;
 }
 
-/* Identifier of the device, i.e. the host, which Home Assistant groups the
- * entities of a host under. It is the key of Home Assistant's device registry.
+/* Identifier of the device, i.e. the resource, which Home Assistant groups the
+ * entities of a resource under. It is the key of Home Assistant's device
+ * registry.
  *
  * Like the unique ID (see wha_format_unique_id()), this identifier MUST remain
  * stable, across restarts and across collectd releases. Users customize
  * devices, e.g. their name and area, and automations can refer to them. If the
- * identifier of a host changes, Home Assistant creates a new device and the old
- * one is left behind without entities.
+ * identifier of a device changes, Home Assistant creates a new device and the
+ * old one is left behind without entities.
  *
  * Do not change how it is formed, and do not change anything it is formed from
- * (e.g. wha_format_node_id() or wha_sanitize_id()), without a migration plan.
- */
+ * (wha_format_node_id(), wha_format_hash(), wha_identifying_attributes or
+ * wha_sanitize_id()), without a migration plan. */
 static int wha_format_device_id(strbuf_t *b, metric_t const *m) {
   int status = strbuf_print(b, "collectd_");
   if (status == 0)
     status = wha_format_node_id(b, m);
+  return status;
+}
+
+/* Name of the device, which Home Assistant shows and prefixes the names of the
+ * entities with. */
+static int wha_format_device_name(strbuf_t *b, metric_t const *m) {
+  metric_family_t const *fam = m->family;
+  int status = strbuf_print(b, wha_resource_name(fam));
+  char const *instance = wha_service_instance(fam);
+  if ((status == 0) && (instance != NULL))
+    status = strbuf_printf(b, " %s", instance);
   return status;
 }
 
@@ -410,10 +493,9 @@ static int wha_format_discovery_topic(strbuf_t *b, wha_conf_t const *conf,
   if (status == 0)
     status = strbuf_print(b, "/");
   if (status == 0)
-    status = wha_format_object_id(b, conf, m);
+    status = wha_format_object_id(b, m);
   if (status == 0)
     status = strbuf_print(b, "/config");
-
   if (status != 0)
     return status;
 
@@ -422,7 +504,7 @@ static int wha_format_discovery_topic(strbuf_t *b, wha_conf_t const *conf,
 }
 
 /* Friendly name of the entity. Home Assistant prefixes it with the name of the
- * device, i.e. the host name, so that is not included here. */
+ * device, i.e. of the resource, so that is not included here. */
 static int wha_format_entity_name(strbuf_t *b, wha_conf_t const *conf,
                                   metric_t const *m) {
   metric_family_t const *fam = m->family;
@@ -432,9 +514,7 @@ static int wha_format_entity_name(strbuf_t *b, wha_conf_t const *conf,
 
   int status = strbuf_print(b, fam->name);
   if (status == 0)
-    status = wha_append_label_values(b, " ", fam->resource, "host.name");
-  if (status == 0)
-    status = wha_append_label_values(b, " ", m->label, NULL);
+    status = wha_append_label_values(b, " ", m->label);
   return status;
 }
 
@@ -461,11 +541,11 @@ static int wha_format_unit(strbuf_t *b, wha_conf_t const *conf,
 static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
                                 metric_t const *m) {
   metric_family_t const *fam = m->family;
-  char const *host = wha_host_name(fam);
   strbuf_t state_topic = STRBUF_CREATE;
   strbuf_t name = STRBUF_CREATE;
   strbuf_t unique_id = STRBUF_CREATE;
   strbuf_t device_id = STRBUF_CREATE;
+  strbuf_t device_name = STRBUF_CREATE;
 
   wha_kind_t kind = wha_entity_kind(conf, m);
 
@@ -479,7 +559,7 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
     status = wha_buf_json_string(b, name.ptr);
 
   if (status == 0)
-    status = wha_format_unique_id(&unique_id, conf, m);
+    status = wha_format_unique_id(&unique_id, m);
   if (status == 0)
     status = strbuf_print(b, ",\"unique_id\":");
   if (status == 0)
@@ -547,7 +627,9 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
   if (status == 0)
     status = strbuf_print(b, "],\"name\":");
   if (status == 0)
-    status = wha_buf_json_string(b, host);
+    status = wha_format_device_name(&device_name, m);
+  if (status == 0)
+    status = wha_buf_json_string(b, device_name.ptr);
   if (status == 0)
     status = strbuf_print(b, ",\"model\":\"" PACKAGE_NAME "\"}");
 
@@ -560,6 +642,7 @@ static int wha_format_discovery(strbuf_t *b, wha_conf_t const *conf,
   STRBUF_DESTROY(name);
   STRBUF_DESTROY(unique_id);
   STRBUF_DESTROY(device_id);
+  STRBUF_DESTROY(device_name);
   return status;
 }
 
@@ -845,7 +928,6 @@ static void wha_free(void *arg) {
     sfree(conf->metrics[i].name);
     sfree(conf->metrics[i].unit);
     sfree(conf->metrics[i].device_class);
-    sfree(conf->metrics[i].id_format);
     sfree(conf->metrics[i].entity_name_format);
   }
   sfree(conf->metrics);
@@ -1025,7 +1107,6 @@ static int wha_write(metric_family_t const *fam, user_data_t *user_data) {
  *   DeviceClass "temperature"
  *   Binary false
  *   AccuracyDecimals 2
- *   IDFormat "temperature_%{sensor}"
  *   EntityNameFormat "%{sensor}"
  * </Metric>
  */
@@ -1055,9 +1136,11 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
       } else if (status == 0) {
         metric.has_accuracy_decimals = true;
       }
-    } else if (strcasecmp("IDFormat", child->key) == 0)
-      status = cf_util_get_string(child, &metric.id_format);
-    else if (strcasecmp("EntityNameFormat", child->key) == 0)
+    } else if (strcasecmp("IDFormat", child->key) == 0) {
+      /* Accepted so that configurations of earlier versions still load. */
+      WARNING("write_homeassistant plugin: The \"IDFormat\" option is no "
+              "longer supported and is ignored.");
+    } else if (strcasecmp("EntityNameFormat", child->key) == 0)
       status = cf_util_get_string(child, &metric.entity_name_format);
     else {
       ERROR("write_homeassistant plugin: Unknown config option: %s",
@@ -1080,7 +1163,6 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
     sfree(metric.name);
     sfree(metric.unit);
     sfree(metric.device_class);
-    sfree(metric.id_format);
     sfree(metric.entity_name_format);
     return status;
   }
@@ -1113,7 +1195,6 @@ static int wha_config_metric(wha_conf_t *conf, oconfig_item_t *ci) {
  *     DeviceClass "class"
  *     Binary false
  *     AccuracyDecimals 2
- *     IDFormat "%{name}_%{interface}"
  *     EntityNameFormat "%{interface}"
  *   </Metric>
  * </Node>
