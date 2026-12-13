@@ -30,15 +30,19 @@
 #include "collectd.h"
 #include "daemon/metric.h"
 
-/* resource_attributes_init sets default resource attributes depending on
- * "type". Returns ENOENT if type is not known. */
+/* resource_attributes_init selects the default resource attributes depending
+ * on "type". Returns ENOENT if type is not known. The defaults are populated
+ * by the first call to default_resource_attributes(). */
 int resource_attributes_init(char const *type);
 
-/* resource_attribute_update adds a global resource attribute. If an
- * attribute of the same name already exists, it is overwritten. If "value" is
- * NULL or the empty string, the attribute is removed. */
+/* resource_attribute_update configures a global resource attribute. It is
+ * applied on top of the default attributes, overwriting an attribute of the
+ * same name. If "value" is NULL or the empty string, the attribute is removed.
+ * Must be called before the first call to default_resource_attributes(). */
 int resource_attribute_update(char const *key, char const *value);
 
+/* default_resource_attributes returns the global resource attributes. The
+ * first call builds them, so it must happen after "hostname_g" has been set. */
 label_set_t default_resource_attributes(void);
 
 #endif

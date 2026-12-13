@@ -29,7 +29,15 @@
 
 #include "utils/common/common.h"
 
-static bool default_resource_initialized = false;
+#include <pthread.h>
+
+/* Attributes from "Attribute" options, applied in order on top of the
+ * defaults. An empty value removes the attribute. */
+static label_pair_t *configured_attributes;
+static size_t configured_attributes_num;
+static bool resource_is_generic = false;
+
+static pthread_once_t default_resource_once = PTHREAD_ONCE_INIT;
 static label_set_t default_resource;
 
 static void otel_service_name(void) {
@@ -72,7 +80,7 @@ static void otel_resource_attributes(void) {
 }
 
 static void host_name(void) {
-  if (strlen(hostname_g) > 0) {
+  if ((hostname_g != NULL) && (strlen(hostname_g) > 0)) {
     label_set_add(&default_resource, "host.name", hostname_g);
   }
 }
@@ -105,34 +113,37 @@ static int machine_id(void) {
   return ENOENT;
 }
 
-static void resource_host_init(void) {
-  if (default_resource_initialized) {
-    return;
-  }
-
+/* default_resource_init builds the default resource. It runs once, on the
+ * first call to default_resource_attributes(), so that "hostname_g" has been
+ * set by the time the "Host" defaults are populated. */
+static void default_resource_init(void) {
   otel_service_name();
   otel_resource_attributes();
-  host_name();
-  machine_id();
-  default_resource_initialized = true;
-}
-
-static void resource_generic_init(void) {
-  if (default_resource_initialized) {
-    return;
+  if (!resource_is_generic) {
+    host_name();
+    machine_id();
   }
 
-  otel_service_name();
-  otel_resource_attributes();
-  default_resource_initialized = true;
+  for (size_t i = 0; i < configured_attributes_num; i++) {
+    label_pair_t *attr = configured_attributes + i;
+    int status = label_set_update(&default_resource, attr->name, attr->value);
+    if (status != 0) {
+      ERROR("resource: Setting the \"%s\" attribute failed: %s", attr->name,
+            STRERROR(status));
+    }
+    free(attr->name);
+    free(attr->value);
+  }
+  sfree(configured_attributes);
+  configured_attributes_num = 0;
 }
 
 int resource_attributes_init(char const *type) {
   if (strcasecmp("Host", type) == 0) {
-    resource_host_init();
+    resource_is_generic = false;
     return 0;
   } else if (strcasecmp("Generic", type) == 0) {
-    resource_generic_init();
+    resource_is_generic = true;
     return 0;
   }
   ERROR("resource: The resource type \"%s\" is unknown.", type);
@@ -140,12 +151,34 @@ int resource_attributes_init(char const *type) {
 }
 
 int resource_attribute_update(char const *key, char const *value) {
-  resource_host_init();
-  return label_set_update(&default_resource, key, value);
+  if ((key == NULL) || (strlen(key) == 0)) {
+    return EINVAL;
+  }
+
+  label_pair_t *tmp =
+      realloc(configured_attributes,
+              sizeof(*configured_attributes) * (configured_attributes_num + 1));
+  if (tmp == NULL) {
+    return ENOMEM;
+  }
+  configured_attributes = tmp;
+
+  label_pair_t attr = {
+      .name = strdup(key),
+      .value = strdup((value != NULL) ? value : ""),
+  };
+  if ((attr.name == NULL) || (attr.value == NULL)) {
+    free(attr.name);
+    free(attr.value);
+    return ENOMEM;
+  }
+
+  configured_attributes[configured_attributes_num] = attr;
+  configured_attributes_num++;
+  return 0;
 }
 
 label_set_t default_resource_attributes(void) {
-  resource_host_init();
-
+  pthread_once(&default_resource_once, default_resource_init);
   return default_resource;
 }

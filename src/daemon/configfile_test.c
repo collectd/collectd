@@ -49,11 +49,9 @@ static int write_config(char *path, char const *content) {
 }
 
 DEF_TEST(resource_attribute) {
-  hostname_set("example.com");
-
   char path[] = "/tmp/collectd_configfile_test.XXXXXX";
   CHECK_ZERO(write_config(path, "TypesDB \"/dev/null\"\n"
-                                "<Resource \"Generic\">\n"
+                                "<Resource \"Host\">\n"
                                 "  Attribute \"deployment.environment.name\" "
                                 "\"production\"\n"
                                 "  Attribute \"test.number\" 42\n"
@@ -63,11 +61,15 @@ DEF_TEST(resource_attribute) {
                                 "  Attribute \"test.overwrite\" \"second\"\n"
                                 "  Attribute \"test.delete\" \"value\"\n"
                                 "  Attribute \"test.delete\" \"\"\n"
+                                "  Attribute \"host.id\" \"\"\n"
                                 "</Resource>\n"));
 
+  /* The daemon reads the config file before it sets the hostname. */
   int status = cf_read(path);
   unlink(path);
   EXPECT_EQ_INT(0, status);
+
+  hostname_set("example.com");
 
   label_set_t resource = default_resource_attributes();
   EXPECT_EQ_STR("production",
@@ -77,6 +79,8 @@ DEF_TEST(resource_attribute) {
   EXPECT_EQ_STR("my-service", label_set_get(resource, "service.name"));
   EXPECT_EQ_STR("second", label_set_get(resource, "test.overwrite"));
   EXPECT_EQ_STR(NULL, label_set_get(resource, "test.delete"));
+  EXPECT_EQ_STR("example.com", label_set_get(resource, "host.name"));
+  EXPECT_EQ_STR(NULL, label_set_get(resource, "host.id"));
 
   return 0;
 }
