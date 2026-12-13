@@ -28,15 +28,15 @@
 #include "write_homeassistant.c"
 
 static wha_metric_t test_metrics[] = {
-    {.name = "collectd_connectivity_interface_status",
-     .device_class = "connectivity",
-     .binary = true,
-     .entity_name_format = "%{interface}"},
     {.name = "custom_co2", .unit = "ppm", .device_class = "carbon_dioxide"},
     {.name = "custom_flag", .binary = true},
     {.name = "custom_rounded",
      .has_accuracy_decimals = true,
      .accuracy_decimals = 1},
+    {.name = "hw.status",
+     .device_class = "connectivity",
+     .binary = true,
+     .entity_name_format = "%{hw.id}"},
 };
 
 static wha_conf_t test_conf = {
@@ -73,12 +73,12 @@ static label_pair_t res_service_upgraded[] = {
 };
 
 static label_pair_t lbl_temp[] = {
-    {"chip", "coretemp-isa-0000"},
-    {"sensor", "temp1"},
+    {"hw.id", "coretemp-isa-0000_temp1"},
+    {"hw.type", "temperature"},
 };
 
 static metric_family_t fam_temp = {
-    .name = "collectd_sensors_temperature",
+    .name = "hw.temperature",
     .unit = "Cel",
     .type = METRIC_TYPE_GAUGE,
     .resource = {.ptr = res_host, .num = STATIC_ARRAY_SIZE(res_host)},
@@ -92,11 +92,12 @@ static metric_t m_temp = {
 };
 
 static label_pair_t lbl_if[] = {
-    {"interface", "eth+0#\"x\""},
+    {"network.io.direction", "receive"},
+    {"system.device", "eth+0#\"x\""},
 };
 
 static metric_family_t fam_if = {
-    .name = "collectd_interface_rx_bytes_total",
+    .name = "system.network.io",
     .unit = "By",
     .type = METRIC_TYPE_COUNTER,
     .resource = {.ptr = res_host, .num = STATIC_ARRAY_SIZE(res_host)},
@@ -110,11 +111,13 @@ static metric_t m_if = {
 };
 
 static label_pair_t lbl_link[] = {
-    {"interface", "eth0"},
+    {"hw.id", "eth0"},
+    {"hw.state", "ok"},
+    {"hw.type", "network"},
 };
 
 static metric_family_t fam_link = {
-    .name = "collectd_connectivity_interface_status",
+    .name = "hw.status",
     .type = METRIC_TYPE_GAUGE,
     .resource = {.ptr = res_host, .num = STATIC_ARRAY_SIZE(res_host)},
 };
@@ -211,7 +214,7 @@ DEF_TEST(object_id) {
   strbuf_t other = STRBUF_CREATE;
 
   CHECK_ZERO(wha_format_object_id(&buf, &m_temp));
-  EXPECT_EQ_STR("collectd_sensors_temperature_7c25b03b0aa6e1d9", buf.ptr);
+  EXPECT_EQ_STR("hw_temperature_f6b42c7a47d8d766", buf.ptr);
 
   /* Labels with the same value but different names are told apart. */
   strbuf_reset(&buf);
@@ -236,7 +239,7 @@ DEF_TEST(state_topic) {
 
   CHECK_ZERO(wha_format_state_topic(&buf, &test_conf, &m_temp));
   EXPECT_EQ_STR("collectd/host_example_com_51fb4844/"
-                "collectd_sensors_temperature_7c25b03b0aa6e1d9",
+                "hw_temperature_f6b42c7a47d8d766",
                 buf.ptr);
 
   STRBUF_DESTROY(buf);
@@ -248,13 +251,13 @@ DEF_TEST(discovery_topic) {
 
   CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_temp));
   EXPECT_EQ_STR("homeassistant/sensor/host_example_com_51fb4844/"
-                "collectd_sensors_temperature_7c25b03b0aa6e1d9/config",
+                "hw_temperature_f6b42c7a47d8d766/config",
                 buf.ptr);
 
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery_topic(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR("homeassistant/binary_sensor/host_example_com_51fb4844/"
-                "collectd_connectivity_interface_status_54c74241dbb17213/"
+                "hw_status_4e58b031a7cd7ddd/"
                 "config",
                 buf.ptr);
 
@@ -269,13 +272,13 @@ DEF_TEST(unique_id) {
 
   CHECK_ZERO(wha_format_unique_id(&buf, &m_temp));
   EXPECT_EQ_STR("collectd_host_example_com_51fb4844_"
-                "collectd_sensors_temperature_7c25b03b0aa6e1d9",
+                "hw_temperature_f6b42c7a47d8d766",
                 buf.ptr);
 
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_unique_id(&buf, &m_if));
   EXPECT_EQ_STR("collectd_host_example_com_51fb4844_"
-                "collectd_interface_rx_bytes_total_afa42d38fb50cbba",
+                "system_network_io_a0505f965f57812e",
                 buf.ptr);
 
   STRBUF_DESTROY(buf);
@@ -298,11 +301,11 @@ DEF_TEST(discovery_payload) {
 
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_temp));
   EXPECT_EQ_STR(
-      "{\"name\":\"collectd_sensors_temperature coretemp-isa-0000 temp1\","
+      "{\"name\":\"hw.temperature coretemp-isa-0000_temp1 temperature\","
       "\"unique_id\":\"collectd_host_example_com_51fb4844_"
-      "collectd_sensors_temperature_7c25b03b0aa6e1d9\","
+      "hw_temperature_f6b42c7a47d8d766\","
       "\"state_topic\":\"collectd/host_example_com_51fb4844/"
-      "collectd_sensors_temperature_7c25b03b0aa6e1d9\","
+      "hw_temperature_f6b42c7a47d8d766\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"state_class\":\"measurement\","
       "\"unit_of_measurement\":\"Cel\","
@@ -319,11 +322,11 @@ DEF_TEST(discovery_payload) {
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery(&buf, &raw_conf, &m_if));
   EXPECT_EQ_STR(
-      "{\"name\":\"collectd_interface_rx_bytes_total eth+0#\\\"x\\\"\","
+      "{\"name\":\"system.network.io receive eth+0#\\\"x\\\"\","
       "\"unique_id\":\"collectd_host_example_com_51fb4844_"
-      "collectd_interface_rx_bytes_total_afa42d38fb50cbba\","
+      "system_network_io_a0505f965f57812e\","
       "\"state_topic\":\"collectd/host_example_com_51fb4844/"
-      "collectd_interface_rx_bytes_total_afa42d38fb50cbba\","
+      "system_network_io_a0505f965f57812e\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"state_class\":\"total_increasing\","
       "\"unit_of_measurement\":\"By\","
@@ -345,15 +348,15 @@ DEF_TEST(discovery_payload) {
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_used));
   OK(strstr(buf.ptr, "\"unit_of_measurement\":\"By\"") != NULL);
 
-  /* Connectivity binary sensor with a custom name. */
+  /* Binary sensor with a custom name. */
   strbuf_reset(&buf);
   CHECK_ZERO(wha_format_discovery(&buf, &test_conf, &m_link));
   EXPECT_EQ_STR(
       "{\"name\":\"eth0\","
       "\"unique_id\":\"collectd_host_example_com_51fb4844_"
-      "collectd_connectivity_interface_status_54c74241dbb17213\","
+      "hw_status_4e58b031a7cd7ddd\","
       "\"state_topic\":\"collectd/host_example_com_51fb4844/"
-      "collectd_connectivity_interface_status_54c74241dbb17213\","
+      "hw_status_4e58b031a7cd7ddd\","
       "\"availability_topic\":\"collectd/example.com/status\","
       "\"payload_on\":\"1\",\"payload_off\":\"0\","
       "\"device_class\":\"connectivity\","
@@ -399,7 +402,7 @@ DEF_TEST(format_value) {
 }
 
 DEF_TEST(lookup_metric) {
-  EXPECT_EQ_PTR((void *)(test_metrics + 0),
+  EXPECT_EQ_PTR((void *)(test_metrics + 3),
                 (void *)wha_lookup_metric(&test_conf, &fam_link));
   EXPECT_EQ_PTR(NULL, (void *)wha_lookup_metric(&test_conf, &fam_temp));
   return 0;
