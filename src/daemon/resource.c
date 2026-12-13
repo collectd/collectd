@@ -40,7 +40,6 @@ static bool resource_is_generic = false;
 /* default_resource is empty until resource_attributes_finalize() builds it.
  * After that it is never modified again. */
 static pthread_mutex_t default_resource_lock = PTHREAD_MUTEX_INITIALIZER;
-static bool default_resource_finalized = false;
 static label_set_t default_resource;
 
 static void otel_service_name(void) {
@@ -133,16 +132,6 @@ int resource_attribute_update(char const *key, char const *value) {
     return EINVAL;
   }
 
-  pthread_mutex_lock(&default_resource_lock);
-  bool finalized = default_resource_finalized;
-  pthread_mutex_unlock(&default_resource_lock);
-  if (finalized) {
-    ERROR("resource: Unable to set the \"%s\" attribute: the resource "
-          "attributes have already been finalized.",
-          key);
-    return EBUSY;
-  }
-
   label_pair_t *tmp =
       realloc(configured_attributes,
               sizeof(*configured_attributes) * (configured_attributes_num + 1));
@@ -177,11 +166,6 @@ static void configured_attributes_reset(void) {
 
 int resource_attributes_finalize(void) {
   pthread_mutex_lock(&default_resource_lock);
-  if (default_resource_finalized) {
-    pthread_mutex_unlock(&default_resource_lock);
-    return 0;
-  }
-
   otel_service_name();
   otel_resource_attributes();
   if (!resource_is_generic) {
@@ -203,8 +187,6 @@ int resource_attributes_finalize(void) {
 
   if (status != 0) {
     label_set_reset(&default_resource);
-  } else {
-    default_resource_finalized = true;
   }
   pthread_mutex_unlock(&default_resource_lock);
   return status;

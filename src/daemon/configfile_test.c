@@ -90,9 +90,6 @@ DEF_TEST(resource_attribute) {
   EXPECT_EQ_STR("example.com", label_set_get(resource, "host.name"));
   EXPECT_EQ_STR(NULL, label_set_get(resource, "host.id"));
 
-  /* Attributes can no longer be changed once finalized. */
-  EXPECT_EQ_INT(EBUSY, resource_attribute_update("too.late", "value"));
-
   return 0;
 }
 
