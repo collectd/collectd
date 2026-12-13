@@ -1,0 +1,80 @@
+/**
+ * collectd - src/daemon/configfile_test.c
+ * Copyright (C) 2026       Florian octo Forster
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ *
+ * Authors:
+ *   Florian octo Forster <octo at collectd.org>
+ **/
+
+#include "collectd.h"
+
+#include "daemon/configfile.h"
+#include "daemon/globals.h"
+#include "daemon/resource.h"
+#include "testing.h"
+#include "utils/common/common.h"
+
+static int write_config(char *path, char const *content) {
+  int fd = mkstemp(path);
+  if (fd < 0) {
+    return errno;
+  }
+
+  size_t len = strlen(content);
+  ssize_t status = write(fd, content, len);
+  close(fd);
+  if (status < 0 || (size_t)status != len) {
+    unlink(path);
+    return EIO;
+  }
+  return 0;
+}
+
+DEF_TEST(resource_attribute) {
+  hostname_set("example.com");
+
+  char path[] = "/tmp/collectd_configfile_test.XXXXXX";
+  CHECK_ZERO(write_config(path, "TypesDB \"/dev/null\"\n"
+                                "<Resource \"Generic\">\n"
+                                "  Attribute \"deployment.environment.name\" "
+                                "\"production\"\n"
+                                "  Attribute \"test.number\" 42\n"
+                                "  Attribute \"test.boolean\" true\n"
+                                "</Resource>\n"));
+
+  int status = cf_read(path);
+  unlink(path);
+  EXPECT_EQ_INT(0, status);
+
+  label_set_t resource = default_resource_attributes();
+  EXPECT_EQ_STR("production",
+                label_set_get(resource, "deployment.environment.name"));
+  EXPECT_EQ_STR("42", label_set_get(resource, "test.number"));
+  EXPECT_EQ_STR("true", label_set_get(resource, "test.boolean"));
+
+  return 0;
+}
+
+int main(void) {
+  RUN_TEST(resource_attribute);
+
+  END_TEST;
+}
