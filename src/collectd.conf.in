@@ -822,12 +822,6 @@
 #</Plugin>
 
 #<Plugin grpc>
-#	<Server "example.com" "50051">
-#		EnableSSL true
-#		SSLCACertificateFile "/path/to/root.pem"
-#		SSLCertificateFile "/path/to/server.pem"
-#		SSLCertificateKeyFile "/path/to/server.key"
-#	</Server>
 #	<Listen "0.0.0.0" "50051">
 #		EnableSSL true
 #		SSLCACertificateFile "/path/to/root.pem"
