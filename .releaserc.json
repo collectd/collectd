@@ -1,8 +1,8 @@
 {
   "branches": [
     "main",
-    { "name": "v5/main", "range": "5.13.x" },
-    { "name": "collectd-5.12", "range": "5.12.x" }
+    { "name": "v5/main", "range": "5.13.x", "channel": false },
+    { "name": "collectd-5.12", "range": "5.12.x", "channel": false }
   ],
   "tagFormat": "collectd-${version}",
   "plugins": [
