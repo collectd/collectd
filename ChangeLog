@@ -1,3 +1,45 @@
+## What's Changed
+* ci: Switch Semantic Release on `main` to weekly schedule and manual d… by @octo in https://github.com/collectd/collectd/pull/4466
+* ci: Update `version-gen.sh`, `ChangeLog`, and specfile during Semanti… by @octo in https://github.com/collectd/collectd/pull/4470
+* ci(semantic-release): Release all maintained branches on schedule. by @octo in https://github.com/collectd/collectd/pull/4492
+* feat(nut): report input.current and ups.status by @dwmw2 in https://github.com/collectd/collectd/pull/4496
+* Add `ProcDir` and `SysDir` options and use them in all Linux plugins by @octo in https://github.com/collectd/collectd/pull/4503
+* feat(cgroups): Migrate the cgroups plugin to metric families. by @octo in https://github.com/collectd/collectd/pull/4505
+* feat(common): Support walking directories recursively in `walk_direct… by @octo in https://github.com/collectd/collectd/pull/4506
+* fix(processes): Report process counts as an up-down counter. by @octo in https://github.com/collectd/collectd/pull/4509
+* fix(swap): Report swap usage as an up-down counter. by @octo in https://github.com/collectd/collectd/pull/4510
+* fix(memory): Rename `system.linux.memory.available` metric. by @octo in https://github.com/collectd/collectd/pull/4511
+* feat(buddyinfo): Align metric with OpenTelemetry naming and add tests. by @octo in https://github.com/collectd/collectd/pull/4512
+* docs: Add a guide for migrating plugins to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4514
+* fix(memory): Report memory usage values as `up_down`. by @octo in https://github.com/collectd/collectd/pull/4515
+* feat(gpu_nvidia): Migrate the gpu_nvidia plugin to metric families. by @octo in https://github.com/collectd/collectd/pull/4513
+* fix(value_list): Detect directional v5 types in the compatibility shim. by @octo in https://github.com/collectd/collectd/pull/4516
+* ethstat: Determine the available counters on every read by @octo in https://github.com/collectd/collectd/pull/4504
+* feat(strset): Add a string set utility library. by @octo in https://github.com/collectd/collectd/pull/4521
+* write_prometheus: map "By/s", avoid duplicating unit suffixes by @octo in https://github.com/collectd/collectd/pull/4520
+* feat(strset): Stop-able iteration, error codes, and first users by @octo in https://github.com/collectd/collectd/pull/4522
+* [collectd 6] gpu_sysman: add fan metrics support by @eero-t in https://github.com/collectd/collectd/pull/4291
+* fix(gpu_sysman): Align metric and label names with the gpu_nvidia plugin. by @octo in https://github.com/collectd/collectd/pull/4517
+* feat(cgroups): Add support for cgroup v2. by @octo in https://github.com/collectd/collectd/pull/4508
+* processes plugin: Fix values of exited processes; align names with OTel semconv by @octo in https://github.com/collectd/collectd/pull/4526
+* smart plugin: Migrate to collectd 6 metric families by @octo in https://github.com/collectd/collectd/pull/4524
+* fix(cpu): Rename the CPU number label to `cpu.logical_number`. by @octo in https://github.com/collectd/collectd/pull/4527
+* collectd: adjust reaction to ntp time change at boot time by @hnyman in https://github.com/collectd/collectd/pull/4528
+* [collectd 6] cpufreq plugin: migration to collectd 6. by @octo in https://github.com/collectd/collectd/pull/4277
+* fix(smart): Open NVMe devices read-only. by @octo in https://github.com/collectd/collectd/pull/4531
+* Increase taskstats compatibility by @marekbecka in https://github.com/collectd/collectd/pull/3952
+* fix(disk): Stop reporting stale values for partitions. by @octo in https://github.com/collectd/collectd/pull/4534
+* disk: Add support for discard and sync statistics in Linux by @marekbecka in https://github.com/collectd/collectd/pull/3966
+* fix(build): Pass the data directory to configure as `--datadir`. by @dariemjnr in https://github.com/collectd/collectd/pull/4535
+* fix(daemon): Apply `Attribute` options in `Resource` blocks. by @octo in https://github.com/collectd/collectd/pull/4537
+* fix(daemon): Read and check the config file with `collectd -t`. by @octo in https://github.com/collectd/collectd/pull/4540
+
+## New Contributors
+* @hnyman made their first contribution in https://github.com/collectd/collectd/pull/4528
+* @dariemjnr made their first contribution in https://github.com/collectd/collectd/pull/4535
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-6.1.11...collectd-6.2.0
+
 2024-02-21, Version 6.0.0.rc3
 	* Daemon: Two new metric types have been added: "up down counters" in
 	  integer and floating point variants. Thanks to @octo. #4287
