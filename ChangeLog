@@ -1,3 +1,22 @@
+## What's Changed
+* ci: Update `version-gen.sh`, `ChangeLog`, and specfile during Semanti… by @octo in https://github.com/collectd/collectd/pull/4469
+* fix(epics): Use the correct conditional in `collectd.conf.in`. by @octo in https://github.com/collectd/collectd/pull/4472
+* docs: Add Version 5.13.0 release notes to `ChangeLog`. by @octo in https://github.com/collectd/collectd/pull/4473
+* ci(semantic-release): Run releases manually and only list PRs in the … by @octo in https://github.com/collectd/collectd/pull/4491
+* ci(semantic-release): Release from `v5/main`, not `collectd-5.12`. by @octo in https://github.com/collectd/collectd/pull/4494
+* docs(ChangeLog): Fix wrong and incomplete entries for 5.13.0. by @octo in https://github.com/collectd/collectd/pull/4495
+* ci(release): Mark the workspace as a safe git directory. by @octo in https://github.com/collectd/collectd/pull/4498
+* ci: Run `make distcheck` on Debian 13 for `v5/main`. by @octo in https://github.com/collectd/collectd/pull/4500
+* fix(write_homeassistant): retry when the first connection fails by @dwmw2 in https://github.com/collectd/collectd/pull/4518
+* feat(nut): report input.current and ups.status by @dwmw2 in https://github.com/collectd/collectd/pull/4519
+* fix(smart): Read the correct fields for Intel erase fail and NAND bytes written. by @octo in https://github.com/collectd/collectd/pull/4525
+* collectd: adjust reaction to ntp time change at boot time by @octo in https://github.com/collectd/collectd/pull/4529
+* [v5.13] fix(smart): Open NVMe devices read-only. by @octo in https://github.com/collectd/collectd/pull/4532
+* fix(daemon): Read and check the config file with `collectd -t`. by @octo in https://github.com/collectd/collectd/pull/4541
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.13.0...collectd-5.13.1
+
 2026-12-08, Version 5.13.0
 	* collectd: Improve SIGCHLD signal handling. Thanks to Edgar Fuß.
 	  #3526
