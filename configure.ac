@@ -6915,6 +6915,7 @@ plugin_write_redis="yes"
 plugin_write_riemann="$with_libriemann_client"
 plugin_write_sensu="yes"
 plugin_write_stackdriver="no"
+plugin_write_homeassistant="no"
 plugin_write_syslog="yes"
 plugin_write_tsdb="yes"
 plugin_xencpu="no"
@@ -7086,6 +7087,10 @@ fi
 
 if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
   plugin_write_stackdriver="yes"
+fi
+
+if test "x$with_libmosquitto" = "xyes" && test "x$with_libssl" = "xyes"; then
+  plugin_write_homeassistant="yes"
 fi
 
 if test "x$with_libcurl" = "xyes" && test "x$with_libxml2" = "xyes"; then
@@ -7607,6 +7612,7 @@ AC_PLUGIN([vmem],                [$plugin_vmem],              [Virtual memory st
 AC_PLUGIN([vserver],             [$plugin_vserver],           [Linux VServer statistics])
 AC_PLUGIN([wireless],            [$plugin_wireless],          [Wireless statistics])
 AC_PLUGIN([write_graphite],      [$plugin_write_graphite],    [Graphite / Carbon output plugin])
+AC_PLUGIN([write_homeassistant], [$plugin_write_homeassistant],        [Home Assistant MQTT discovery output plugin])
 AC_PLUGIN([write_http],          [$plugin_write_http],        [HTTP output plugin])
 AC_PLUGIN([write_influxdb_udp],  [$plugin_write_influxdb_udp],[Influxdb udp output plugin])
 AC_PLUGIN([write_kafka],         [$plugin_write_kafka],       [Kafka output plugin])
@@ -8054,6 +8060,7 @@ AC_MSG_RESULT([    vmem  . . . . . . . . $enable_vmem])
 AC_MSG_RESULT([    vserver . . . . . . . $enable_vserver])
 AC_MSG_RESULT([    wireless  . . . . . . $enable_wireless])
 AC_MSG_RESULT([    write_graphite  . . . $enable_write_graphite])
+AC_MSG_RESULT([    write_homeassistant . $enable_write_homeassistant])
 AC_MSG_RESULT([    write_http  . . . . . $enable_write_http])
 AC_MSG_RESULT([    write_influxdb_udp. . $enable_write_influxdb_udp])
 AC_MSG_RESULT([    write_kafka . . . . . $enable_write_kafka])

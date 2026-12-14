@@ -577,6 +577,11 @@ Features
       can be configured to avoid logging send errors (especially useful when
       using UDP).
 
+    - write_homeassistant
+      Sends data to an MQTT broker the way a Home Assistant "MQTT discovery"
+      device does: each metric is announced as a sensor of the host it belongs
+      to and then published to a topic of its own.
+
     - write_http
       Sends the values collected by collectd to a web-server using HTTP POST
       requests. The transmitted data is either in a form understood by the
