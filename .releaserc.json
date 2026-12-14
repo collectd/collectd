@@ -1,6 +1,8 @@
 {
   "branches": [
-    "collectd-5.12"
+    "main",
+    { "name": "v5/main", "range": "5.13.x" },
+    { "name": "collectd-5.12", "range": "5.12.x" }
   ],
   "tagFormat": "collectd-${version}",
   "plugins": [
@@ -8,6 +10,9 @@
       "@bobvanderlinden/semantic-release-pull-request-analyzer",
       {
         "labels": {
+          "Breaking": "major",
+          "Feature": "minor",
+          "New plugin": "minor",
           "Bug": "patch",
           "Fix": "patch",
           "Patch": "patch"
