@@ -54,6 +54,7 @@ EXTRA_DIST = \
 	opentelemetry-proto/opentelemetry/proto/resource/v1/resource.proto \
 	proto/collectd.proto \
 	proto/types.proto \
+	README.md \
 	src/collectd-email.pod \
 	src/collectd-exec.pod \
 	src/collectd-java.pod \
