@@ -672,6 +672,7 @@
 #	FSType "ext3"
 #	IgnoreSelected false
 #
+#	HostRoot "/host/root"
 #	LogOnce false
 #	ReportInodes false
 #	ReportUsage true
