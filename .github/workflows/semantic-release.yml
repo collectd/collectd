@@ -34,11 +34,12 @@ jobs:
         branch: ${{ fromJSON(github.event_name == 'schedule' && '["main", "v5/main", "collectd-5.12"]' || '["main"]') }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
           token: ${{ secrets.COLLECTD_BOT_TOKEN }}
           fetch-depth: 0
+          filter: blob:none # we don't need all blobs, only the full tree
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -59,10 +60,12 @@ jobs:
 
       - name: Run Semantic Release
         run: |
-          args=(--branches "${BRANCH}")
-          if [[ "${DRY_RUN}" == "true" ]]; then
+          args=()
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
             args+=(--dry-run)
           fi
+          GITHUB_REF="refs/heads/${BRANCH:?}"
+          export GITHUB_REF
           npx semantic-release "${args[@]}"
         env:
           GITHUB_TOKEN: ${{ secrets.COLLECTD_BOT_TOKEN }}
