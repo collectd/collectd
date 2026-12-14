@@ -522,13 +522,12 @@ gauge_t *uc_get_rate_vl(const data_set_t *ds, const value_list_t *vl) {
     }
 
     int status = uc_get_rate(fam->metric.ptr, ret + i);
+    metric_family_free(fam);
     if (status != 0) {
       free(ret);
       errno = status;
       return NULL;
     }
-
-    metric_family_free(fam);
   }
 
   return ret;
