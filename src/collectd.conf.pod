@@ -3958,42 +3958,24 @@ counters for "corrected" and "uncorrected" errors.
 
 =head2 Plugin C<grpc>
 
-The I<grpc> plugin provides an RPC interface to submit values to or query
-values from collectd based on the open source gRPC framework. It exposes an
-end-point for dispatching values to the daemon.
+The I<grpc> plugin provides an RPC interface to submit values to collectd
+based on the open source gRPC framework. It exposes an end-point for
+dispatching values to the daemon via the C<PutValues> function.
+
+The C<PutValues> function exists for compatibility with collectd 5: it accepts
+value lists and dispatches them using the collectd 5 compatibility layer. New
+integrations should use the I<open_telemetry> plugin instead.
+
+The C<QueryValues> function is no longer implemented by collectd 6. Calls to it
+fail with the C<UNIMPLEMENTED> status code.
+
+The B<Server> option has been removed – sending metrics to a gRPC server is not
+supported by the gRPC plugin in collectd 6. Use the C<open_telemetry> plugin to
+export metrics via gRPC instead.
 
 The B<gRPC> homepage can be found at L<https://grpc.io/>.
 
 =over 4
-
-=item B<Server> I<Host> I<Port>
-
-The B<Server> statement sets the address of a server to which to send metrics
-via the C<DispatchValues> function.
-
-The argument I<Host> may be a hostname, an IPv4 address, or an IPv6 address.
-It may also have the special value I<unix>, in which case I<port> will be the
-filesystem path of the unix socket to connect to.
-
-Optionally, B<Server> may be specified as a configuration block which supports
-the following options:
-
-=over 4
-
-=item B<EnableSSL> B<false>|B<true>
-
-Whether to require SSL for outgoing connections. Default: false.
-
-=item B<SSLCACertificateFile> I<Filename>
-
-=item B<SSLCertificateFile> I<Filename>
-
-=item B<SSLCertificateKeyFile> I<Filename>
-
-Filenames specifying SSL certificate and key material to be used with SSL
-connections.
-
-=back
 
 =item B<Listen> I<Host> I<Port>
 
