@@ -1,4 +1,16 @@
 ## What's Changed
+* ci(release): Mark the workspace as a safe git directory. by @octo in https://github.com/collectd/collectd/pull/4497
+* Add a Debian 13 distcheck job and fix the Debian 13 build (collectd-5.12) by @octo in https://github.com/collectd/collectd/pull/4499
+* fix(intel_rdt): Support 6-argument pqos_mon_start_cores() in libpqos … by @octo in https://github.com/collectd/collectd/pull/4501
+* NUT plugin: import `<time.h>` before `<upsclient.h>`. by @octo in https://github.com/collectd/collectd/pull/4502
+* collectd: adjust reaction to ntp time change at boot time by @octo in https://github.com/collectd/collectd/pull/4530
+* [v5.12] fix(smart): Open NVMe devices read-only. by @octo in https://github.com/collectd/collectd/pull/4533
+* fix(daemon): Read and check the config file with `collectd -t`. by @octo in https://github.com/collectd/collectd/pull/4542
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.12.1...collectd-5.12.2
+
+## What's Changed
 * cirrus: drop CentOS6 by @mrunge in https://github.com/collectd/collectd/pull/3985
 * [ci][cirrus] Replace trusty with bionic/focal in debian_default_toolc… by @mrunge in https://github.com/collectd/collectd/pull/3986
 * virt: Add hugetlb_ metrics by @bshephar in https://github.com/collectd/collectd/pull/3982
