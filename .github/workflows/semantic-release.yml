@@ -23,11 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.COLLECTD_BOT_TOKEN }}
-          ref: v5/main
           fetch-depth: 0
+          filter: blob:none # we don't need all blobs, only the full tree
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -46,8 +46,8 @@ jobs:
 
       - name: Run Semantic Release
         run: |
-          args=(--branches v5/main)
-          if [[ "${DRY_RUN}" == "true" ]]; then
+          args=()
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
             args+=(--dry-run)
           fi
           npx semantic-release "${args[@]}"
