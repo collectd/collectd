@@ -48,7 +48,7 @@ cp contrib/aix/init.d-collectd $RPM_BUILD_ROOT/etc/rc.d/init.d/collectd
 
 %files
 %defattr(-,root,system)
-%doc AUTHORS COPYING ChangeLog INSTALL NEWS README
+%doc AUTHORS COPYING ChangeLog INSTALL NEWS README.md
 %config(noreplace) %attr(0644,root,system) %{_sysconfdir}/collectd.conf
 %attr(0755,root,system) /etc/rc.d/init.d/collectd
 %attr(0755,root,system) %{_sbindir}/collectd

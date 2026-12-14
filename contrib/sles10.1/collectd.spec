@@ -79,7 +79,7 @@ chkconfig collectd off
 
 %files
 %defattr(-,root,root)
-%doc AUTHORS COPYING ChangeLog INSTALL NEWS README
+%doc AUTHORS COPYING ChangeLog INSTALL NEWS README.md
 %doc contrib
 %config /etc/collectd.conf
 %attr(0755,root,root) /etc/init.d/collectd
