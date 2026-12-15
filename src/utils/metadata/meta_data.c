@@ -117,27 +117,19 @@ static meta_entry_t *md_entry_clone_contents(const meta_entry_t *orig) /* {{{ */
   if (copy == NULL)
     return NULL;
   copy->type = orig->type;
-  if (copy->type == MD_TYPE_STRING)
+  if (copy->type == MD_TYPE_STRING) {
     copy->value.mv_string = strdup(orig->value.mv_string);
-  else
+    if (copy->value.mv_string == NULL) {
+      free(copy->key);
+      free(copy);
+      return NULL;
+    }
+  } else {
     copy->value = orig->value;
+  }
 
   return copy;
 } /* }}} meta_entry_t *md_entry_clone_contents */
-
-static meta_entry_t *md_entry_clone(const meta_entry_t *orig) /* {{{ */
-{
-  meta_entry_t *copy;
-
-  if (orig == NULL)
-    return NULL;
-
-  copy = md_entry_clone_contents(orig);
-  if (copy != NULL)
-    copy->next = md_entry_clone(orig->next);
-
-  return copy;
-} /* }}} meta_entry_t *md_entry_clone */
 
 static void md_entry_free(meta_entry_t *e) /* {{{ */
 {
@@ -219,6 +211,8 @@ static int md_entry_insert_clone(meta_data_t *md, meta_entry_t *orig) /* {{{ */
    */
 
   e = md_entry_clone_contents(orig);
+  if (e == NULL)
+    return ENOMEM;
 
   prev = NULL;
   this = md->head;
@@ -313,8 +307,17 @@ meta_data_t *meta_data_clone(meta_data_t *orig) /* {{{ */
   if (copy == NULL)
     return NULL;
 
+  meta_entry_t **next = &copy->head;
   pthread_mutex_lock(&orig->lock);
-  copy->head = md_entry_clone(orig->head);
+  for (const meta_entry_t *e = orig->head; e != NULL; e = e->next) {
+    *next = md_entry_clone_contents(e);
+    if (*next == NULL) {
+      pthread_mutex_unlock(&orig->lock);
+      meta_data_destroy(copy);
+      return NULL;
+    }
+    next = &(*next)->next;
+  }
   pthread_mutex_unlock(&orig->lock);
 
   return copy;
@@ -327,16 +330,19 @@ int meta_data_clone_merge(meta_data_t **dest, meta_data_t *orig) /* {{{ */
 
   if (*dest == NULL) {
     *dest = meta_data_clone(orig);
-    return 0;
+    return *dest == NULL ? ENOMEM : 0;
   }
 
+  int status = 0;
   pthread_mutex_lock(&orig->lock);
   for (meta_entry_t *e = orig->head; e != NULL; e = e->next) {
-    md_entry_insert_clone((*dest), e);
+    status = md_entry_insert_clone(*dest, e);
+    if (status != 0)
+      break;
   }
   pthread_mutex_unlock(&orig->lock);
 
-  return 0;
+  return status;
 } /* }}} int meta_data_clone_merge */
 
 void meta_data_destroy(meta_data_t *md) /* {{{ */

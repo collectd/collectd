@@ -110,8 +110,33 @@ DEF_TEST(base) {
   return 0;
 }
 
+DEF_TEST(clone) {
+  meta_data_t *orig = meta_data_create();
+  CHECK_NOT_NULL(orig);
+  meta_data_t *copy = meta_data_clone(orig);
+  CHECK_NOT_NULL(copy);
+  meta_data_destroy(copy);
+
+  CHECK_ZERO(meta_data_add_signed_int(orig, "count", 42));
+  CHECK_ZERO(meta_data_add_string(orig, "name", "example"));
+  copy = meta_data_clone(orig);
+  CHECK_NOT_NULL(copy);
+  meta_data_destroy(orig);
+
+  int64_t count;
+  CHECK_ZERO(meta_data_get_signed_int(copy, "count", &count));
+  EXPECT_EQ_INT(42, count);
+  char *name = NULL;
+  CHECK_ZERO(meta_data_get_string(copy, "name", &name));
+  EXPECT_EQ_STR("example", name);
+  sfree(name);
+  meta_data_destroy(copy);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(base);
+  RUN_TEST(clone);
 
   END_TEST;
 }
