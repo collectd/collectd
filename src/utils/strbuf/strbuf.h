@@ -83,24 +83,26 @@ void strbuf_destroy(strbuf_t *buf);
  * will *not* release (all) the allocated memory. */
 void strbuf_reset(strbuf_t *buf);
 
-/* strbuf_print adds "s" to the buffer. If the size of the buffer is static and
- * there is no space available in the buffer, ENOSPC is returned. */
+/* The print functions below return ENOSPC if the buffer has a fixed size and
+ * the output does not fit. In that case, as much of the output as fits is
+ * written and the buffer remains null-terminated. */
+
+/* strbuf_print adds "s" to the buffer. */
 int strbuf_print(strbuf_t *buf, char const *s);
 
-/* strbuf_printf adds a string to the buffer using formatting. If the size of
- * the buffer is static and there is no space available in the buffer, ENOSPC
- * is returned. */
+/* strbuf_printf adds a string to the buffer using formatting. */
 int strbuf_printf(strbuf_t *buf, char const *format, ...);
 
-/* strbuf_printn adds at most n bytes from "s" to the buffer.  If the size of
- * the buffer is static and there is no space available in the buffer, ENOSPC
- * is returned. */
+/* strbuf_printn adds at most n characters from "s" to the buffer, stopping
+ * early at a null byte. "n" does not include the terminating null byte, e.g.
+ * strbuf_printn(buf, "foobar", 3) adds "foo". */
 int strbuf_printn(strbuf_t *buf, char const *s, size_t n);
 
 /* strbuf_print_escaped adds an escaped copy of "s" to the buffer. Each
  * character in "need_escape" is prefixed by "escape_char". If "escape_char" is
  * '\' (backslash), newline (\n), cartridge return (\r) and tab (\t) are
- * handled correctly. */
+ * handled correctly. An escape sequence is never truncated: if it does not fit,
+ * it is omitted entirely. */
 int strbuf_print_escaped(strbuf_t *buf, char const *s, char const *need_escape,
                          char escape_char);
 

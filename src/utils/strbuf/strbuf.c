@@ -154,18 +154,17 @@ int strbuf_print(strbuf_t *buf, char const *s) {
   if (status != 0)
     return status;
 
-  size_t bytes = strbuf_avail(buf);
-  if (bytes == 0)
+  size_t avail = strbuf_avail(buf);
+  if (avail == 0)
     return ENOSPC;
 
-  if (bytes > s_len)
-    bytes = s_len;
+  size_t n = (avail < s_len) ? avail : s_len;
 
-  memmove(buf->ptr + buf->pos, s, bytes);
-  buf->pos += bytes;
+  memmove(buf->ptr + buf->pos, s, n);
+  buf->pos += n;
   buf->ptr[buf->pos] = 0;
 
-  return 0;
+  return (avail < s_len) ? ENOSPC : 0;
 }
 
 int strbuf_printf(strbuf_t *buf, char const *format, ...) {
@@ -183,21 +182,20 @@ int strbuf_printf(strbuf_t *buf, char const *format, ...) {
   if (status != 0)
     return status;
 
-  size_t bytes = strbuf_avail(buf);
-  if (bytes == 0)
+  size_t avail = strbuf_avail(buf);
+  if (avail == 0)
     return ENOSPC;
 
-  if (bytes > s_len)
-    bytes = s_len;
+  size_t n = (avail < s_len) ? avail : s_len;
 
   va_start(ap, format);
-  (void)vsnprintf(buf->ptr + buf->pos, bytes + 1, format, ap);
+  (void)vsnprintf(buf->ptr + buf->pos, n + 1, format, ap);
   va_end(ap);
 
-  buf->pos += bytes;
+  buf->pos += n;
   buf->ptr[buf->pos] = 0;
 
-  return 0;
+  return (avail < s_len) ? ENOSPC : 0;
 }
 
 #if !HAVE_STRNLEN
@@ -223,18 +221,17 @@ int strbuf_printn(strbuf_t *buf, char const *s, size_t n) {
   if (status != 0)
     return status;
 
-  size_t bytes = strbuf_avail(buf);
-  if (bytes == 0)
+  size_t avail = strbuf_avail(buf);
+  if (avail == 0)
     return ENOSPC;
 
-  if (bytes > s_len)
-    bytes = s_len;
+  n = (avail < s_len) ? avail : s_len;
 
-  memmove(buf->ptr + buf->pos, s, bytes);
-  buf->pos += bytes;
+  memmove(buf->ptr + buf->pos, s, n);
+  buf->pos += n;
   buf->ptr[buf->pos] = 0;
 
-  return 0;
+  return (avail < s_len) ? ENOSPC : 0;
 }
 
 int strbuf_print_escaped(strbuf_t *buf, char const *s, char const *need_escape,
@@ -263,7 +260,7 @@ int strbuf_print_escaped(strbuf_t *buf, char const *s, char const *need_escape,
 
     /* Ensure the escape sequence is not truncated. */
     if (buf->fixed && (strbuf_avail(buf) < 2)) {
-      return 0;
+      return ENOSPC;
     }
 
     char c = s[0];
@@ -321,8 +318,9 @@ int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
 
   size_t start_pos = buf->pos;
 
+  /* On ENOSPC, the truncated copy must still be restricted. */
   int status = strbuf_print(buf, s);
-  if (status != 0) {
+  if ((status != 0) && (status != ENOSPC)) {
     return status;
   }
 
@@ -332,5 +330,5 @@ int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
     }
   }
 
-  return 0;
+  return status;
 }
