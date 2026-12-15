@@ -37,6 +37,7 @@
 #include "plugin.h"
 
 #include "utils/db_query/db_query.h"
+#include "utils/format_json/format_json.h"
 #include "utils_cache.h"
 #include "utils_complain.h"
 
@@ -117,7 +118,7 @@ typedef struct {
   udb_query_t **queries;
   size_t queries_num;
 
-  c_psql_writer_t **writers;
+  c_psql_writer_t *writers;
   size_t writers_num;
 
   /* make sure we don't access the database object in parallel */
@@ -633,282 +634,98 @@ static int c_psql_read(user_data_t *ud) {
   return 0;
 } /* c_psql_read */
 
-static char *values_name_to_sqlarray(const data_set_t *ds, char *string,
-                                     size_t string_len) {
-  char *str_ptr;
-  size_t str_len;
-
-  str_ptr = string;
-  str_len = string_len;
-
-  for (size_t i = 0; i < ds->ds_num; ++i) {
-    int status = ssnprintf(str_ptr, str_len, ",'%s'", ds->ds[i].name);
-
-    if (status < 1)
-      return NULL;
-    else if ((size_t)status >= str_len) {
-      str_len = 0;
-      break;
-    } else {
-      str_ptr += status;
-      str_len -= (size_t)status;
-    }
+static int c_psql_write_metric(c_psql_database_t *db,
+                               c_psql_writer_t const *writer, metric_t const *m,
+                               const char *resource) {
+  metric_family_t const *fam = m->family;
+  metric_type_t type = fam->type;
+  value_t value = m->value;
+  if (writer->store_rates && IS_MONOTONIC(type)) {
+    if (uc_get_rate(m, &value.gauge) != 0 || isnan(value.gauge))
+      return 0; /* No rate until we have two samples. */
+    type = METRIC_TYPE_GAUGE;
   }
 
-  if (str_len <= 2) {
-    log_err("c_psql_write: Failed to stringify value names");
-    return NULL;
-  }
+  char timestamp[RFC3339NANO_SIZE];
+  if (rfc3339nano_local(timestamp, sizeof(timestamp), m->time) != 0)
+    return -1;
 
-  /* overwrite the first comma */
-  string[0] = '{';
-  str_ptr[0] = '}';
-  str_ptr[1] = '\0';
+  char number[128];
+  strbuf_t buf = STRBUF_CREATE_STATIC(number);
+  if (value_marshal_text(&buf, value, type) != 0)
+    return -1;
 
-  return string;
-} /* values_name_to_sqlarray */
-
-static char *values_type_to_sqlarray(const data_set_t *ds, char *string,
-                                     size_t string_len, bool store_rates) {
-  char *str_ptr;
-  size_t str_len;
-
-  str_ptr = string;
-  str_len = string_len;
-
-  for (size_t i = 0; i < ds->ds_num; ++i) {
-    int status;
-
-    if (store_rates)
-      status = ssnprintf(str_ptr, str_len, ",'gauge'");
-    else
-      status = ssnprintf(str_ptr, str_len, ",'%s'",
-                         DS_TYPE_TO_STRING(ds->ds[i].type));
-
-    if (status < 1) {
-      str_len = 0;
-      break;
-    } else if ((size_t)status >= str_len) {
-      str_len = 0;
-      break;
-    } else {
-      str_ptr += status;
-      str_len -= (size_t)status;
-    }
-  }
-
-  if (str_len <= 2) {
-    log_err("c_psql_write: Failed to stringify value types");
-    return NULL;
-  }
-
-  /* overwrite the first comma */
-  string[0] = '{';
-  str_ptr[0] = '}';
-  str_ptr[1] = '\0';
-
-  return string;
-} /* values_type_to_sqlarray */
-
-static char *values_to_sqlarray(const data_set_t *ds, const value_list_t *vl,
-                                char *string, size_t string_len,
-                                bool store_rates) {
-  char *str_ptr;
-  size_t str_len;
-
-  gauge_t *rates = NULL;
-
-  str_ptr = string;
-  str_len = string_len;
-
-  for (size_t i = 0; i < vl->values_len; ++i) {
-    int status = 0;
-
-    if ((ds->ds[i].type != DS_TYPE_GAUGE) &&
-        (ds->ds[i].type != DS_TYPE_COUNTER) &&
-        (ds->ds[i].type != DS_TYPE_DERIVE)) {
-      log_err("c_psql_write: Unknown data source type: %i", ds->ds[i].type);
-      sfree(rates);
-      return NULL;
-    }
-
-    if (ds->ds[i].type == DS_TYPE_GAUGE)
-      status =
-          ssnprintf(str_ptr, str_len, "," GAUGE_FORMAT, vl->values[i].gauge);
-    else if (store_rates) {
-      if (rates == NULL)
-        rates = uc_get_rate_vl(ds, vl);
-      if (rates == NULL) {
-        log_err("c_psql_write: Failed to determine rate");
-        return NULL;
-      }
-
-      status = ssnprintf(str_ptr, str_len, ",%lf", rates[i]);
-    } else if (ds->ds[i].type == DS_TYPE_COUNTER)
-      status = ssnprintf(str_ptr, str_len, ",%" PRIu64,
-                         (uint64_t)vl->values[i].counter);
-    else if (ds->ds[i].type == DS_TYPE_DERIVE)
-      status = ssnprintf(str_ptr, str_len, ",%" PRIi64, vl->values[i].derive);
-
-    if (status < 1) {
-      str_len = 0;
-      break;
-    } else if ((size_t)status >= str_len) {
-      str_len = 0;
-      break;
-    } else {
-      str_ptr += status;
-      str_len -= (size_t)status;
-    }
-  }
-
-  sfree(rates);
-
-  if (str_len <= 2) {
-    log_err("c_psql_write: Failed to stringify value list");
-    return NULL;
-  }
-
-  /* overwrite the first comma */
-  string[0] = '{';
-  str_ptr[0] = '}';
-  str_ptr[1] = '\0';
-
-  return string;
-} /* values_to_sqlarray */
-
-static int c_psql_write(const data_set_t *ds, const value_list_t *vl,
-                        user_data_t *ud) {
-  c_psql_database_t *db;
-
-  char time_str[RFC3339NANO_SIZE];
-  char values_name_str[1024];
-  char values_type_str[1024];
-  char values_str[1024];
-
-  const char *params[9];
-
-  int success = 0;
-
-  if ((ud == NULL) || (ud->data == NULL)) {
-    log_err("c_psql_write: Invalid user data.");
+  strbuf_t labels = STRBUF_CREATE;
+  if (format_json_label_set(&labels, m->label) != 0) {
+    STRBUF_DESTROY(labels);
     return -1;
   }
 
-  db = ud->data;
-  assert(db->database != NULL);
-  assert(db->writers != NULL);
+  const char *params[] = {timestamp, fam->name, METRIC_TYPE_TO_STRING(type),
+                          fam->unit, resource,  labels.ptr,
+                          number};
+  int status = -1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (c_psql_check_connection(db) != 0)
+      break;
+    if (db->commit_interval > 0 && db->next_commit == 0 &&
+        c_psql_begin(db) != 0)
+      break;
 
-  if (rfc3339nano_local(time_str, sizeof(time_str), vl->time) != 0) {
-    log_err("c_psql_write: Failed to convert time to RFC 3339 format");
-    return -1;
-  }
-
-  if (values_name_to_sqlarray(ds, values_name_str, sizeof(values_name_str)) ==
-      NULL)
-    return -1;
-
-#define VALUE_OR_NULL(v) ((((v) == NULL) || (*(v) == '\0')) ? NULL : (v))
-
-  params[0] = time_str;
-  params[1] = vl->host;
-  params[2] = vl->plugin;
-  params[3] = VALUE_OR_NULL(vl->plugin_instance);
-  params[4] = vl->type;
-  params[5] = VALUE_OR_NULL(vl->type_instance);
-  params[6] = values_name_str;
-
-#undef VALUE_OR_NULL
-
-  if (db->expire_delay > 0 &&
-      vl->time < (cdtime() - vl->interval - db->expire_delay)) {
-    log_info("c_psql_write: Skipped expired value @ %s - %s/%s-%s/%s-%s/%s",
-             params[0], params[1], params[2], params[3], params[4], params[5],
-             params[6]);
-    return 0;
-  }
-
-  pthread_mutex_lock(&db->db_lock);
-
-  if (0 != c_psql_check_connection(db)) {
-    pthread_mutex_unlock(&db->db_lock);
-    return -1;
-  }
-
-  if ((db->commit_interval > 0) && (db->next_commit == 0))
-    c_psql_begin(db);
-
-  for (size_t i = 0; i < db->writers_num; ++i) {
-    c_psql_writer_t *writer;
-    PGresult *res;
-
-    writer = db->writers[i];
-
-    if (values_type_to_sqlarray(ds, values_type_str, sizeof(values_type_str),
-                                writer->store_rates) == NULL) {
-      pthread_mutex_unlock(&db->db_lock);
-      return -1;
+    PGresult *res =
+        PQexecParams(db->conn, writer->statement, STATIC_ARRAY_SIZE(params),
+                     NULL, params, NULL, NULL, 0);
+    ExecStatusType result = PQresultStatus(res);
+    PQclear(res);
+    if (result == PGRES_COMMAND_OK || result == PGRES_TUPLES_OK) {
+      status = 0;
+      break;
     }
-
-    if (values_to_sqlarray(ds, vl, values_str, sizeof(values_str),
-                           writer->store_rates) == NULL) {
-      pthread_mutex_unlock(&db->db_lock);
-      return -1;
-    }
-
-    params[7] = values_type_str;
-    params[8] = values_str;
-
-    res = PQexecParams(db->conn, writer->statement, STATIC_ARRAY_SIZE(params),
-                       NULL, (const char *const *)params, NULL, NULL,
-                       /* return text data */ 0);
-
-    if ((PGRES_COMMAND_OK != PQresultStatus(res)) &&
-        (PGRES_TUPLES_OK != PQresultStatus(res))) {
-      PQclear(res);
-
-      if ((CONNECTION_OK != PQstatus(db->conn)) &&
-          (0 == c_psql_check_connection(db))) {
-        /* try again */
-        res = PQexecParams(
-            db->conn, writer->statement, STATIC_ARRAY_SIZE(params), NULL,
-            (const char *const *)params, NULL, NULL, /* return text data */ 0);
-
-        if ((PGRES_COMMAND_OK == PQresultStatus(res)) ||
-            (PGRES_TUPLES_OK == PQresultStatus(res))) {
-          PQclear(res);
-          success = 1;
-          continue;
-        }
-      }
-
-      log_err("Failed to execute SQL query: %s", PQerrorMessage(db->conn));
-      log_info("SQL query was: '%s', "
-               "params: %s, %s, %s, %s, %s, %s, %s, %s",
-               writer->statement, params[0], params[1], params[2], params[3],
-               params[4], params[5], params[6], params[7]);
-
-      /* this will abort any current transaction -> restart */
+    if (PQstatus(db->conn) == CONNECTION_OK || attempt == 1) {
+      log_err("Writer %s failed for %s: %s", writer->name, fam->name,
+              PQerrorMessage(db->conn));
       if (db->next_commit > 0)
         c_psql_commit(db);
-
-      pthread_mutex_unlock(&db->db_lock);
-      return -1;
+      break;
     }
-
-    PQclear(res);
-    success = 1;
+    db->next_commit = 0;
   }
 
-  if ((db->next_commit > 0) && (cdtime() > db->next_commit))
-    c_psql_commit(db);
+  STRBUF_DESTROY(labels);
+  return status;
+}
 
-  pthread_mutex_unlock(&db->db_lock);
+static int c_psql_write(metric_family_t const *fam, user_data_t *ud) {
+  if (ud == NULL || ud->data == NULL)
+    return EINVAL;
+  if (fam->metric.num == 0)
+    return 0;
 
-  if (!success)
+  c_psql_database_t *db = ud->data;
+  strbuf_t resource = STRBUF_CREATE;
+  if (format_json_label_set(&resource, fam->resource) != 0) {
+    STRBUF_DESTROY(resource);
     return -1;
-  return 0;
-} /* c_psql_write */
+  }
+
+  int status = 0;
+  pthread_mutex_lock(&db->db_lock);
+  for (size_t i = 0; i < fam->metric.num; i++) {
+    metric_t const *m = fam->metric.ptr + i;
+    if (db->expire_delay > 0 &&
+        m->time + m->interval + db->expire_delay < cdtime())
+      continue;
+    for (size_t j = 0; j < db->writers_num; j++) {
+      if (c_psql_write_metric(db, &db->writers[j], m, resource.ptr) != 0)
+        status = -1;
+    }
+  }
+  if (db->next_commit > 0 && cdtime() > db->next_commit)
+    c_psql_commit(db);
+  pthread_mutex_unlock(&db->db_lock);
+  STRBUF_DESTROY(resource);
+  return status;
+}
 
 /* We cannot flush single identifiers as all we do is to commit the currently
  * running transaction, thus making sure that all written data is actually
@@ -930,8 +747,12 @@ static int c_psql_flush(cdtime_t timeout,
     /* don't commit if the timeout is larger than the regular commit
      * interval as in that case all requested data has already been
      * committed */
+    if (db->writers_num == 0)
+      continue;
+    pthread_mutex_lock(&db->db_lock);
     if ((db->next_commit > 0) && (db->commit_interval > timeout))
       c_psql_commit(db);
+    pthread_mutex_unlock(&db->db_lock);
   }
   return 0;
 } /* c_psql_flush */
@@ -946,7 +767,7 @@ static int c_psql_shutdown(void) {
 
     if (db->writers_num > 0) {
       char cb_name[DATA_MAX_NAME_LEN];
-      ssnprintf(cb_name, sizeof(cb_name), "postgresql-%s", db->database);
+      ssnprintf(cb_name, sizeof(cb_name), "postgresql-%s", db->instance);
 
       if (!had_flush) {
         plugin_unregister_flush("postgresql");
@@ -971,6 +792,10 @@ static int c_psql_shutdown(void) {
   queries = NULL;
   queries_num = 0;
 
+  for (size_t i = 0; i < writers_num; i++) {
+    sfree(writers[i].name);
+    sfree(writers[i].statement);
+  }
   sfree(writers);
   writers = NULL;
   writers_num = 0;
@@ -1039,7 +864,7 @@ static int config_query_callback(udb_query_t *q, oconfig_item_t *ci) {
 
 static int config_add_writer(oconfig_item_t *ci, c_psql_writer_t *src_writers,
                              size_t src_writers_num,
-                             c_psql_writer_t ***dst_writers,
+                             c_psql_writer_t **dst_writers,
                              size_t *dst_writers_num) {
   char *name;
 
@@ -1056,7 +881,7 @@ static int config_add_writer(oconfig_item_t *ci, c_psql_writer_t *src_writers,
   name = ci->values[0].value.string;
 
   for (i = 0; i < src_writers_num; ++i) {
-    c_psql_writer_t **tmp;
+    c_psql_writer_t *tmp;
 
     if (strcasecmp(name, src_writers[i].name) != 0)
       continue;
@@ -1067,7 +892,9 @@ static int config_add_writer(oconfig_item_t *ci, c_psql_writer_t *src_writers,
       return -1;
     }
 
-    tmp[*dst_writers_num] = src_writers + i;
+    /* The global array may move as more writers are configured.
+     * Strings remain owned by the global writer until shutdown. */
+    tmp[*dst_writers_num] = src_writers[i];
 
     *dst_writers = tmp;
     ++(*dst_writers_num);
@@ -1116,8 +943,14 @@ static int c_psql_config_writer(oconfig_item_t *ci) {
       status = cf_util_get_boolean(c, &writer->store_rates);
     else
       log_warn("Ignoring unknown config key \"%s\".", c->key);
+    if (status != 0)
+      break;
   }
 
+  if (writer->statement == NULL) {
+    log_err("Writer %s requires a Statement.", writer->name);
+    status = EINVAL;
+  }
   if (status != 0) {
     sfree(writer->statement);
     sfree(writer->name);
