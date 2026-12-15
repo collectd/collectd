@@ -97,14 +97,41 @@ static int value_list_to_string(char *buffer, int buffer_len,
   return 0;
 } /* int value_list_to_string */
 
+static int check_vl_component(const char *s, bool required) {
+  if (s == NULL || s[0] == 0)
+    return required ? EINVAL : 0;
+
+  if (strchr(s, '/') != NULL)
+    return EINVAL;
+
+  if (required) {
+    /* Required components (host, plugin, type) may end up being a path segment
+     * on their own. Prohibit "." and ".." to avoid path traversial issues. */
+    if ((strcmp(s, ".") == 0) || (strcmp(s, "..") == 0))
+      return EINVAL;
+  }
+
+  return 0;
+} /* int check_vl_component */
+
 static int value_list_to_filename(char *buffer, size_t buffer_size,
                                   value_list_t const *vl) {
-  int status;
-
   char *ptr = buffer;
   size_t ptr_size = buffer_size;
-  time_t now;
-  struct tm struct_tm;
+
+  if (check_vl_component(vl->host, true) != 0 ||
+      check_vl_component(vl->plugin, true) != 0 ||
+      check_vl_component(vl->plugin_instance, false) != 0 ||
+      check_vl_component(vl->type, true) != 0 ||
+      check_vl_component(vl->type_instance, false) != 0) {
+    char name[5 * DATA_MAX_NAME_LEN] = {0};
+    FORMAT_VL(name, sizeof(name), vl);
+
+    ERROR(
+        "csv plugin: Invalid character or path component in value list \"%s\".",
+        name);
+    return EINVAL;
+  }
 
   if (datadir != NULL) {
     size_t len = strlen(datadir) + 1;
@@ -118,7 +145,7 @@ static int value_list_to_filename(char *buffer, size_t buffer_size,
     ptr += len;
   }
 
-  status = FORMAT_VL(ptr, ptr_size, vl);
+  int status = FORMAT_VL(ptr, ptr_size, vl);
   if (status != 0)
     return status;
 
@@ -141,7 +168,9 @@ static int value_list_to_filename(char *buffer, size_t buffer_size,
 
   /* TODO: Find a way to minimize the calls to `localtime_r',
    * since they are pretty expensive.. */
-  now = time(NULL);
+  time_t now = time(NULL);
+
+  struct tm struct_tm = {0};
   if (localtime_r(&now, &struct_tm) == NULL) {
     ERROR("csv plugin: localtime_r failed");
     return -1;
