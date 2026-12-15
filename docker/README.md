@@ -36,7 +36,7 @@ the host's network namespace and mount the host's root file system, for
 example at `/host`:
 
 ```bash
-docker run --network=host -v /:/host:ro,rslave \
+docker run --network=host -v /:/host:ro \
   -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 ```
 
@@ -64,5 +64,21 @@ SysDir "/host/sys"
   `overlay`.
 - `--network=host` is needed for the `interface` plugin: `/proc/net` always
   shows the network namespace of the process reading it, even under `ProcDir`.
-- `rslave` makes file systems that the host mounts after the container started
-  visible in the container.
+- By default, file systems that the host mounts after the container started,
+  such as a USB drive, also appear in the container and `df` will report them.
+  If the host's `/` is a private mount, new mounts do not show up, and you need
+  to restart the container for `df` to pick them up. You can verify this
+  setting using `findmnt -o TARGET,PROPAGATION /`.
+- Read-only bind mounts (such as `-v /:/host:ro`) behave differently depending
+  on your environment and when file systems are mounted:
+  - **Linux kernel 5.12+, Docker 25+, and Docker API 1.44+:** The `ro` option
+    is applied recursively, making file systems mounted below `/` (such as
+    `/home` and `/var`) read-only as well.
+  - **Older versions:** The `ro` option applies to `/` only. Nested mounts
+    remain writable inside the container.
+  - **Mounts added after container startup:** On all versions, file systems
+    mounted by the host after the container starts are writable inside the
+    container.
+
+  In all cases where a mount remains writable, standard UID-based access
+  control still applies.
