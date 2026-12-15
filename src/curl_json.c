@@ -845,21 +845,16 @@ static int cj_init_value_list(cj_t *db, cj_key_t *key, value_t *value,
   if (key->instance != NULL) {
     sstrncpy(vl->type_instance, key->instance, sizeof(vl->type_instance));
   } else {
-    char *buf = vl->type_instance;
-    size_t buf_len = sizeof(vl->type_instance);
-
-    buf[0] = 0;
+    strbuf_t buf = STRBUF_CREATE_STATIC(vl->type_instance);
 
     for (int i = 0; i < db->depth; i++) {
-      int status =
-          snprintf(buf, buf_len, i ? "-%s" : "%s", db->state[i + 1].name);
-      if (status < 0 || (size_t)status >= buf_len) {
-        ERROR("curl_json plugin: Buffer overflow building type instance.");
-        return ENOBUFS;
+      int status = strbuf_printf(&buf, i ? "-%s" : "%s", db->state[i + 1].name);
+      if (status != 0) {
+        ERROR("curl_json plugin: Type instance \"%s...\" exceeds %zu bytes, "
+              "dropping value.",
+              vl->type_instance, sizeof(vl->type_instance) - 1);
+        return status;
       }
-
-      buf += (size_t)status;
-      buf_len -= (size_t)status;
     }
   }
 

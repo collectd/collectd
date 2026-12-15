@@ -647,10 +647,10 @@ DEF_TEST(init_value_list) {
       /* exactly DATA_MAX_NAME_LEN-1 bytes: fits */
       {{long125, "x"}, 2, NULL, 0, NULL, DATA_MAX_NAME_LEN - 1},
       /* DATA_MAX_NAME_LEN bytes: too long */
-      {{long126, "x"}, 2, NULL, ENOBUFS, NULL, 0},
+      {{long126, "x"}, 2, NULL, ENOSPC, NULL, 0},
       /* first component fills the buffer, second would overflow */
-      {{long127, long127}, 2, NULL, ENOBUFS, NULL, 0},
-      {{long127, long127, long127}, 3, NULL, ENOBUFS, NULL, 0},
+      {{long127, long127}, 2, NULL, ENOSPC, NULL, 0},
+      {{long127, long127, long127}, 3, NULL, ENOSPC, NULL, 0},
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
