@@ -3018,7 +3018,8 @@ at all, B<all> partitions are selected.
 
 =item B<HostRoot> I<Directory>
 
-Sets the location of the root file system. Defaults to C</>.
+Sets the location of the root file system as an absolute path. Defaults to
+C</>.
 
 If I<collectd> is running in a container, this option can be used to set the
 location of the host's root file system.  If this option is set, the plugin will

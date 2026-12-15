@@ -155,6 +155,11 @@ static int df_config(const char *key, const char *value) {
     return 0;
   } else if (strcasecmp(key, "HostRoot") == 0) {
 #if KERNEL_LINUX
+    if (value[0] != '/') {
+      ERROR("df plugin: HostRoot path \"%s\" is not absolute.", value);
+      return EINVAL;
+    }
+
     char *path = strdup(value);
     if (path == NULL) {
       ERROR("df plugin: strdup failed.");
@@ -296,8 +301,12 @@ static int df_read(void) {
       continue;
 
     char path[PATH_MAX];
-    ssnprintf(path, sizeof(path), "%s%s", have_host_root() ? host_root : "",
-              mnt_ptr->dir);
+    int path_len = ssnprintf(path, sizeof(path), "%s%s",
+                             have_host_root() ? host_root : "", mnt_ptr->dir);
+    if (path_len < 0 || (size_t)path_len >= sizeof(path)) {
+      ERROR("df plugin: Path of mount point \"%s\" is too long.", mnt_ptr->dir);
+      continue;
+    }
 
     if (STATANYFS(path, &statbuf) < 0) {
       if (log_once == false || ignorelist_match(il_errors, mnt_ptr->dir) == 0) {
@@ -345,7 +354,13 @@ static int df_read(void) {
     int64_t blk_reserved = (int64_t)(statbuf.f_bfree - statbuf.f_bavail);
     int64_t blk_used = (int64_t)(statbuf.f_blocks - statbuf.f_bfree);
 
+    /* With HostRoot, "path" may be on a read-only bind mount of a writable
+     * host file system. Use the host's mount options instead. */
     bool read_only = (statbuf.f_flag & ST_RDONLY) != 0;
+    if (have_host_root()) {
+      read_only =
+          cu_mount_checkoption(mnt_ptr->options, "ro", /* full = */ 1) != NULL;
+    }
 
     metric_t m = {0};
     metric_label_set(&m, device_label, dev);
