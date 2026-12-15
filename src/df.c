@@ -60,9 +60,10 @@ static char const *const mode_ro = "ro";
 static char const *const mode_rw = "rw";
 
 static const char *config_keys[] = {
-    "Device",         "MountPoint",       "FSType",
-    "IgnoreSelected", "ReportByDevice",   "ReportInodes",
-    "ValuesAbsolute", "ValuesPercentage", "LogOnce"};
+    "Device",         "MountPoint",   "FSType",         "IgnoreSelected",
+    "ReportByDevice", "ReportInodes", "ValuesAbsolute", "ValuesPercentage",
+    "LogOnce",        "HostRoot",
+};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static ignorelist_t *il_device;
@@ -74,8 +75,13 @@ static bool report_inodes;
 static bool report_usage = true;
 static bool report_utilization;
 static bool log_once;
+static char *host_root = NULL;
 
-static int df_init(void) {
+static bool have_host_root(void) {
+  return host_root != NULL && strcmp(host_root, "/") != 0;
+}
+
+static int alloc_ignorelists(void) {
   if (il_device == NULL)
     il_device = ignorelist_create(1);
   if (il_mountpoint == NULL)
@@ -89,7 +95,7 @@ static int df_init(void) {
 }
 
 static int df_config(const char *key, const char *value) {
-  df_init();
+  alloc_ignorelists();
 
   if (strcasecmp(key, "Device") == 0) {
     if (ignorelist_add(il_device, value))
@@ -147,9 +153,105 @@ static int df_config(const char *key, const char *value) {
       log_once = false;
 
     return 0;
+  } else if (strcasecmp(key, "HostRoot") == 0) {
+#if KERNEL_LINUX
+    if (value[0] != '/') {
+      ERROR("df plugin: HostRoot path \"%s\" is not absolute.", value);
+      return EINVAL;
+    }
+
+    char *path = strdup(value);
+    if (path == NULL) {
+      ERROR("df plugin: strdup failed.");
+      return ENOMEM;
+    }
+
+    if (strcmp(path, "/") != 0) {
+      string_trim_suffix(path, "/");
+    }
+
+    if (access(path, R_OK) != 0) {
+      int status = errno;
+      ERROR("df plugin: HostRoot path \"%s\" is not readable: %s", path,
+            STRERROR(status));
+      sfree(path);
+      return status;
+    }
+
+    sfree(host_root);
+    host_root = path;
+
+    return 0;
+#else
+    ERROR("df plugin: The \"HostRoot\" option is only supported on Linux.");
+    return ENOSYS;
+#endif
   }
 
   return -1;
+}
+
+#if KERNEL_LINUX
+/* df_root_entry returns the last entry mounted at "/" in "list", or NULL. Later
+ * entries are mounted on top of earlier ones. */
+static cu_mount_t const *df_root_entry(cu_mount_t const *list) {
+  cu_mount_t const *root = NULL;
+  for (cu_mount_t const *m = list; m != NULL; m = m->next) {
+    if (strcmp(m->dir, "/") == 0)
+      root = m;
+  }
+  return root;
+}
+
+/* df_same_fs returns true if "a" and "b" refer to the same file system. */
+static bool df_same_fs(cu_mount_t const *a, cu_mount_t const *b) {
+  return strcmp(a->spec_device, b->spec_device) == 0 &&
+         strcmp(a->type, b->type) == 0;
+}
+
+/* df_check_root warns if collectd's root file system differs from the root
+ * file system of PID 1, for example because collectd runs in a container. */
+static void df_check_root(void) {
+  if (host_root != NULL) {
+    return;
+  }
+
+  cu_mount_t *self = NULL;
+  cu_mount_t *init = NULL;
+  cu_mount_getlist_file("/proc/self/mounts", &self);
+  cu_mount_getlist_file("/proc/1/mounts", &init);
+
+  cu_mount_t const *self_root = df_root_entry(self);
+  cu_mount_t const *init_root = df_root_entry(init);
+  if (self_root != NULL && init_root != NULL &&
+      !df_same_fs(self_root, init_root)) {
+    NOTICE("df plugin: collectd's root file system differs from the root "
+           "file system of PID 1, for example because collectd runs in a "
+           "container. Set \"HostRoot\" to report the host's file systems.");
+  }
+
+  cu_mount_freelist(self);
+  cu_mount_freelist(init);
+}
+#endif
+
+static int df_init(void) {
+#if KERNEL_LINUX
+  df_check_root();
+#endif
+
+  return alloc_ignorelists();
+}
+
+static cu_mount_t *df_getlist(cu_mount_t **list) {
+#if KERNEL_LINUX
+  if (have_host_root()) {
+    char mnttab[PATH_MAX];
+    ssnprintf(mnttab, sizeof(mnttab), "%s/proc/1/mounts", host_root);
+    return cu_mount_getlist_file(mnttab, list);
+  }
+#endif
+  return cu_mount_getlist(list);
 }
 
 static int df_read(void) {
@@ -180,8 +282,8 @@ static int df_read(void) {
   };
 
   cu_mount_t *mnt_list = NULL;
-  if (cu_mount_getlist(&mnt_list) == NULL) {
-    ERROR("df plugin: cu_mount_getlist failed.");
+  if (df_getlist(&mnt_list) == NULL) {
+    ERROR("df plugin: Reading the list of mount points failed.");
     return -1;
   }
 
@@ -198,12 +300,20 @@ static int df_read(void) {
     if (ignorelist_match(il_fstype, mnt_ptr->type))
       continue;
 
-    if (STATANYFS(mnt_ptr->dir, &statbuf) < 0) {
+    char path[PATH_MAX];
+    int path_len = ssnprintf(path, sizeof(path), "%s%s",
+                             have_host_root() ? host_root : "", mnt_ptr->dir);
+    if (path_len < 0 || (size_t)path_len >= sizeof(path)) {
+      ERROR("df plugin: Path of mount point \"%s\" is too long.", mnt_ptr->dir);
+      continue;
+    }
+
+    if (STATANYFS(path, &statbuf) < 0) {
       if (log_once == false || ignorelist_match(il_errors, mnt_ptr->dir) == 0) {
         if (log_once == true) {
           ignorelist_add(il_errors, mnt_ptr->dir);
         }
-        ERROR(STATANYFS_STR "(%s) failed: %s", mnt_ptr->dir, STRERRNO);
+        ERROR("df plugin: " STATANYFS_STR "(%s) failed: %s", path, STRERRNO);
       }
       continue;
     } else {
@@ -244,7 +354,13 @@ static int df_read(void) {
     int64_t blk_reserved = (int64_t)(statbuf.f_bfree - statbuf.f_bavail);
     int64_t blk_used = (int64_t)(statbuf.f_blocks - statbuf.f_bfree);
 
+    /* With HostRoot, "path" may be on a read-only bind mount of a writable
+     * host file system. Use the host's mount options instead. */
     bool read_only = (statbuf.f_flag & ST_RDONLY) != 0;
+    if (have_host_root()) {
+      read_only =
+          cu_mount_checkoption(mnt_ptr->options, "ro", /* full = */ 1) != NULL;
+    }
 
     metric_t m = {0};
     metric_label_set(&m, device_label, dev);

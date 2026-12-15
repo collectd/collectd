@@ -106,6 +106,16 @@ cu_mount_t *cu_mount_getlist(cu_mount_t **list);
         In case of an error, *list is not modified.
 */
 
+#if HAVE_GETMNTENT_R || HAVE_ONE_GETMNTENT
+cu_mount_t *cu_mount_getlist_file(char const *mnttab, cu_mount_t **list);
+/*
+  DESCRIPTION
+        The cu_mount_getlist_file() function is like
+        cu_mount_getlist(), but reads the mountpoints from the
+        file "mnttab", for example "/proc/1/mounts".
+*/
+#endif
+
 void cu_mount_freelist(cu_mount_t *list);
 /*
   DESCRIPTION

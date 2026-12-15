@@ -3016,6 +3016,24 @@ match any one of the criteria are collected. By default only selected
 partitions are collected if a selection is made. If no selection is configured
 at all, B<all> partitions are selected.
 
+=item B<HostRoot> I<Directory>
+
+Sets the location of the root file system as an absolute path. Defaults to
+C</>.
+
+If I<collectd> is running in a container, this option can be used to set the
+location of the host's root file system.  If this option is set, the plugin will
+read the host's mount table from C<I<Directory>/proc/1/mounts> and prefix each
+mount point with I<Directory> before querying it.
+
+The reported mount points will use the host's paths, without the I<Directory>
+prefix.
+
+If this option is not set and the plugin finds that I<collectd>'s root file
+system differs from the root file system of PID 1, it logs a notice at startup.
+This check only works if I<collectd> shares the host's PID namespace. Set
+B<HostRoot> to C</> to silence this notice.
+
 =item B<LogOnce> B<false>|B<false>
 
 Only log stat() errors once.
