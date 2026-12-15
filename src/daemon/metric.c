@@ -454,25 +454,19 @@ static int metric_list_clone(metric_list_t *dest, metric_list_t src,
 
   metric_list_t ret = {
       .ptr = calloc(src.num, sizeof(*ret.ptr)),
-      .num = src.num,
   };
   if (ret.ptr == NULL) {
     return ENOMEM;
   }
 
   for (size_t i = 0; i < src.num; i++) {
-    ret.ptr[i] = (metric_t){
-        .family = fam,
-        .value = src.ptr[i].value,
-        .time = src.ptr[i].time,
-        .interval = src.ptr[i].interval,
-    };
-
-    int status = label_set_clone(&ret.ptr[i].label, src.ptr[i].label);
+    int status = metric_clone_into(&ret.ptr[i], src.ptr[i]);
     if (status != 0) {
       metric_list_reset(&ret);
       return status;
     }
+    ret.ptr[i].family = fam;
+    ret.num++;
   }
 
   *dest = ret;
