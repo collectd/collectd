@@ -64,11 +64,14 @@ SysDir "/host/sys"
   `overlay`.
 - `--network=host` is needed for the `interface` plugin: `/proc/net` always
   shows the network namespace of the process reading it, even under `ProcDir`.
-- By default, file systems that the host mounts after the container started,
-  such as a USB drive, also appear in the container and `df` will report them.
-  If the host's `/` is a private mount, new mounts do not show up, and you need
-  to restart the container for `df` to pick them up. You can verify this
-  setting using `findmnt -o TARGET,PROPAGATION /`.
+- The bind mount uses `rprivate` propagation by default. File systems that the
+  host mounts after the container started, such as a USB drive, do not appear
+  in the container, even when the host's `/` is shared. Restart the container
+  so `df` reports them.
+- To see later mounts without a restart, use `:rslave` on the bind. This
+  requires the host's `/` to be a shared or slave mount. Check it with
+  `findmnt -o TARGET,PROPAGATION /`. On a private `/`, `rslave` can prevent
+  the container from starting.
 - Read-only bind mounts (such as `-v /:/host:ro`) behave differently depending
   on your environment and when file systems are mounted:
   - **Linux kernel 5.12+, Docker 25+, and Docker API 1.44+:** The `ro` option
