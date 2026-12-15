@@ -112,8 +112,6 @@ typedef struct {
   int proto_version;
   int server_version;
 
-  int max_params_num;
-
   /* user configuration */
   udb_query_preparation_area_t **q_prep_areas;
   udb_query_t **queries;
@@ -223,8 +221,6 @@ static c_psql_database_t *c_psql_database_new(const char *name) {
 
   db->proto_version = 0;
   db->server_version = 0;
-
-  db->max_params_num = 0;
 
   db->q_prep_areas = NULL;
   db->queries = NULL;
@@ -405,13 +401,12 @@ static PGresult *c_psql_exec_query_noparams(c_psql_database_t *db,
 
 static PGresult *c_psql_exec_query_params(c_psql_database_t *db, udb_query_t *q,
                                           c_psql_user_data_t *data) {
-  const char *params[db->max_params_num];
   char interval[64];
 
   if ((data == NULL) || (data->params_num == 0))
     return c_psql_exec_query_noparams(db, q);
 
-  assert(db->max_params_num >= data->params_num);
+  const char *params[data->params_num];
 
   for (int i = 0; i < data->params_num; ++i) {
     switch (data->params[i]) {
@@ -476,7 +471,7 @@ static int c_psql_exec_query(c_psql_database_t *db, udb_query_t *q,
   }
 
   /* give c_psql_write() a chance to acquire the lock if called recursively
-   * through dispatch_values(); this will happen if, both, queries and
+   * through metric dispatch; this will happen if, both, queries and
    * writers are configured for a single connection */
   pthread_mutex_unlock(&db->db_lock);
 
@@ -547,6 +542,21 @@ static int c_psql_exec_query(c_psql_database_t *db, udb_query_t *q,
 
   if (0 != status) {
     log_err("udb_query_prepare_result failed with status %i.", status);
+    BAIL_OUT(-1);
+  }
+
+  /* Keep configured aliases separate from the database identity. */
+  if (udb_query_set_metric_label(prep_area, "db.system.name", "postgresql") ||
+      udb_query_set_metric_label(prep_area, "db.namespace", db->database) ||
+      (db->port &&
+       udb_query_set_metric_label(prep_area, "server.port", db->port)) ||
+      (db->plugin_name &&
+       udb_query_set_metric_label(prep_area, "collectd.plugin.name",
+                                  db->plugin_name)) ||
+      (strcmp(db->instance, db->database) != 0 &&
+       udb_query_set_metric_label(prep_area, "collectd.plugin.instance",
+                                  db->instance))) {
+    udb_query_finish_result(q, prep_area);
     BAIL_OUT(-1);
   }
 
@@ -950,6 +960,13 @@ static int c_psql_shutdown(void) {
     sfree(db);
   }
 
+  for (size_t i = 0; i < queries_num; i++) {
+    c_psql_user_data_t *data = udb_query_get_user_data(queries[i]);
+    if (data != NULL) {
+      sfree(data->params);
+      sfree(data);
+    }
+  }
   udb_query_free(queries, queries_num);
   queries = NULL;
   queries_num = 0;
@@ -1181,11 +1198,6 @@ static int c_psql_config_database(oconfig_item_t *ci) {
   }
 
   for (int i = 0; (size_t)i < db->queries_num; ++i) {
-    c_psql_user_data_t *data;
-    data = udb_query_get_user_data(db->queries[i]);
-    if ((data != NULL) && (data->params_num > db->max_params_num))
-      db->max_params_num = data->params_num;
-
     db->q_prep_areas[i] = udb_query_allocate_preparation_area(db->queries[i]);
 
     if (db->q_prep_areas[i] == NULL) {
@@ -1237,8 +1249,12 @@ static int c_psql_config(oconfig_item_t *ci) {
     c = oconfig_parse_file(C_PSQL_DEFAULT_CONF);
     if (NULL == c)
       log_err("Failed to read default config (" C_PSQL_DEFAULT_CONF ").");
-    else
-      c_psql_config(c);
+    else {
+      int status = c_psql_config(c);
+      oconfig_free(c);
+      if (status != 0)
+        return status;
+    }
 
     if (NULL == queries)
       log_err("Default config (" C_PSQL_DEFAULT_CONF ") did not define "
@@ -1248,15 +1264,18 @@ static int c_psql_config(oconfig_item_t *ci) {
   for (int i = 0; i < ci->children_num; ++i) {
     oconfig_item_t *c = ci->children + i;
 
+    int status = 0;
     if (0 == strcasecmp(c->key, "Query"))
-      udb_query_create(&queries, &queries_num, c,
-                       /* callback = */ config_query_callback);
+      status = udb_query_create(&queries, &queries_num, c,
+                                /* callback = */ config_query_callback);
     else if (0 == strcasecmp(c->key, "Writer"))
-      c_psql_config_writer(c);
+      status = c_psql_config_writer(c);
     else if (0 == strcasecmp(c->key, "Database"))
-      c_psql_config_database(c);
+      status = c_psql_config_database(c);
     else
       log_warn("Ignoring unknown config key \"%s\".", c->key);
+    if (status != 0)
+      return status;
   }
   return 0;
 } /* c_psql_config */
