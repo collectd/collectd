@@ -1,4 +1,13 @@
 ## What's Changed
+* ci(release): Configure `collectd-5.12` as a maintenance branch. by @octo in https://github.com/collectd/collectd/pull/4546
+* ci(release): Publish maintenance releases on the default channel. by @octo in https://github.com/collectd/collectd/pull/4547
+* fix: Reject path traversal in the csv plugin. by @octo in https://github.com/collectd/collectd/pull/4555
+* [v5.12] fix(curl_json): Prevent stack buffer overflow when building type instance. by @octo in https://github.com/collectd/collectd/pull/4557
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.12.2...collectd-5.12.3
+
+## What's Changed
 * ci(release): Mark the workspace as a safe git directory. by @octo in https://github.com/collectd/collectd/pull/4497
 * Add a Debian 13 distcheck job and fix the Debian 13 build (collectd-5.12) by @octo in https://github.com/collectd/collectd/pull/4499
 * fix(intel_rdt): Support 6-argument pqos_mon_start_cores() in libpqos … by @octo in https://github.com/collectd/collectd/pull/4501
