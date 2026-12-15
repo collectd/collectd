@@ -282,60 +282,51 @@ static int luaC_pushmetadata(lua_State *L, meta_data_t *meta) /* {{{ */
       keyN => valueN
     }
   */
-  char **toc = NULL;
   lua_newtable(L);
-  if (!meta) {
-    /* meta = {} */
-    return -1;
+  if (meta == NULL) {
+    return 0;
   }
+
+  char **toc = NULL;
   int meta_count = meta_data_toc(meta, &toc);
-  if (meta_count == 0 || toc == NULL) {
-    /* meta = {} */
-    WARNING("lua: can't count meta_entry_t in meta_data_t: %d", meta_count);
-    return -1;
-  }
   for (int i = 0; i < meta_count; i++) {
-    int meta_type = meta_data_type(meta, toc[i]);
-    int exist = meta_data_exists(meta, toc[i]);
-    if (!exist) {
-      WARNING("lua: can't get nth key (%s) of meta_data_t", toc[i]);
-      continue;
-    }
-    switch (meta_type) {
+    switch (meta_data_type(meta, toc[i])) {
     case MD_TYPE_STRING: {
       char *string = NULL;
       meta_data_get_string(meta, toc[i], &string);
       lua_pushstring(L, string);
+      lua_setfield(L, -2, toc[i]);
+      sfree(string);
     } break;
     case MD_TYPE_SIGNED_INT: {
       int64_t i64value = 0;
       meta_data_get_signed_int(meta, toc[i], &i64value);
       lua_pushnumber(L, i64value);
+      lua_setfield(L, -2, toc[i]);
     } break;
     case MD_TYPE_UNSIGNED_INT: {
       uint64_t u64value = 0;
       meta_data_get_unsigned_int(meta, toc[i], &u64value);
       lua_pushnumber(L, u64value);
+      lua_setfield(L, -2, toc[i]);
     } break;
     case MD_TYPE_DOUBLE: {
       double dvalue = 0.0;
       meta_data_get_double(meta, toc[i], &dvalue);
       lua_pushnumber(L, dvalue);
+      lua_setfield(L, -2, toc[i]);
     } break;
     case MD_TYPE_BOOLEAN: {
       bool bvalue = false;
       meta_data_get_boolean(meta, toc[i], &bvalue);
       lua_pushboolean(L, bvalue);
-    } break;
-    default:
-      /* should not happen */
-      break;
-    }
-    if (MD_TYPE_STRING >= meta_type && meta_type <= MD_TYPE_BOOLEAN) {
-      /* metadata keys must be unique */
       lua_setfield(L, -2, toc[i]);
+    } break;
     }
+    sfree(toc[i]);
   }
+  sfree(toc);
+
   return 0;
 } /* }}} int luaC_pushmetadata */
 
