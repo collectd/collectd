@@ -734,13 +734,17 @@ static int rrd_write(metric_family_t const *fam,
     strbuf_t values_buf = STRBUF_CREATE_FIXED(values, sizeof(values));
 
     if (metric_to_filename(&filename_buf, m) != 0) {
-      ERROR("rrdtool plugin: failed to build filename");
-      return -1;
+      ERROR("rrdtool plugin: failed to build filename for \"%s\", "
+            "skipping metric.",
+            fam->name);
+      continue;
     }
 
     if (metric_to_string(&values_buf, m) != 0) {
-      ERROR("rrdtool plugin: failed to build values string");
-      return -1;
+      ERROR("rrdtool plugin: failed to build values string for \"%s\", "
+            "skipping metric.",
+            fam->name);
+      continue;
     }
 
     if (stat(filename, &statbuf) == -1) {
