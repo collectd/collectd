@@ -488,11 +488,11 @@ int format_json_label_set(strbuf_t *buf, label_set_t labels) {
     yajl_gen_free(g);
     return -1;
   }
-  strbuf_printn(buf, (char const *)out, (size_t)out_len);
+  int status = strbuf_printn(buf, (char const *)out, (size_t)out_len);
 
   yajl_gen_clear(g);
   yajl_gen_free(g);
-  return 0;
+  return status;
 }
 
 int format_json_metric_identity(strbuf_t *buf, metric_t const *m) {
