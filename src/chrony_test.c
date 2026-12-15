@@ -214,12 +214,85 @@ DEF_TEST(config_socket_and_host) {
   return 0;
 }
 
+/* put_float writes coef * 2^(exp - 25) in the Float format of chrony. The
+ * coefficient is a signed 25 bit value. */
+static void put_float(uint8_t *p, int32_t coef, int32_t exp) {
+  put_u32(p, ((uint32_t)(exp & 0x7f) << 25) | ((uint32_t)coef & 0x1ffffff));
+}
+
+DEF_TEST(parse_ntp_data) {
+  uint8_t buf[CHRONY_MAX_REPLY_DATA] = {0};
+  put_float(buf + 72, 1 << 23, 1);     // offset 0.5 s
+  put_float(buf + 76, 1 << 23, 0);     // peer delay 0.25 s
+  put_float(buf + 80, 1 << 23, -1);    // peer dispersion 0.125 s
+  put_float(buf + 84, 1 << 23, 2);     // response time 1 s
+  put_float(buf + 88, -(1 << 23), -1); // jitter asymmetry -0.125
+  put_u32(buf + 96, 7);                // total_tx_count
+  put_u32(buf + 100, 6);               // total_rx_count
+
+  chrony_ntp_data_t got = {0};
+  CHECK_ZERO(chrony_parse_ntp_data(buf, 144, &got));
+  EXPECT_EQ_DOUBLE(0.5, got.offset);
+  EXPECT_EQ_DOUBLE(0.25, got.peer_delay);
+  EXPECT_EQ_DOUBLE(0.125, got.peer_dispersion);
+  EXPECT_EQ_DOUBLE(1.0, got.response_time);
+  EXPECT_EQ_DOUBLE(-0.125, got.jitter_asymmetry);
+
+  EXPECT_EQ_INT(CHRONY_RC_FAIL, chrony_parse_ntp_data(buf, 91, &got));
+  return 0;
+}
+
+DEF_TEST(parse_auth_data) {
+  uint8_t buf[CHRONY_MAX_REPLY_DATA] = {0};
+  buf[1] = 2;           // mode NTS
+  buf[3] = 15;          // key type
+  put_u32(buf + 4, 42); // key id
+  buf[8] = 1;           // key length 256 bits
+  buf[11] = 3;          // NTS-KE attempts
+  put_u32(buf + 12, 3600);
+  buf[17] = 8;   // cookies
+  buf[19] = 100; // cookie length
+  buf[21] = 1;   // NAK
+
+  chrony_auth_data_t got = {0};
+  CHECK_ZERO(chrony_parse_auth_data(buf, 24, &got));
+  EXPECT_EQ_INT(2, got.mode);
+  EXPECT_EQ_INT(15, got.key_type);
+  EXPECT_EQ_INT(42, got.key_id);
+  EXPECT_EQ_INT(256, got.key_length);
+  EXPECT_EQ_INT(3, got.ke_attempts);
+  EXPECT_EQ_INT(3600, got.last_ke_ago);
+  EXPECT_EQ_INT(8, got.cookies);
+  EXPECT_EQ_INT(100, got.cookie_length);
+  EXPECT_EQ_INT(1, got.nak);
+
+  EXPECT_EQ_INT(CHRONY_RC_FAIL, chrony_parse_auth_data(buf, 21, &got));
+  return 0;
+}
+
+DEF_TEST(names) {
+  EXPECT_EQ_STR("normal", chrony_leap_status_name(0));
+  EXPECT_EQ_STR("insert", chrony_leap_status_name(1));
+  EXPECT_EQ_STR("delete", chrony_leap_status_name(2));
+  EXPECT_EQ_STR("unsynchronised", chrony_leap_status_name(3));
+  EXPECT_EQ_STR(NULL, chrony_leap_status_name(4));
+
+  EXPECT_EQ_STR("none", chrony_auth_mode_name(0));
+  EXPECT_EQ_STR("symmetric", chrony_auth_mode_name(1));
+  EXPECT_EQ_STR("nts", chrony_auth_mode_name(2));
+  EXPECT_EQ_STR("unknown", chrony_auth_mode_name(9));
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(config_socket_and_host);
   RUN_TEST(parse_server_stats);
   RUN_TEST(parse_clients);
   RUN_TEST(clients_add);
   RUN_TEST(clients_done);
+  RUN_TEST(parse_ntp_data);
+  RUN_TEST(parse_auth_data);
+  RUN_TEST(names);
 
   END_TEST;
 }

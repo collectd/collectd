@@ -54,7 +54,8 @@ ways.
     CPU accounting information for process groups under Linux.
 
   - **chrony:**
-    Chrony daemon statistics: Local clock drift, offset to peers, etc.
+    Chrony daemon statistics: Local clock drift, offset to peers, server
+    statistics and clients, etc.
 
   - **connectivity:**
     Event-based interface status.

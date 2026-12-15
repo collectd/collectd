@@ -1826,7 +1826,25 @@ requests. Use B<ClientsInterval> to read the client log less frequently.
 Read the client log at most once in this interval. Defaults to B<0>, which
 reads the client log in each read interval.
 
+=item B<NTPData> B<true>|B<false>
+
+Report the NTP data of each NTP source (the B<ntpdata> command of B<chronyc>):
+the offset, the delay and the dispersion of the last measurement, the response
+time of the source and the jitter asymmetry. B<chronyd> answers this request
+only on the Unix domain socket (see B<Socket>). Defaults to B<false>.
+
+=item B<AuthData> B<true>|B<false>
+
+Report the authentication data of each NTP source (the B<authdata> command of
+B<chronyc>): the mode, the key, the NTS-KE attempts, the time since the last
+NTS-KE, the NTS cookies and the NAK flag. B<chronyd> answers this request only
+on the Unix domain socket (see B<Socket>). Defaults to B<false>.
+
 =back
+
+Independent of these options, the plugin reports the residual frequency, the
+leap status and the reference of B<chronyd>, and for each source the polling
+interval, the last sample, and the values of the B<sourcestats> command.
 
 =head2 Plugin Connectivity
 

@@ -54,6 +54,8 @@
 #define CONFIG_KEY_SERVER_STATS "ServerStats"
 #define CONFIG_KEY_CLIENTS "Clients"
 #define CONFIG_KEY_CLIENTS_INTERVAL "ClientsInterval"
+#define CONFIG_KEY_NTP_DATA "NTPData"
+#define CONFIG_KEY_AUTH_DATA "AuthData"
 
 #define URAND_DEVICE_PATH                                                      \
   "/dev/urandom" /* Used to initialize seq nr generator */
@@ -66,7 +68,9 @@ static const char *g_config_keys[] = {CONFIG_KEY_HOST,
                                       CONFIG_KEY_SOCKET,
                                       CONFIG_KEY_SERVER_STATS,
                                       CONFIG_KEY_CLIENTS,
-                                      CONFIG_KEY_CLIENTS_INTERVAL};
+                                      CONFIG_KEY_CLIENTS_INTERVAL,
+                                      CONFIG_KEY_NTP_DATA,
+                                      CONFIG_KEY_AUTH_DATA};
 
 static int g_config_keys_num = STATIC_ARRAY_SIZE(g_config_keys);
 static int g_chrony_is_connected;
@@ -84,11 +88,15 @@ static uint32_t g_chrony_rand = 1;
 static uint32_t g_chrony_seq_is_initialized;
 static bool g_chrony_server_stats;
 static bool g_chrony_clients;
+static bool g_chrony_ntp_data;
+static bool g_chrony_auth_data;
 /* Minimum time between two reads of the client log. Zero means every read. */
 static cdtime_t g_chrony_clients_interval;
 static cdtime_t g_chrony_clients_last;
 static c_complain_t g_chrony_server_stats_complaint = C_COMPLAIN_INIT_STATIC;
 static c_complain_t g_chrony_clients_complaint = C_COMPLAIN_INIT_STATIC;
+static c_complain_t g_chrony_ntp_data_complaint = C_COMPLAIN_INIT_STATIC;
+static c_complain_t g_chrony_auth_data_complaint = C_COMPLAIN_INIT_STATIC;
 
 #define PLUGIN_NAME_SHORT "chrony"
 #define PLUGIN_NAME PLUGIN_NAME_SHORT " plugin"
@@ -117,6 +125,8 @@ typedef enum {
   REQ_TRACKING = 33,
   REQ_SOURCE_STATS = 34,
   REQ_SERVER_STATS = 54,
+  REQ_NTP_DATA = 57,
+  REQ_AUTH_DATA = 67,
   REQ_CLIENT_ACCESSES_BY_INDEX3 = 68,
 } eDaemonRequests;
 
@@ -129,10 +139,13 @@ typedef enum {
   RPY_SOURCE_STATS = 6,
   RPY_RTC = 7,
   RPY_SERVER_STATS = 14,
+  RPY_NTP_DATA = 16,
+  RPY_AUTH_DATA = 20,
   RPY_CLIENT_ACCESSES_BY_INDEX3 = 21,
   RPY_SERVER_STATS2 = 22,
   RPY_SERVER_STATS3 = 24,
   RPY_SERVER_STATS4 = 25,
+  RPY_NTP_DATA2 = 26,
 } eDaemonReplies;
 
 /* Sizes of the request and reply headers (chrony/candm.h). */
@@ -372,6 +385,27 @@ typedef struct {
   uint64_t buckets[STATIC_ARRAY_SIZE(chrony_time_buckets)];
 } chrony_distribution_t;
 
+/* The values of RPY_NTP_DATA that the plugin reports. */
+typedef struct {
+  double offset;
+  double peer_delay;
+  double peer_dispersion;
+  double response_time;
+  double jitter_asymmetry;
+} chrony_ntp_data_t;
+
+typedef struct {
+  uint16_t mode;
+  uint16_t key_type;
+  uint32_t key_id;
+  uint16_t key_length; /* bits */
+  uint16_t ke_attempts;
+  uint32_t last_ke_ago; /* seconds */
+  uint16_t cookies;
+  uint16_t cookie_length; /* bytes */
+  uint16_t nak;
+} chrony_auth_data_t;
+
 typedef struct {
   uint64_t ntp_clients;
   uint64_t nts_clients;
@@ -406,6 +440,29 @@ enum {
   FAM_CHRONY_SERVER_CLIENTS_LAST_REQUEST,
   FAM_CHRONY_SERVER_CLIENTS_INTERVAL,
   FAM_CHRONY_SERVER_CLIENTS_DROPS,
+  FAM_CHRONY_TRACKING_FREQUENCY_RESIDUAL,
+  FAM_CHRONY_TRACKING_LEAP_STATUS,
+  FAM_CHRONY_TRACKING_REFERENCE,
+  FAM_CHRONY_SOURCE_POLL_INTERVAL,
+  FAM_CHRONY_SOURCE_LAST_SAMPLE_OFFSET,
+  FAM_CHRONY_SOURCE_LAST_SAMPLE_ERROR,
+  FAM_CHRONY_SOURCE_SAMPLES,
+  FAM_CHRONY_SOURCE_RUNS,
+  FAM_CHRONY_SOURCE_SAMPLES_SPAN,
+  FAM_CHRONY_SOURCE_STDDEV,
+  FAM_CHRONY_SOURCE_OFFSET_ESTIMATED,
+  FAM_CHRONY_SOURCE_NTP_PEER_OFFSET,
+  FAM_CHRONY_SOURCE_NTP_PEER_DELAY,
+  FAM_CHRONY_SOURCE_NTP_PEER_DISPERSION,
+  FAM_CHRONY_SOURCE_NTP_RESPONSE_TIME,
+  FAM_CHRONY_SOURCE_NTP_JITTER_ASYMMETRY,
+  FAM_CHRONY_SOURCE_AUTH_INFO,
+  FAM_CHRONY_SOURCE_AUTH_KEY_LENGTH,
+  FAM_CHRONY_SOURCE_AUTH_KE_ATTEMPTS,
+  FAM_CHRONY_SOURCE_AUTH_LAST_KE_AGE,
+  FAM_CHRONY_SOURCE_AUTH_COOKIES,
+  FAM_CHRONY_SOURCE_AUTH_COOKIE_LENGTH,
+  FAM_CHRONY_SOURCE_AUTH_NAK,
   FAM_CHRONY_MAX,
 };
 
@@ -1079,6 +1136,78 @@ static bool chrony_clients_done(uint32_t first_index, uint32_t next_index,
   return next_index >= n_indices || next_index <= first_index;
 }
 
+static double chrony_get_float(uint8_t const *p) {
+  tFloat f;
+  memcpy(&f.value, p, sizeof(f.value));
+  return ntohf(f);
+}
+
+/* chrony_parse_ntp_data parses the data of a RPY_NTP_DATA or RPY_NTP_DATA2
+ * reply. Both versions have the same layout up to the values that the plugin
+ * uses. */
+static int chrony_parse_ntp_data(uint8_t const *data, size_t len,
+                                 chrony_ntp_data_t *d) {
+  /* remote_addr (20), local_addr (20), remote_port (2), leap, version, mode,
+   * stratum, poll, precision, root_delay, root_dispersion, ref_id,
+   * ref_time (12), then the values below. */
+  if (len < 92) {
+    ERROR(PLUGIN_NAME ": NTP data reply too short (%zu bytes)", len);
+    return CHRONY_RC_FAIL;
+  }
+  *d = (chrony_ntp_data_t){
+      .offset = chrony_get_float(data + 72),
+      .peer_delay = chrony_get_float(data + 76),
+      .peer_dispersion = chrony_get_float(data + 80),
+      .response_time = chrony_get_float(data + 84),
+      .jitter_asymmetry = chrony_get_float(data + 88),
+  };
+  return CHRONY_RC_OK;
+}
+
+/* chrony_parse_auth_data parses the data of a RPY_AUTH_DATA reply. */
+static int chrony_parse_auth_data(uint8_t const *data, size_t len,
+                                  chrony_auth_data_t *d) {
+  if (len < 22) {
+    ERROR(PLUGIN_NAME ": Authentication data reply too short (%zu bytes)", len);
+    return CHRONY_RC_FAIL;
+  }
+  *d = (chrony_auth_data_t){
+      .mode = chrony_get_u16(data),
+      .key_type = chrony_get_u16(data + 2),
+      .key_id = chrony_get_u32(data + 4),
+      .key_length = chrony_get_u16(data + 8),
+      .ke_attempts = chrony_get_u16(data + 10),
+      .last_ke_ago = chrony_get_u32(data + 12),
+      .cookies = chrony_get_u16(data + 16),
+      .cookie_length = chrony_get_u16(data + 18),
+      .nak = chrony_get_u16(data + 20),
+  };
+  return CHRONY_RC_OK;
+}
+
+/* chrony_leap_status_name returns the name of a leap status (NTP_Leap in
+ * chrony/ntp.h), or NULL for an unknown value. */
+static char const *chrony_leap_status_name(uint16_t leap_status) {
+  static char const *const names[] = {"normal", "insert", "delete",
+                                      "unsynchronised"};
+  if (leap_status >= STATIC_ARRAY_SIZE(names))
+    return NULL;
+  return names[leap_status];
+}
+
+static char const *chrony_auth_mode_name(uint16_t mode) {
+  switch (mode) {
+  case 0:
+    return "none";
+  case 1:
+    return "symmetric";
+  case 2:
+    return "nts";
+  default:
+    return "unknown";
+  }
+}
+
 static int chrony_init_seq(void) {
   /* Initialize the sequence number generator from /dev/urandom */
   /* Fallbacks: /dev/random and time(NULL) */
@@ -1167,6 +1296,10 @@ static int chrony_config(const char *p_key, const char *p_value) {
         g_chrony_server_stats = IS_TRUE(p_value);
       } else if (strcasecmp(p_key, CONFIG_KEY_CLIENTS) == 0) {
         g_chrony_clients = IS_TRUE(p_value);
+      } else if (strcasecmp(p_key, CONFIG_KEY_NTP_DATA) == 0) {
+        g_chrony_ntp_data = IS_TRUE(p_value);
+      } else if (strcasecmp(p_key, CONFIG_KEY_AUTH_DATA) == 0) {
+        g_chrony_auth_data = IS_TRUE(p_value);
       } else if (strcasecmp(p_key, CONFIG_KEY_CLIENTS_INTERVAL) == 0) {
         char *end = NULL;
         double interval = strtod(p_value, &end);
@@ -1286,6 +1419,29 @@ static int chrony_request_daemon_stats(metric_family_t *fams) {
 
   metric_reset(&m);
 
+  metric_family_append(
+      &fams[FAM_CHRONY_TRACKING_FREQUENCY_RESIDUAL], NULL, NULL,
+      (value_t){.gauge = ntohf(chrony_resp.body.tracking.f_resid_freq_ppm)},
+      NULL);
+
+  uint16_t leap_status = ntohs(chrony_resp.body.tracking.f_leap_status);
+  for (uint16_t i = 0; chrony_leap_status_name(i) != NULL; i++) {
+    metric_family_append(&fams[FAM_CHRONY_TRACKING_LEAP_STATUS],
+                         "chrony.leap_status", chrony_leap_status_name(i),
+                         (value_t){.gauge = (i == leap_status) ? 1 : 0}, NULL);
+  }
+
+  char ref_id[16];
+  ssnprintf(ref_id, sizeof(ref_id), "%08" PRIX32,
+            (uint32_t)ntohl(chrony_resp.body.tracking.f_ref_id));
+  char ref_addr[IPV6_STR_MAX_SIZE] = {0};
+  niptoha(&chrony_resp.body.tracking.addr, ref_addr, sizeof(ref_addr));
+  metric_label_set(&m, "chrony.reference.id", ref_id);
+  metric_family_append(&fams[FAM_CHRONY_TRACKING_REFERENCE],
+                       "chrony.reference.address", ref_addr,
+                       (value_t){.gauge = 1}, &m);
+  metric_reset(&m);
+
   return CHRONY_RC_OK;
 }
 
@@ -1314,7 +1470,8 @@ static int chrony_request_sources_count(unsigned int *p_count) {
 
 static int chrony_request_source_data(metric_family_t *fams, int p_src_idx,
                                       char *src_addr, size_t addr_size,
-                                      int *p_is_reachable) {
+                                      int *p_is_reachable, tChrony_IPAddr *p_ip,
+                                      bool *p_is_ntp) {
   /* Perform Source data request for source #p_src_idx */
   int rc;
   size_t chrony_resp_size;
@@ -1331,7 +1488,9 @@ static int chrony_request_source_data(metric_family_t *fams, int p_src_idx,
     return rc;
   }
 
-  if (ntohs(chrony_resp.body.source_data.f_mode) == MODE_REFCLOCK)
+  *p_ip = chrony_resp.body.source_data.addr;
+  *p_is_ntp = ntohs(chrony_resp.body.source_data.f_mode) != MODE_REFCLOCK;
+  if (!*p_is_ntp)
     nreftostr(chrony_resp.body.source_data.addr.addr.ip4, src_addr, addr_size);
   else
     niptoha(&chrony_resp.body.source_data.addr, src_addr, addr_size);
@@ -1386,6 +1545,23 @@ static int chrony_request_source_data(metric_family_t *fams, int p_src_idx,
 
   metric_reset(&m);
 
+  if (is_reachable) {
+    metric_t src = {0};
+    char const *label = "chrony.source.address";
+    int16_t poll = (int16_t)ntohs(chrony_resp.body.source_data.f_poll);
+    metric_family_append(&fams[FAM_CHRONY_SOURCE_POLL_INTERVAL], label,
+                         src_addr, (value_t){.gauge = pow(2.0, poll)}, &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_LAST_SAMPLE_OFFSET], label, src_addr,
+        (value_t){.gauge = ntohf(chrony_resp.body.source_data.f_latest_meas)},
+        &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_LAST_SAMPLE_ERROR], label, src_addr,
+        (value_t){.gauge =
+                      ntohf(chrony_resp.body.source_data.f_latest_meas_err)},
+        &src);
+  }
+
   return CHRONY_RC_OK;
 }
 
@@ -1416,6 +1592,32 @@ static int chrony_request_source_stats(metric_family_t *fams, int p_src_idx,
 
     skew_ppm = ntohf(chrony_resp.body.source_stats.f_skew_ppm);
     frequency_error = ntohf(chrony_resp.body.source_stats.f_rtc_gain_rate_ppm);
+
+    /* f_rtc_seconds_fast is the standard deviation ("sd" in
+     * RPY_Sourcestats of chrony/candm.h). */
+    metric_t src = {0};
+    char const *label = "chrony.source.address";
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_SAMPLES], label, src_addr,
+        (value_t){.up_down = ntohl(chrony_resp.body.source_stats.f_n_samples)},
+        &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_RUNS], label, src_addr,
+        (value_t){.up_down = ntohl(chrony_resp.body.source_stats.f_n_runs)},
+        &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_SAMPLES_SPAN], label, src_addr,
+        (value_t){.gauge = ntohl(chrony_resp.body.source_stats.f_span_seconds)},
+        &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_STDDEV], label, src_addr,
+        (value_t){.gauge =
+                      ntohf(chrony_resp.body.source_stats.f_rtc_seconds_fast)},
+        &src);
+    metric_family_append(
+        &fams[FAM_CHRONY_SOURCE_OFFSET_ESTIMATED], label, src_addr,
+        (value_t){.gauge = ntohf(chrony_resp.body.source_stats.f_est_offset)},
+        &src);
 
     DEBUG(PLUGIN_NAME
           ": Source[%d] stat: .addr = %s, .ref_id= %u, .n_samples = %u, "
@@ -1633,6 +1835,124 @@ static int chrony_request_clients(metric_family_t *fams) {
   return CHRONY_RC_OK;
 }
 
+/* chrony_query_source sends a request with the IP address of an NTP source
+ * (REQ_NTPData and REQ_AuthData in chrony/candm.h). It returns
+ * CHRONY_RC_OK and sets "*found" to false when chronyd does not know the
+ * source. */
+static int chrony_query_source(uint16_t command, char const *name,
+                               tChrony_IPAddr const *ip,
+                               c_complain_t *complaint, uint16_t *reply,
+                               uint8_t *data, size_t *len, bool *found) {
+  uint8_t req[sizeof(*ip) + sizeof(int32_t)] = {0};
+  memcpy(req, ip, sizeof(*ip));
+
+  uint16_t status = 0;
+  int rc =
+      chrony_query_raw(command, req, sizeof(req), reply, &status, data, len);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+  *found = (status != STT_NOSUCHSOURCE);
+  if (!*found)
+    return CHRONY_RC_OK;
+  return chrony_check_status(name, status, complaint);
+}
+
+static int chrony_request_ntp_data(metric_family_t *fams,
+                                   tChrony_IPAddr const *ip,
+                                   char const *src_addr) {
+  uint8_t data[CHRONY_MAX_REPLY_DATA];
+  size_t len = 0;
+  uint16_t reply = 0;
+  bool found = false;
+  int rc = chrony_query_source(REQ_NTP_DATA, "ntpdata", ip,
+                               &g_chrony_ntp_data_complaint, &reply, data, &len,
+                               &found);
+  if (rc != CHRONY_RC_OK || !found)
+    return rc;
+  if (reply != RPY_NTP_DATA && reply != RPY_NTP_DATA2) {
+    ERROR(PLUGIN_NAME ": Unexpected NTP data reply %u", reply);
+    return CHRONY_RC_FAIL;
+  }
+
+  chrony_ntp_data_t d = {0};
+  rc = chrony_parse_ntp_data(data, len, &d);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+
+  struct {
+    size_t fam;
+    double value;
+  } values[] = {
+      {FAM_CHRONY_SOURCE_NTP_PEER_OFFSET, d.offset},
+      {FAM_CHRONY_SOURCE_NTP_PEER_DELAY, d.peer_delay},
+      {FAM_CHRONY_SOURCE_NTP_PEER_DISPERSION, d.peer_dispersion},
+      {FAM_CHRONY_SOURCE_NTP_RESPONSE_TIME, d.response_time},
+      {FAM_CHRONY_SOURCE_NTP_JITTER_ASYMMETRY, d.jitter_asymmetry},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(values); i++) {
+    metric_family_append(&fams[values[i].fam], "chrony.source.address",
+                         src_addr, (value_t){.gauge = values[i].value}, NULL);
+  }
+  return CHRONY_RC_OK;
+}
+
+static int chrony_request_auth_data(metric_family_t *fams,
+                                    tChrony_IPAddr const *ip,
+                                    char const *src_addr) {
+  uint8_t data[CHRONY_MAX_REPLY_DATA];
+  size_t len = 0;
+  uint16_t reply = 0;
+  bool found = false;
+  int rc = chrony_query_source(REQ_AUTH_DATA, "authdata", ip,
+                               &g_chrony_auth_data_complaint, &reply, data,
+                               &len, &found);
+  if (rc != CHRONY_RC_OK || !found)
+    return rc;
+  if (reply != RPY_AUTH_DATA) {
+    ERROR(PLUGIN_NAME ": Unexpected authentication data reply %u", reply);
+    return CHRONY_RC_FAIL;
+  }
+
+  chrony_auth_data_t d = {0};
+  rc = chrony_parse_auth_data(data, len, &d);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+
+  char key_id[16], key_type[16];
+  ssnprintf(key_id, sizeof(key_id), "%" PRIu32, d.key_id);
+  ssnprintf(key_type, sizeof(key_type), "%" PRIu16, d.key_type);
+
+  metric_t m = {0};
+  metric_label_set(&m, "chrony.source.address", src_addr);
+  metric_label_set(&m, "chrony.auth.key_id", key_id);
+  metric_label_set(&m, "chrony.auth.key_type", key_type);
+  metric_family_append(&fams[FAM_CHRONY_SOURCE_AUTH_INFO], "chrony.auth.mode",
+                       chrony_auth_mode_name(d.mode), (value_t){.gauge = 1},
+                       &m);
+  metric_reset(&m);
+
+  struct {
+    size_t fam;
+    double value;
+  } values[] = {
+      {FAM_CHRONY_SOURCE_AUTH_KEY_LENGTH, d.key_length},
+      {FAM_CHRONY_SOURCE_AUTH_KE_ATTEMPTS, d.ke_attempts},
+      {FAM_CHRONY_SOURCE_AUTH_COOKIES, d.cookies},
+      {FAM_CHRONY_SOURCE_AUTH_COOKIE_LENGTH, d.cookie_length},
+      {FAM_CHRONY_SOURCE_AUTH_NAK, d.nak},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(values); i++) {
+    metric_family_append(&fams[values[i].fam], "chrony.source.address",
+                         src_addr, (value_t){.gauge = values[i].value}, NULL);
+  }
+  /* UINT32_MAX means that no NTS-KE was successful. */
+  if (d.last_ke_ago != UINT32_MAX)
+    metric_family_append(&fams[FAM_CHRONY_SOURCE_AUTH_LAST_KE_AGE],
+                         "chrony.source.address", src_addr,
+                         (value_t){.gauge = d.last_ke_ago}, NULL);
+  return CHRONY_RC_OK;
+}
+
 /* chrony_clients_due returns true when the client log must be read now. */
 static bool chrony_clients_due(cdtime_t now) {
   if (g_chrony_clients_interval == 0 || g_chrony_clients_last == 0)
@@ -1801,6 +2121,176 @@ static int chrony_read(void) {
               .unit = "{client}",
               .type = METRIC_TYPE_UP_DOWN,
           },
+      [FAM_CHRONY_TRACKING_FREQUENCY_RESIDUAL] =
+          {
+              .name = "chrony.tracking.frequency.residual",
+              .help = "Difference between the frequency of the reference "
+                      "source and the frequency in use",
+              .unit = "[ppm]",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_TRACKING_LEAP_STATUS] =
+          {
+              .name = "chrony.tracking.leap_status",
+              .help = "Leap status of chronyd, 1 for the current status",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_TRACKING_REFERENCE] =
+          {
+              .name = "chrony.tracking.reference",
+              .help =
+                  "Reference ID and address of the reference source, always 1",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_POLL_INTERVAL] =
+          {
+              .name = "chrony.source.poll_interval",
+              .help = "Polling interval of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_LAST_SAMPLE_OFFSET] =
+          {
+              .name = "chrony.source.last_sample.offset",
+              .help = "Offset of the last sample of the source, adjusted for "
+                      "later corrections",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_LAST_SAMPLE_ERROR] =
+          {
+              .name = "chrony.source.last_sample.error",
+              .help = "Error margin of the last sample of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_SAMPLES] =
+          {
+              .name = "chrony.source.samples",
+              .help = "Samples of the source that chronyd keeps",
+              .unit = "{sample}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SOURCE_RUNS] =
+          {
+              .name = "chrony.source.runs",
+              .help = "Runs of residuals with the same sign after the last "
+                      "regression",
+              .unit = "{run}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SOURCE_SAMPLES_SPAN] =
+          {
+              .name = "chrony.source.samples.span",
+              .help = "Interval between the oldest and the newest sample of "
+                      "the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_STDDEV] =
+          {
+              .name = "chrony.source.stddev",
+              .help =
+                  "Estimated standard deviation of the samples of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_OFFSET_ESTIMATED] =
+          {
+              .name = "chrony.source.offset.estimated",
+              .help = "Estimated offset of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_NTP_PEER_OFFSET] =
+          {
+              .name = "chrony.source.ntp.peer.offset",
+              .help = "Offset of the last NTP measurement of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_NTP_PEER_DELAY] =
+          {
+              .name = "chrony.source.ntp.peer.delay",
+              .help =
+                  "Round-trip delay of the last NTP measurement of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_NTP_PEER_DISPERSION] =
+          {
+              .name = "chrony.source.ntp.peer.dispersion",
+              .help = "Dispersion of the last NTP measurement of the source",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_NTP_RESPONSE_TIME] =
+          {
+              .name = "chrony.source.ntp.response_time",
+              .help =
+                  "Time that the source used to process the last NTP request",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_NTP_JITTER_ASYMMETRY] =
+          {
+              .name = "chrony.source.ntp.jitter_asymmetry",
+              .help = "Estimated asymmetry of the network jitter on the path "
+                      "to the source",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_INFO] =
+          {
+              .name = "chrony.source.auth.info",
+              .help = "Authentication mode and key of the source, always 1",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_KEY_LENGTH] =
+          {
+              .name = "chrony.source.auth.key_length",
+              .help = "Length of the authentication key of the source",
+              .unit = "bit",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_KE_ATTEMPTS] =
+          {
+              .name = "chrony.source.auth.ke_attempts",
+              .help = "NTS-KE attempts since the last successful key exchange",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_LAST_KE_AGE] =
+          {
+              .name = "chrony.source.auth.last_ke_age",
+              .help = "Time since the last successful NTS-KE",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_COOKIES] =
+          {
+              .name = "chrony.source.auth.cookies",
+              .help = "NTS cookies that chronyd holds for the source",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_COOKIE_LENGTH] =
+          {
+              .name = "chrony.source.auth.cookie_length",
+              .help = "Length of the next NTS cookie",
+              .unit = "By",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SOURCE_AUTH_NAK] =
+          {
+              .name = "chrony.source.auth.nak",
+              .help = "1 if the last NTS response was a NAK",
+              .unit = "1",
+              .type = METRIC_TYPE_GAUGE,
+          },
   };
 
   if (g_chrony_seq_is_initialized == 0) {
@@ -1828,14 +2318,23 @@ static int chrony_read(void) {
   for (unsigned int now_src = 0; now_src < n_sources; ++now_src) {
     char src_addr[IPV6_STR_MAX_SIZE] = {0};
     int is_reachable;
+    tChrony_IPAddr ip = {0};
+    bool is_ntp = false;
     rc = chrony_request_source_data(fams, now_src, src_addr, sizeof(src_addr),
-                                    &is_reachable);
+                                    &is_reachable, &ip, &is_ntp);
     if (rc != CHRONY_RC_OK)
       return rc;
 
     rc = chrony_request_source_stats(fams, now_src, src_addr, &is_reachable);
     if (rc != CHRONY_RC_OK)
       return rc;
+
+    /* Reference clocks have no NTP and authentication data. An error does
+     * not stop the dispatch of the other values. */
+    if (is_ntp && g_chrony_ntp_data)
+      chrony_request_ntp_data(fams, &ip, src_addr);
+    if (is_ntp && g_chrony_auth_data)
+      chrony_request_auth_data(fams, &ip, src_addr);
   }
 
   /* An error in the server statistics or the client log does not stop the
