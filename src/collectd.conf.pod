@@ -7911,7 +7911,7 @@ the daemon.
 
 Report one collectd 6 metric per row. C<db.system.name> is C<postgresql>
 and C<db.namespace> defaults to the database name. The predefined per-table
-queries use C<database|schema> as the namespace and C<db.collection.name>
+queries use C<postgresql.schema.name> for the schema and C<db.collection.name>
 for the table. C<server.address> is the configured host or the collectd
 hostname for local sockets and localhost. An explicit B<Port> also sets
 C<server.port>.

@@ -22,6 +22,11 @@ pg_ctl -D "$tmp/data" -l "$tmp/postgres.log" \
   -o "-k $tmp -p 5432 -c listen_addresses=''" start
 psql -X -v ON_ERROR_STOP=1 -f "$(dirname "$0")/collectd_insert_v6.sql"
 
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+CREATE SCHEMA "a|b";
+CREATE TABLE "a|b".collectd_metrics (id integer);
+SQL
+
 cat >"$tmp/test.conf" <<EOF
 Hostname "pg-test"
 BaseDir "$tmp"
@@ -112,9 +117,14 @@ SELECT bool_or(name = 'test.gauge' AND value = 42.5 AND unit = '1'
    AND bool_or(name = 'postgresql.database.size' AND metric_type = 'up_down' AND value > 0)
    AND bool_or(name = 'postgresql.block.operations'
                AND labels->>'db.collection.name' = 'collectd_metrics'
-               AND labels->>'db.namespace' = 'postgres|public'
+               AND labels->>'db.namespace' = 'postgres'
+               AND labels->>'postgresql.schema.name' = 'public'
                AND labels->>'postgresql.block.operation' = 'read'
                AND labels->>'postgresql.block.source' = 'heap')
+   AND bool_or(name = 'postgresql.block.operations'
+               AND labels->>'db.collection.name' = 'collectd_metrics'
+               AND labels->>'db.namespace' = 'postgres'
+               AND labels->>'postgresql.schema.name' = 'a|b')
    AND bool_or(name = 'postgresql.transactions' AND labels->>'postgresql.transaction.outcome' = 'commit')
    AND count(DISTINCT name) FILTER (WHERE name LIKE 'postgresql.%') = 9
 FROM collectd_metrics;
