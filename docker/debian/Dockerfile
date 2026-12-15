@@ -5,7 +5,7 @@
 # the image has a shell and apt for debugging.
 #
 # Build from the repository root (the opentelemetry-proto submodule must be
-# checked out):
+# checked out) or from an unpacked release tarball:
 #
 #   docker build -f docker/debian/Dockerfile -t collectd:debian .
 #
@@ -24,7 +24,8 @@ FROM ${BUILD_IMAGE} AS build
 WORKDIR /src
 COPY --exclude=docker . .
 
-RUN ./build.sh \
+# Release tarballs ship a generated configure script and no build.sh.
+RUN if [ -x build.sh ]; then ./build.sh; fi \
  && ./configure \
       --prefix=/usr \
       --sysconfdir=/etc \

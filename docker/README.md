@@ -58,8 +58,10 @@ SysDir "/host/sys"
   `interface`, and `memory` plugins.
 - `HostRoot` makes the `df` plugin read the host's mount table and report the
   host's mount points, without the `/host` prefix. The `FSType` options skip
-  the root file systems and network namespaces of other containers: the images
-  run as a non-root user, which cannot access them.
+  all `overlay` and `nsfs` mounts, such as the root file systems and network
+  namespaces of other containers: the images run as a non-root user, which
+  cannot access them. Remove them if the host's own root file system is an
+  `overlay`.
 - `--network=host` is needed for the `interface` plugin: `/proc/net` always
   shows the network namespace of the process reading it, even under `ProcDir`.
 - `rslave` makes file systems that the host mounts after the container started

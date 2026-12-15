@@ -47,6 +47,7 @@ EXTRA_DIST = \
 	bindings/perl/lib/Collectd/Unixsock.pm \
 	bindings/perl/uninstall_mod.pl \
 	contrib \
+	docker \
 	opentelemetry-proto/LICENSE \
 	opentelemetry-proto/opentelemetry/proto/collector/metrics/v1/metrics_service.proto \
 	opentelemetry-proto/opentelemetry/proto/common/v1/common.proto \

@@ -5,7 +5,7 @@
 # There is no shell and no package manager.
 #
 # Build from the repository root (the opentelemetry-proto submodule must be
-# checked out):
+# checked out) or from an unpacked release tarball:
 #
 #   docker build -f docker/distroless/Dockerfile -t collectd:distroless .
 #
@@ -26,7 +26,8 @@ FROM ${BUILD_IMAGE} AS build
 WORKDIR /src
 COPY --exclude=docker . .
 
-RUN ./build.sh \
+# Release tarballs ship a generated configure script and no build.sh.
+RUN if [ -x build.sh ]; then ./build.sh; fi \
  && ./configure \
       --prefix=/usr \
       --sysconfdir=/etc \
