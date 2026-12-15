@@ -162,6 +162,35 @@ static int udb_config_set_uint(unsigned int *ret_value, /* {{{ */
 /*
  * Result private functions
  */
+/* SQL returns decimal numbers. Reject partial conversions and overflows. */
+static int udb_parse_metric_value(const char *text, metric_type_t type,
+                                  value_t *value) {
+  while (isspace((unsigned char)*text))
+    text++;
+
+  char *end = NULL;
+  errno = 0;
+  if (type == METRIC_TYPE_COUNTER) {
+    if (*text == '-')
+      return EINVAL;
+    value->counter = strtoull(text, &end, 10);
+  } else if (type == METRIC_TYPE_UP_DOWN) {
+    value->up_down = strtoll(text, &end, 10);
+  } else if (IS_DOUBLE(type)) {
+    double number = strtod(text, &end);
+    if (!isfinite(number) || (type == METRIC_TYPE_COUNTER_FP && number < 0))
+      return EINVAL;
+    value->gauge = number;
+  } else {
+    return EINVAL;
+  }
+  if (errno == ERANGE || end == text)
+    return EINVAL;
+  while (isspace((unsigned char)*end))
+    end++;
+  return *end == 0 ? 0 : EINVAL;
+}
+
 static int udb_result_submit_metric(udb_result_t const *r,
                                     udb_result_preparation_area_t const *row,
                                     udb_query_preparation_area_t const *area) {
@@ -172,12 +201,18 @@ static int udb_result_submit_metric(udb_result_t const *r,
                          .type = r->metric_type,
                          .metric = {.ptr = &m, .num = 1}};
   m.family = &fam;
-  if (parse_value(row->values_buffer[0], &m.value, fam.type) != 0)
+  if (udb_parse_metric_value(row->values_buffer[0], fam.type, &m.value) != 0)
     return EINVAL;
 
   int status = label_set_clone(&m.label, area->labels);
   if (status == 0)
     status = metric_label_set(&m, "server.address", area->host);
+  /* Keep the caller's identity when no database labels were supplied. */
+  if (status == 0 && metric_label_get(&m, "db.system.name") == NULL)
+    status = metric_label_set(&m, "collectd.plugin.name", area->plugin);
+  if (status == 0 && row->plugin_instance == NULL &&
+      metric_label_get(&m, "db.namespace") == NULL)
+    status = metric_label_set(&m, "collectd.plugin.instance", area->db_name);
   if (status == 0 && row->plugin_instance != NULL)
     status =
         metric_label_set(&m, "collectd.plugin.instance", row->plugin_instance);

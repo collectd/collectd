@@ -22,8 +22,14 @@ static int capture_metric(metric_family_t const *fam) {
   metric_t const *m = fam->metric.ptr;
   EXPECT_EQ_UINT64(UINT64_MAX, m->value.counter);
   EXPECT_EQ_STR("server", metric_label_get(m, "server.address"));
-  EXPECT_EQ_STR("postgresql", metric_label_get(m, "db.system.name"));
-  EXPECT_EQ_STR("metrics", metric_label_get(m, "db.namespace"));
+  if (metric_label_get(m, "db.system.name") != NULL) {
+    EXPECT_EQ_STR("postgresql", metric_label_get(m, "db.system.name"));
+    EXPECT_EQ_STR("metrics", metric_label_get(m, "db.namespace"));
+    EXPECT_EQ_STR(NULL, metric_label_get(m, "collectd.plugin.instance"));
+  } else {
+    EXPECT_EQ_STR("dbi", metric_label_get(m, "collectd.plugin.name"));
+    EXPECT_EQ_STR("other", metric_label_get(m, "collectd.plugin.instance"));
+  }
   EXPECT_EQ_STR("read", metric_label_get(m, "collectd.type.instance"));
   EXPECT_EQ_STR("data", metric_label_get(m, "test.kind"));
   EXPECT_EQ_STR("disk-1", metric_label_get(m, "device"));
@@ -100,8 +106,38 @@ DEF_TEST(metric_result) {
   EXPECT_EQ_INT(0, udb_query_handle_result(q, area, row));
   EXPECT_EQ_INT(1, submissions);
   udb_query_finish_result(q, area);
+
+  CHECK_ZERO(udb_query_prepare_result(q, area, "server", "dbi", "other",
+                                      columns, STATIC_ARRAY_SIZE(columns)));
+  CHECK_ZERO(udb_query_handle_result(q, area, row));
+  EXPECT_EQ_INT(2, submissions);
+  udb_query_finish_result(q, area);
   udb_query_delete_preparation_area(area);
   udb_query_free(queries, num);
+  return 0;
+}
+
+DEF_TEST(metric_value) {
+  value_t value;
+  CHECK_ZERO(udb_parse_metric_value(" 08 ", METRIC_TYPE_COUNTER, &value));
+  EXPECT_EQ_UINT64(8, value.counter);
+  OK(udb_parse_metric_value(" -1", METRIC_TYPE_COUNTER, &value) != 0);
+  OK(udb_parse_metric_value("18446744073709551616", METRIC_TYPE_COUNTER,
+                            &value) != 0);
+  CHECK_ZERO(udb_parse_metric_value("9223372036854775807", METRIC_TYPE_UP_DOWN,
+                                    &value));
+  OK(value.up_down == INT64_MAX);
+  CHECK_ZERO(udb_parse_metric_value("-9223372036854775808", METRIC_TYPE_UP_DOWN,
+                                    &value));
+  OK(value.up_down == INT64_MIN);
+  OK(udb_parse_metric_value("9223372036854775808", METRIC_TYPE_UP_DOWN,
+                            &value) != 0);
+  OK(udb_parse_metric_value("-9223372036854775809", METRIC_TYPE_UP_DOWN,
+                            &value) != 0);
+  OK(udb_parse_metric_value("1.5", METRIC_TYPE_UP_DOWN, &value) != 0);
+  OK(udb_parse_metric_value("42 bytes", METRIC_TYPE_GAUGE, &value) != 0);
+  OK(udb_parse_metric_value("1e999", METRIC_TYPE_GAUGE, &value) != 0);
+  OK(udb_parse_metric_value("-1", METRIC_TYPE_COUNTER_FP, &value) != 0);
   return 0;
 }
 
@@ -161,6 +197,7 @@ DEF_TEST(invalid_result) {
 
 int main(void) {
   RUN_TEST(metric_result);
+  RUN_TEST(metric_value);
   RUN_TEST(legacy_result);
   RUN_TEST(invalid_result);
   END_TEST;
