@@ -1,4 +1,15 @@
 ## What's Changed
+* ci(release): Release maintenance branches from the scheduled run. by @octo in https://github.com/collectd/collectd/pull/4544
+* refactor(utils_cache): Remove declarations of non-existent functions. by @octo in https://github.com/collectd/collectd/pull/4549
+* docs: Convert the `README` file to Markdown. by @octo in https://github.com/collectd/collectd/pull/4548
+* feat(grpc): Re-enable the gRPC plugin for collectd 6. by @octo in https://github.com/collectd/collectd/pull/4550
+* fix(utils_cache): Free the metric family when `uc_get_rate` fails. by @octo in https://github.com/collectd/collectd/pull/4551
+* curl_json: Fix stack buffer overflow when building the type instance by @octo in https://github.com/collectd/collectd/pull/4558
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-6.2.0...collectd-6.3.0
+
+## What's Changed
 * ci: Switch Semantic Release on `main` to weekly schedule and manual d… by @octo in https://github.com/collectd/collectd/pull/4466
 * ci: Update `version-gen.sh`, `ChangeLog`, and specfile during Semanti… by @octo in https://github.com/collectd/collectd/pull/4470
 * ci(semantic-release): Release all maintained branches on schedule. by @octo in https://github.com/collectd/collectd/pull/4492
