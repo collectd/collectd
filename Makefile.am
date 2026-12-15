@@ -375,6 +375,10 @@ test_common_SOURCES = \
 	src/testing.h
 test_common_LDADD = libplugin_mock.la
 
+check_PROGRAMS += test_utils_db_query
+test_utils_db_query_SOURCES = src/utils/db_query/db_query_test.c src/testing.h
+test_utils_db_query_LDADD = libplugin_mock.la
+
 test_meta_data_SOURCES = \
 	src/utils/metadata/meta_data_test.c \
 	src/testing.h
