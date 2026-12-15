@@ -13,9 +13,8 @@
 #
 #   docker run -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 #
-# To collect the host's metrics instead of the container's, mount the host's
-# /proc and /sys, for example at /host/proc and /host/sys, and set the global
-# "ProcDir" and "SysDir" options in collectd.conf.
+# To collect the host's metrics instead of the container's, see the comments in
+# docker/collectd.conf.
 
 ARG BUILD_IMAGE=collectd/ci:debian13
 ARG BASE_IMAGE=debian:trixie-slim

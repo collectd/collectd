@@ -31,15 +31,36 @@ your own configuration at `/etc/collectd.conf`:
 docker run -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 ```
 
-To collect the host's metrics instead of the container's, mount the host's
-`/proc` and `/sys` and point the global `ProcDir` and `SysDir` options at them:
+To collect the host's metrics instead of the container's, run the container in
+the host's network namespace and mount the host's root file system, for
+example at `/host`:
 
 ```bash
-docker run -v /proc:/host/proc:ro -v /sys:/host/sys:ro \
+docker run --network=host -v /:/host:ro,rslave \
   -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 ```
+
+Then point collectd at the mount:
 
 ```
 ProcDir "/host/proc"
 SysDir "/host/sys"
+
+<Plugin df>
+  HostRoot "/host"
+  FSType "nsfs"
+  FSType "overlay"
+  IgnoreSelected true
+</Plugin>
 ```
+
+- `ProcDir` and `SysDir` are global options, used by the `cpu`, `disk`,
+  `interface`, and `memory` plugins.
+- `HostRoot` makes the `df` plugin read the host's mount table and report the
+  host's mount points, without the `/host` prefix. The `FSType` options skip
+  the root file systems and network namespaces of other containers: the images
+  run as a non-root user, which cannot access them.
+- `--network=host` is needed for the `interface` plugin: `/proc/net` always
+  shows the network namespace of the process reading it, even under `ProcDir`.
+- `rslave` makes file systems that the host mounts after the container started
+  visible in the container.
