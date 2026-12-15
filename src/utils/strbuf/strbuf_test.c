@@ -39,7 +39,7 @@ int test_buffer(strbuf_t *buf, bool is_static) {
   CHECK_ZERO(strbuf_print(buf, "bar"));
   EXPECT_EQ_STR("foobar", buf->ptr);
 
-  CHECK_ZERO(strbuf_printf(buf, "%d\n", 9000));
+  EXPECT_EQ_INT(is_static ? ENOSPC : 0, strbuf_printf(buf, "%d\n", 9000));
   char const *want = is_static ? "foobar90" : "foobar9000\n";
   EXPECT_EQ_STR(want, buf->ptr);
 
@@ -51,7 +51,7 @@ int test_buffer(strbuf_t *buf, bool is_static) {
   strbuf_reset(buf);
   CHECK_ZERO(strlen(buf->ptr));
 
-  CHECK_ZERO(strbuf_print(buf, "new content"));
+  EXPECT_EQ_INT(is_static ? ENOSPC : 0, strbuf_print(buf, "new content"));
   want = is_static ? "new cont" : "new content";
   EXPECT_EQ_STR(want, buf->ptr);
 
@@ -60,6 +60,16 @@ int test_buffer(strbuf_t *buf, bool is_static) {
 
   CHECK_ZERO(strbuf_printn(buf, "foobar", 3));
   EXPECT_EQ_STR("foo", buf->ptr);
+
+  if (is_static) {
+    /* Exactly fills the buffer: not truncated. */
+    CHECK_ZERO(strbuf_printn(buf, "barbazqux", 5));
+    EXPECT_EQ_STR("foobarba", buf->ptr);
+
+    strbuf_reset(buf);
+    EXPECT_EQ_INT(ENOSPC, strbuf_printn(buf, "0123456789", 9));
+    EXPECT_EQ_STR("01234567", buf->ptr);
+  }
 
   return 0;
 }
@@ -127,6 +137,7 @@ DEF_TEST(print_escaped) {
     char const *need_escape;
     char escape_char;
     char const *want;
+    int want_err;
   } cases[] = {
       {
           .s = "normal string",
@@ -146,6 +157,7 @@ DEF_TEST(print_escaped) {
           .need_escape = ">",
           .escape_char = '<',
           .want = "0123456789ABCDE",
+          .want_err = ENOSPC,
       },
       {
           /* string gets truncated */
@@ -153,6 +165,7 @@ DEF_TEST(print_escaped) {
           .need_escape = ">",
           .escape_char = '<',
           .want = "0123456789<>BCD",
+          .want_err = ENOSPC,
       },
       {
           /* truncation between escape_char and to-be-escaped char. */
@@ -160,6 +173,7 @@ DEF_TEST(print_escaped) {
           .need_escape = ">",
           .escape_char = '<',
           .want = "0123456789ABCD",
+          .want_err = ENOSPC,
       },
   };
 
@@ -167,8 +181,9 @@ DEF_TEST(print_escaped) {
     char mem[16] = {0};
     strbuf_t buf = STRBUF_CREATE_STATIC(mem);
 
-    CHECK_ZERO(strbuf_print_escaped(&buf, cases[i].s, cases[i].need_escape,
-                                    cases[i].escape_char));
+    EXPECT_EQ_INT(cases[i].want_err,
+                  strbuf_print_escaped(&buf, cases[i].s, cases[i].need_escape,
+                                       cases[i].escape_char));
     EXPECT_EQ_STR(cases[i].want, buf.ptr);
 
     STRBUF_DESTROY(buf);
@@ -267,6 +282,13 @@ DEF_TEST(print_restricted) {
 
     STRBUF_DESTROY(buf);
   }
+
+  /* Truncated output is restricted, too. */
+  char mem[8] = {0};
+  strbuf_t buf = STRBUF_CREATE_STATIC(mem);
+  EXPECT_EQ_INT(ENOSPC,
+                strbuf_print_restricted(&buf, "a,b,c,d,e", "abcde_", '_'));
+  EXPECT_EQ_STR("a_b_c_d", buf.ptr);
 
   return 0;
 }

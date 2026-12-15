@@ -835,26 +835,48 @@ static const char *cj_host(cj_t *db) /* {{{ */
   return db->host;
 } /* }}} cj_host */
 
+static int cj_init_value_list(cj_t *db, cj_key_t *key, value_t *value,
+                              value_list_t *vl) {
+  memset(vl, 0, sizeof(*vl));
+
+  vl->values = value;
+  vl->values_len = 1;
+
+  if (key->instance != NULL) {
+    sstrncpy(vl->type_instance, key->instance, sizeof(vl->type_instance));
+  } else {
+    strbuf_t buf = STRBUF_CREATE_STATIC(vl->type_instance);
+
+    for (int i = 0; i < db->depth; i++) {
+      int status = strbuf_printf(&buf, i ? "-%s" : "%s", db->state[i + 1].name);
+      if (status != 0) {
+        ERROR("curl_json plugin: Type instance for key \"%s\" exceeds %zu "
+              "bytes, dropping value.",
+              key->path, sizeof(vl->type_instance) - 1);
+        return status;
+      }
+    }
+  }
+
+  sstrncpy(vl->host, cj_host(db), sizeof(vl->host));
+  sstrncpy(vl->plugin,
+           (db->plugin_name != NULL) ? db->plugin_name : "curl_json",
+           sizeof(vl->plugin));
+  sstrncpy(vl->plugin_instance, db->instance, sizeof(vl->plugin_instance));
+  sstrncpy(vl->type, key->type, sizeof(vl->type));
+
+  return 0;
+}
+
 static void cj_submit_impl(cj_t *db, cj_key_t *key, value_t *value) /* {{{ */
 {
   value_list_t vl = VALUE_LIST_INIT;
 
-  vl.values = value;
-  vl.values_len = 1;
-
-  if (key->instance == NULL) {
-    int len = 0;
-    for (int i = 0; i < db->depth; i++)
-      len += snprintf(vl.type_instance + len, sizeof(vl.type_instance) - len,
-                      i ? "-%s" : "%s", db->state[i + 1].name);
-  } else
-    sstrncpy(vl.type_instance, key->instance, sizeof(vl.type_instance));
-
-  sstrncpy(vl.host, cj_host(db), sizeof(vl.host));
-  sstrncpy(vl.plugin, (db->plugin_name != NULL) ? db->plugin_name : "curl_json",
-           sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, db->instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, key->type, sizeof(vl.type));
+  int status = cj_init_value_list(db, key, value, &vl);
+  if (status != 0) {
+    /* An error has already been logged. */
+    return;
+  }
 
   plugin_dispatch_values(&vl);
 } /* }}} int cj_submit_impl */
