@@ -850,9 +850,9 @@ static int cj_init_value_list(cj_t *db, cj_key_t *key, value_t *value,
     for (int i = 0; i < db->depth; i++) {
       int status = strbuf_printf(&buf, i ? "-%s" : "%s", db->state[i + 1].name);
       if (status != 0) {
-        ERROR("curl_json plugin: Type instance \"%s...\" exceeds %zu bytes, "
-              "dropping value.",
-              vl->type_instance, sizeof(vl->type_instance) - 1);
+        ERROR("curl_json plugin: Type instance for key \"%s\" exceeds %zu "
+              "bytes, dropping value.",
+              key->path, sizeof(vl->type_instance) - 1);
         return status;
       }
     }
