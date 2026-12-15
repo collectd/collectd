@@ -63,6 +63,7 @@ typedef struct {
   char *port;
 
   bool use_ssl;
+  cdtime_t timeout;
   grpc::SslCredentialsOptions *ssl_opts;
 
   resource_metrics_set_t resource_metrics;
@@ -90,6 +91,11 @@ static int export_metrics(ot_callback_t *cb) {
       cb->resource_metrics);
 
   grpc::ClientContext context;
+
+  auto timeout = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::duration<double>(CDTIME_T_TO_DOUBLE(cb->timeout)));
+  context.set_deadline(std::chrono::system_clock::now() + timeout);
+
   ExportMetricsServiceResponse resp;
   grpc::Status status = cb->stub->Export(&context, *req, &resp);
 
@@ -235,6 +241,7 @@ int exporter_config(oconfig_item_t *ci) {
     cb->port = strdup(OT_DEFAULT_PORT);
   }
   cb->ssl_opts = new grpc::SslCredentialsOptions;
+  cb->timeout = MS_TO_CDTIME_T(1000);
   pthread_mutex_init(&cb->mu, /* attr = */ NULL);
 
   for (int i = 0; i < ci->children_num; i++) {
@@ -249,6 +256,8 @@ int exporter_config(oconfig_item_t *ci) {
       err = config_get_file(child, &cb->ssl_opts->pem_private_key);
     } else if (!strcasecmp("SSLCertificateFile", child->key)) {
       err = config_get_file(child, &cb->ssl_opts->pem_cert_chain);
+    } else if (!strcasecmp("Timeout", child->key)) {
+      err = cf_util_get_cdtime(child, &cb->timeout);
     } else {
       ERROR("open_telemetry plugin: Option \"%s\" is not allowed inside a "
             "\"%s\" block.",

@@ -1342,6 +1342,7 @@
 #  </Receiver>
 #  <Exporter "localhost" "4317">
 #    EnableSSL false
+#    Timeout 1.0
 #    SSLCACertificateFile "/path/to/root.pem"
 #    SSLCertificateFile "/path/to/client.pem"
 #    SSLCertificateKeyFile "/path/to/client.key"
