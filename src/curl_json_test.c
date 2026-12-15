@@ -139,10 +139,68 @@ DEF_TEST(parse) {
   return 0;
 }
 
+DEF_TEST(init_value_list) {
+  char long125[126], long126[127], long127[128];
+  memset(long125, 'x', sizeof(long125) - 1);
+  long125[sizeof(long125) - 1] = 0;
+  memset(long126, 'x', sizeof(long126) - 1);
+  long126[sizeof(long126) - 1] = 0;
+  memset(long127, 'x', sizeof(long127) - 1);
+  long127[sizeof(long127) - 1] = 0;
+
+  struct {
+    char *names[3];
+    int depth;
+    char *instance;
+    int want_status;
+    char *want;
+    size_t want_len;
+  } cases[] = {
+      {{"a", "b", "c"}, 3, NULL, 0, "a-b-c", 5},
+      {{"a", "b", "c"}, 3, "override", 0, "override", 8},
+      /* exactly DATA_MAX_NAME_LEN-1 bytes: fits */
+      {{long125, "x"}, 2, NULL, 0, NULL, DATA_MAX_NAME_LEN - 1},
+      /* DATA_MAX_NAME_LEN bytes: too long */
+      {{long126, "x"}, 2, NULL, ENOBUFS, NULL, 0},
+      /* first component fills the buffer, second would overflow */
+      {{long127, long127}, 2, NULL, ENOBUFS, NULL, 0},
+      {{long127, long127, long127}, 3, NULL, ENOBUFS, NULL, 0},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    cj_t db = {.instance = "default"};
+    cj_key_t key = {.type = "gauge", .instance = cases[i].instance};
+    value_t v = {.gauge = 42};
+    value_list_t vl = VALUE_LIST_INIT;
+
+    db.depth = cases[i].depth;
+    for (int j = 0; j < cases[i].depth; j++) {
+      sstrncpy(db.state[j + 1].name, cases[i].names[j],
+               sizeof(db.state[j + 1].name));
+    }
+
+    EXPECT_EQ_INT(cases[i].want_status, cj_init_value_list(&db, &key, &v, &vl));
+    if (cases[i].want_status != 0) {
+      continue;
+    }
+
+    EXPECT_EQ_INT(cases[i].want_len, strlen(vl.type_instance));
+    if (cases[i].want != NULL) {
+      EXPECT_EQ_STR(cases[i].want, vl.type_instance);
+    }
+    EXPECT_EQ_STR("curl_json", vl.plugin);
+    EXPECT_EQ_STR("default", vl.plugin_instance);
+    EXPECT_EQ_STR("gauge", vl.type);
+  }
+
+  return 0;
+}
+
 int main(void) {
   cj_submit = test_submit;
 
   RUN_TEST(parse);
+  RUN_TEST(init_value_list);
 
   END_TEST;
 }
