@@ -1049,7 +1049,8 @@ To compile collectd from source you will need:
 
 * **libyajl** _(optional):_
   Parse JSON data. This is needed for the `ceph`, `curl_json`, `ovs_events`,
-  `ovs_stats` and `log_logstash` plugins.
+  `ovs_stats` and `log_logstash` plugins. The `postgresql` plugin uses YAJL 2
+  to encode resource attributes and metric labels.
   <http://github.com/lloyd/yajl>
 
 * **libvarnish** _(optional):_
