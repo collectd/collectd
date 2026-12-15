@@ -693,10 +693,25 @@ static int chrony_connect(void) {
   return CHRONY_RC_OK;
 }
 
+/* chrony_disconnect closes the socket. The next query connects again. This
+ * is necessary when chronyd restarts and creates a new unix socket. */
+static void chrony_disconnect(void) {
+  if (g_chrony_is_connected != 0) {
+    close(g_chrony_socket);
+    g_chrony_socket = -1;
+    g_chrony_is_connected = 0;
+  }
+  if (g_chrony_local_path[0] != '\0') {
+    unlink(g_chrony_local_path);
+    g_chrony_local_path[0] = '\0';
+  }
+}
+
 static int chrony_send_request(const tChrony_Request *p_req,
                                size_t p_req_size) {
   if (send(g_chrony_socket, p_req, p_req_size, 0) < 0) {
     ERROR(PLUGIN_NAME ": Error sending packet. Errno = %d", errno);
+    chrony_disconnect();
     return CHRONY_RC_FAIL;
   }
   return CHRONY_RC_OK;
@@ -942,6 +957,7 @@ static int chrony_query_raw(uint16_t command, uint8_t const *req_data,
 
   if (send(g_chrony_socket, req, sizeof(req), 0) < 0) {
     ERROR(PLUGIN_NAME ": Error sending packet: %s", STRERRNO);
+    chrony_disconnect();
     return CHRONY_RC_FAIL;
   }
 
@@ -2372,14 +2388,7 @@ static int chrony_init(void) {
 
 static int chrony_shutdown(void) {
   /* Collectd shutdown callback: Free mem */
-  if (g_chrony_is_connected != 0) {
-    close(g_chrony_socket);
-    g_chrony_is_connected = 0;
-  }
-  if (g_chrony_local_path[0] != '\0') {
-    unlink(g_chrony_local_path);
-    g_chrony_local_path[0] = '\0';
-  }
+  chrony_disconnect();
   sfree(g_chrony_socket_path);
   if (g_chrony_host != NULL)
     sfree(g_chrony_host);
