@@ -8068,7 +8068,8 @@ Numeric value.
 
 =item B<StoreRates> B<false>|B<true>
 
-By default, store rates per second for counters as gauges. Skip counters
+By default, store rates per second for counters as gauges. Append C</s> to
+the unit when present (for example, C<By> becomes C<By/s>). Skip counters
 until a rate is available. Set to B<false> to store cumulative values.
 Other metric types are unchanged.
 

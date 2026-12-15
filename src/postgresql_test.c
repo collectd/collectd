@@ -6,11 +6,15 @@
 #include <libpq-fe.h>
 #include "testing.h"
 #include "utils/common/common.h"
+#include "utils_time.h"
 #include "collectd.h"
 
 /* Record bound parameters instead of opening a connection. */
 struct pg_conn {
   size_t calls;
+  size_t commits;
+  cdtime_t write_time;
+  bool fail_commit;
   struct {
     char *statement;
     char *params[7];
@@ -23,6 +27,7 @@ static PGresult *capture_statement(PGconn *conn, const char *statement,
       count != STATIC_ARRAY_SIZE(conn->rows[0].params))
     return PQmakeEmptyPGresult(NULL, PGRES_FATAL_ERROR);
 
+  cdtime_mock += conn->write_time;
   size_t i = conn->calls++;
   conn->rows[i].statement = strdup(statement);
   for (int j = 0; j < count; j++)
@@ -40,6 +45,16 @@ static void clear_rows(PGconn *conn) {
   conn->calls = 0;
 }
 
+static PGresult *capture_transaction(PGconn *conn, const char *sql) {
+  if (strcmp(sql, "COMMIT") == 0) {
+    conn->commits++;
+    if (conn->fail_commit)
+      return PQmakeEmptyPGresult(NULL, PGRES_FATAL_ERROR);
+  }
+  return PQmakeEmptyPGresult(NULL, PGRES_COMMAND_OK);
+}
+
+#define PQexec(conn, sql) capture_transaction(conn, sql)
 #define PQstatus(conn) CONNECTION_OK
 #define PQserverVersion(conn) 160000
 #define PQerrorMessage(conn) "unexpected SQL parameters"
@@ -86,6 +101,34 @@ DEF_TEST(write_family) {
   return 0;
 }
 
+DEF_TEST(commit_interval) {
+  PGconn conn = {.write_time = TIME_T_TO_CDTIME_T(1)};
+  c_psql_writer_t writer = {.statement = "raw"};
+  c_psql_database_t db = {.conn = &conn,
+                          .writers = &writer,
+                          .writers_num = 1,
+                          .commit_interval = TIME_T_TO_CDTIME_T(1),
+                          .db_lock = PTHREAD_MUTEX_INITIALIZER};
+  user_data_t ud = {.data = &db};
+  metric_family_t fam = {.name = "test.size", .type = METRIC_TYPE_GAUGE};
+  CHECK_ZERO(
+      metric_family_append(&fam, "table", "a", (value_t){.gauge = 1}, NULL));
+  CHECK_ZERO(
+      metric_family_append(&fam, "table", "b", (value_t){.gauge = 2}, NULL));
+  CHECK_ZERO(c_psql_write(&fam, &ud));
+  EXPECT_EQ_INT(2, conn.commits);
+
+  conn.fail_commit = true;
+  OK(c_psql_write(&fam, &ud) != 0);
+  EXPECT_EQ_UINT64(0, db.next_commit);
+  CHECK_ZERO(c_psql_begin(&db));
+  OK(c_psql_flush(0, NULL, &ud) != 0);
+  clear_rows(&conn);
+  metric_family_metric_reset(&fam);
+  pthread_mutex_destroy(&db.db_lock);
+  return 0;
+}
+
 DEF_TEST(store_rates) {
   PGconn conn = {0};
   c_psql_writer_t outputs[] = {{.statement = "rates", .store_rates = true},
@@ -111,6 +154,7 @@ DEF_TEST(store_rates) {
   EXPECT_EQ_STR("{}", conn.rows[0].params[4]);
   EXPECT_EQ_STR("{}", conn.rows[0].params[5]);
 
+  fam.unit = "By";
   m.time += TIME_T_TO_CDTIME_T(2);
   m.value.counter += 5;
   CHECK_ZERO(uc_update(&fam));
@@ -118,6 +162,8 @@ DEF_TEST(store_rates) {
   EXPECT_EQ_INT(3, conn.calls);
   EXPECT_EQ_STR("rates", conn.rows[1].statement);
   EXPECT_EQ_STR("gauge", conn.rows[1].params[2]);
+  EXPECT_EQ_STR("By/s", conn.rows[1].params[3]);
+  EXPECT_EQ_STR("By", conn.rows[2].params[3]);
   EXPECT_EQ_STR("2.5", conn.rows[1].params[6]);
   EXPECT_EQ_STR("raw", conn.rows[2].statement);
   EXPECT_EQ_STR("counter", conn.rows[2].params[2]);
@@ -130,6 +176,7 @@ DEF_TEST(store_rates) {
 
 int main(void) {
   RUN_TEST(write_family);
+  RUN_TEST(commit_interval);
   RUN_TEST(store_rates);
   END_TEST;
 }

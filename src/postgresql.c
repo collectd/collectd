@@ -180,12 +180,12 @@ static int c_psql_begin(c_psql_database_t *db) {
 
 static int c_psql_commit(c_psql_database_t *db) {
   PGresult *r = PQexec(db->conn, "COMMIT");
+  db->next_commit = 0;
 
   int status = 1;
 
   if (r != NULL) {
     if (PGRES_COMMAND_OK == PQresultStatus(r)) {
-      db->next_commit = 0;
       log_debug("Successfully committed transaction.");
       status = 0;
     } else
@@ -661,8 +661,19 @@ static int c_psql_write_metric(c_psql_database_t *db,
     return -1;
   }
 
+  const char *unit = fam->unit;
+  strbuf_t rate_unit = STRBUF_CREATE;
+  if (type != fam->type && unit != NULL) {
+    if (strbuf_printf(&rate_unit, "%s/s", unit) != 0) {
+      STRBUF_DESTROY(rate_unit);
+      STRBUF_DESTROY(labels);
+      return -1;
+    }
+    unit = rate_unit.ptr;
+  }
+
   const char *params[] = {timestamp, fam->name, METRIC_TYPE_TO_STRING(type),
-                          fam->unit, resource,  labels.ptr,
+                          unit,      resource,  labels.ptr,
                           number};
   int status = -1;
   for (int attempt = 0; attempt < 2; attempt++) {
@@ -691,6 +702,7 @@ static int c_psql_write_metric(c_psql_database_t *db,
     db->next_commit = 0;
   }
 
+  STRBUF_DESTROY(rate_unit);
   STRBUF_DESTROY(labels);
   return status;
 }
@@ -712,16 +724,17 @@ static int c_psql_write(metric_family_t const *fam, user_data_t *ud) {
   pthread_mutex_lock(&db->db_lock);
   for (size_t i = 0; i < fam->metric.num; i++) {
     metric_t const *m = fam->metric.ptr + i;
-    if (db->expire_delay > 0 &&
-        m->time + m->interval + db->expire_delay < cdtime())
-      continue;
-    for (size_t j = 0; j < db->writers_num; j++) {
-      if (c_psql_write_metric(db, &db->writers[j], m, resource.ptr) != 0)
-        status = -1;
+    if (db->expire_delay == 0 ||
+        m->time + m->interval + db->expire_delay >= cdtime()) {
+      for (size_t j = 0; j < db->writers_num; j++) {
+        if (c_psql_write_metric(db, &db->writers[j], m, resource.ptr) != 0)
+          status = -1;
+      }
     }
+    if (db->next_commit > 0 && cdtime() >= db->next_commit &&
+        c_psql_commit(db) != 0)
+      status = -1;
   }
-  if (db->next_commit > 0 && cdtime() > db->next_commit)
-    c_psql_commit(db);
   pthread_mutex_unlock(&db->db_lock);
   STRBUF_DESTROY(resource);
   return status;
@@ -735,6 +748,7 @@ static int c_psql_flush(cdtime_t timeout,
                         user_data_t *ud) {
   c_psql_database_t **dbs = databases;
   size_t dbs_num = databases_num;
+  int status = 0;
 
   if ((ud != NULL) && (ud->data != NULL)) {
     dbs = (void *)&ud->data;
@@ -750,11 +764,12 @@ static int c_psql_flush(cdtime_t timeout,
     if (db->writers_num == 0)
       continue;
     pthread_mutex_lock(&db->db_lock);
-    if ((db->next_commit > 0) && (db->commit_interval > timeout))
-      c_psql_commit(db);
+    if (db->next_commit > 0 && db->commit_interval > timeout &&
+        c_psql_commit(db) != 0)
+      status = -1;
     pthread_mutex_unlock(&db->db_lock);
   }
-  return 0;
+  return status;
 } /* c_psql_flush */
 
 static int c_psql_shutdown(void) {
