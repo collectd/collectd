@@ -1798,6 +1798,34 @@ F<collectd.I<PID>.sock> in the directory of the B<chronyd> socket, as B<chronyc>
 does, and removes it at shutdown. Thus I<collectd> must have write access to
 this directory.
 
+=item B<ServerStats> B<true>|B<false>
+
+Report the server statistics of B<chronyd> (the B<serverstats> command of
+B<chronyc>): received and dropped NTP requests, command requests and NTS-KE
+connections, dropped client log records and the counters of the timestamps.
+B<chronyd> answers this request only on the Unix domain socket (see B<Socket>)
+or when B<opencommands> allows it. Defaults to B<false>.
+
+=item B<Clients> B<true>|B<false>
+
+Read the full client log of B<chronyd> (the B<clients> command of B<chronyc>)
+and report aggregates: the number of NTP and NTS clients, and the number of
+clients by the time since their last NTP request, by the mean interval between
+their NTP requests and by the number of their dropped NTP requests. The
+aggregates use cumulative buckets with the label C<le>, as Prometheus
+histograms do, and the same bucket bounds as I<chrony_exporter>. B<chronyd>
+answers this request only on the Unix domain socket (see B<Socket>). Defaults
+to B<false>.
+
+B<chronyd> returns eight clients for each request. On a busy server the client
+log can have more than 100,000 entries, thus one read can need more than 10,000
+requests. Use B<ClientsInterval> to read the client log less frequently.
+
+=item B<ClientsInterval> I<Seconds>
+
+Read the client log at most once in this interval. Defaults to B<0>, which
+reads the client log in each read interval.
+
 =back
 
 =head2 Plugin Connectivity

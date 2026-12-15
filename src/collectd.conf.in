@@ -411,6 +411,9 @@
 #	Port    "323"
 #	Timeout "2"
 #	Socket  "/run/chrony/chronyd.sock"
+#	ServerStats false
+#	Clients false
+#	ClientsInterval 0
 #</Plugin>
 
 #<Plugin connectivity>

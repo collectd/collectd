@@ -30,6 +30,7 @@
 
 #include "plugin.h"              /* plugin_register_*, plugin_dispatch_values */
 #include "utils/common/common.h" /* auxiliary functions */
+#include "utils_complain.h"
 
 #if HAVE_NETDB_H
 #include <netdb.h> /* struct addrinfo */
@@ -50,14 +51,22 @@
 #define CONFIG_KEY_PORT "Port"
 #define CONFIG_KEY_TIMEOUT "Timeout"
 #define CONFIG_KEY_SOCKET "Socket"
+#define CONFIG_KEY_SERVER_STATS "ServerStats"
+#define CONFIG_KEY_CLIENTS "Clients"
+#define CONFIG_KEY_CLIENTS_INTERVAL "ClientsInterval"
 
 #define URAND_DEVICE_PATH                                                      \
   "/dev/urandom" /* Used to initialize seq nr generator */
 #define RAND_DEVICE_PATH                                                       \
   "/dev/random" /* Used to initialize seq nr generator (fall back) */
 
-static const char *g_config_keys[] = {CONFIG_KEY_HOST, CONFIG_KEY_PORT,
-                                      CONFIG_KEY_TIMEOUT, CONFIG_KEY_SOCKET};
+static const char *g_config_keys[] = {CONFIG_KEY_HOST,
+                                      CONFIG_KEY_PORT,
+                                      CONFIG_KEY_TIMEOUT,
+                                      CONFIG_KEY_SOCKET,
+                                      CONFIG_KEY_SERVER_STATS,
+                                      CONFIG_KEY_CLIENTS,
+                                      CONFIG_KEY_CLIENTS_INTERVAL};
 
 static int g_config_keys_num = STATIC_ARRAY_SIZE(g_config_keys);
 static int g_chrony_is_connected;
@@ -73,6 +82,13 @@ static char *g_chrony_socket_path;
 static char g_chrony_local_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static uint32_t g_chrony_rand = 1;
 static uint32_t g_chrony_seq_is_initialized;
+static bool g_chrony_server_stats;
+static bool g_chrony_clients;
+/* Minimum time between two reads of the client log. Zero means every read. */
+static cdtime_t g_chrony_clients_interval;
+static cdtime_t g_chrony_clients_last;
+static c_complain_t g_chrony_server_stats_complaint = C_COMPLAIN_INIT_STATIC;
+static c_complain_t g_chrony_clients_complaint = C_COMPLAIN_INIT_STATIC;
 
 #define PLUGIN_NAME_SHORT "chrony"
 #define PLUGIN_NAME PLUGIN_NAME_SHORT " plugin"
@@ -99,7 +115,9 @@ typedef enum {
   REQ_N_SOURCES = 14,
   REQ_SOURCE_DATA = 15,
   REQ_TRACKING = 33,
-  REQ_SOURCE_STATS = 34
+  REQ_SOURCE_STATS = 34,
+  REQ_SERVER_STATS = 54,
+  REQ_CLIENT_ACCESSES_BY_INDEX3 = 68,
 } eDaemonRequests;
 
 typedef enum {
@@ -109,8 +127,30 @@ typedef enum {
   RPY_MANUAL_TIMESTAMP = 4,
   RPY_TRACKING = 5,
   RPY_SOURCE_STATS = 6,
-  RPY_RTC = 7
+  RPY_RTC = 7,
+  RPY_SERVER_STATS = 14,
+  RPY_CLIENT_ACCESSES_BY_INDEX3 = 21,
+  RPY_SERVER_STATS2 = 22,
+  RPY_SERVER_STATS3 = 24,
+  RPY_SERVER_STATS4 = 25,
 } eDaemonReplies;
+
+/* Sizes of the request and reply headers (chrony/candm.h). */
+#define CHRONY_REQUEST_HEADER_SIZE 20
+#define CHRONY_REPLY_HEADER_SIZE 28
+/* chronyd does not send a reply that is longer than the request (protection
+ * against traffic amplification). The longest reply that the plugin requests
+ * with chrony_query_raw() is the client log reply with 520 bytes. chronyd
+ * accepts requests up to sizeof(CMD_Request), which is more than 520 bytes. */
+#define CHRONY_REQUEST_SIZE 520
+#define CHRONY_MAX_REPLY_DATA (CHRONY_REQUEST_SIZE - CHRONY_REPLY_HEADER_SIZE)
+
+/* Client log (RPY_ClientAccessesByIndex in chrony/candm.h). */
+#define CHRONY_MAX_CLIENT_ACCESSES 8
+#define CHRONY_CLIENTS_HEADER_SIZE 12
+#define CHRONY_CLIENT_SIZE 60
+#define CHRONY_NTP_INTERVAL_NONE 127
+#define CHRONY_LAST_HIT_NEVER UINT32_MAX
 
 #if defined(__GNUC__) || defined(__SUNPRO_C) || defined(lint)
 #/* extension to enforce struct packing. */
@@ -286,6 +326,60 @@ typedef struct ATTRIB_PACKED {
   uint8_t padding[1024];
 } tChrony_Response;
 
+typedef struct {
+  int version; /* 1 to 4: version of the RPY_SERVER_STATS reply */
+  uint64_t ntp_hits;
+  uint64_t nke_hits;
+  uint64_t cmd_hits;
+  uint64_t ntp_drops;
+  uint64_t nke_drops;
+  uint64_t cmd_drops;
+  uint64_t log_drops;
+  uint64_t ntp_auth_hits;
+  uint64_t ntp_interleaved_hits;
+  uint64_t ntp_timestamps;
+  uint64_t ntp_span_seconds;
+  uint64_t ntp_daemon_rx_timestamps;
+  uint64_t ntp_daemon_tx_timestamps;
+  uint64_t ntp_kernel_rx_timestamps;
+  uint64_t ntp_kernel_tx_timestamps;
+  uint64_t ntp_hw_rx_timestamps;
+  uint64_t ntp_hw_tx_timestamps;
+} chrony_server_stats_t;
+
+typedef struct {
+  uint32_t ntp_hits;
+  uint32_t nke_hits;
+  uint32_t cmd_hits;
+  uint32_t ntp_drops;
+  uint32_t nke_drops;
+  uint32_t cmd_drops;
+  int8_t ntp_interval; /* log2 of the mean interval in seconds */
+  uint32_t last_ntp_hit_ago;
+  uint32_t last_nke_hit_ago;
+  uint32_t last_cmd_hit_ago;
+} chrony_client_t;
+
+/* The bucket bounds of chrony_exporter, so that the values agree. */
+static double const chrony_time_buckets[] = {1,    5,    30,    60,   300,
+                                             1800, 3600, 21600, 86400};
+static double const chrony_drop_buckets[] = {0, 1, 2, 5, 10, 50, 100};
+
+/* chrony_distribution_t counts values in cumulative buckets: buckets[i] is the
+ * number of values less than or equal to the bound i. */
+typedef struct {
+  uint64_t total;
+  uint64_t buckets[STATIC_ARRAY_SIZE(chrony_time_buckets)];
+} chrony_distribution_t;
+
+typedef struct {
+  uint64_t ntp_clients;
+  uint64_t nts_clients;
+  chrony_distribution_t last_request;
+  chrony_distribution_t interval;
+  chrony_distribution_t drops;
+} chrony_clients_stats_t;
+
 enum {
   FAM_CHRONY_CLOCK_MODE = 0,
   FAM_CHRONY_CLOCK_LAST_MEAS,
@@ -301,6 +395,17 @@ enum {
   FAM_CHRONY_TIME_OFFSET_RMS,
   FAM_CHRONY_TIME_OFFSET,
   FAM_CHRONY_TIME_REF,
+  FAM_CHRONY_SERVER_NTP_REQUESTS,
+  FAM_CHRONY_SERVER_COMMAND_REQUESTS,
+  FAM_CHRONY_SERVER_NTS_KE_CONNECTIONS,
+  FAM_CHRONY_SERVER_CLIENT_LOG_DROPPED,
+  FAM_CHRONY_SERVER_TIMESTAMPS_HELD,
+  FAM_CHRONY_SERVER_TIMESTAMPS_SPAN,
+  FAM_CHRONY_SERVER_RESPONSES_TIMESTAMPED,
+  FAM_CHRONY_SERVER_CLIENTS,
+  FAM_CHRONY_SERVER_CLIENTS_LAST_REQUEST,
+  FAM_CHRONY_SERVER_CLIENTS_INTERVAL,
+  FAM_CHRONY_SERVER_CLIENTS_DROPS,
   FAM_CHRONY_MAX,
 };
 
@@ -562,14 +667,9 @@ static void chrony_flush_recv_queue(void) {
   }
 }
 
-static int chrony_query(const int p_command, tChrony_Request *p_req,
-                        tChrony_Response *p_resp, size_t *p_resp_size) {
+static int chrony_check_connection(void) {
   /* Check connection. We simply perform one try as collectd already handles
    * retries */
-  assert(p_req);
-  assert(p_resp);
-  assert(p_resp_size);
-
   if (g_chrony_is_connected == 0) {
     if (chrony_connect() == CHRONY_RC_OK) {
       g_chrony_is_connected = 1;
@@ -578,6 +678,17 @@ static int chrony_query(const int p_command, tChrony_Request *p_req,
       return CHRONY_RC_FAIL;
     }
   }
+  return CHRONY_RC_OK;
+}
+
+static int chrony_query(const int p_command, tChrony_Request *p_req,
+                        tChrony_Response *p_resp, size_t *p_resp_size) {
+  assert(p_req);
+  assert(p_resp);
+  assert(p_resp_size);
+
+  if (chrony_check_connection() != CHRONY_RC_OK)
+    return CHRONY_RC_FAIL;
 
   do {
     int valid_command = 0;
@@ -725,6 +836,249 @@ static double ntohf(tFloat p_float) {
   return coef * pow(2.0, exp);
 }
 
+/* The chrony_get_* functions read values in network byte order from a
+ * buffer without alignment requirements. */
+static uint32_t chrony_get_u32(uint8_t const *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+         ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t chrony_get_u64(uint8_t const *p) {
+  return ((uint64_t)chrony_get_u32(p) << 32) | (uint64_t)chrony_get_u32(p + 4);
+}
+
+static uint16_t chrony_get_u16(uint8_t const *p) {
+  return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+static void chrony_put_u32(uint8_t *p, uint32_t v) {
+  uint32_t n = htonl(v);
+  memcpy(p, &n, sizeof(n));
+}
+
+/* chrony_query_raw sends the command "command" with the command specific data
+ * "req_data" and receives the reply. On success, it stores the reply code,
+ * the status and the data of the reply without the header. The caller must
+ * check the status. "reply_data" must have space for CHRONY_MAX_REPLY_DATA
+ * bytes. */
+static int chrony_query_raw(uint16_t command, uint8_t const *req_data,
+                            size_t req_data_len, uint16_t *reply_code,
+                            uint16_t *status, uint8_t *reply_data,
+                            size_t *reply_data_len) {
+  if (chrony_check_connection() != CHRONY_RC_OK)
+    return CHRONY_RC_FAIL;
+
+  uint8_t req[CHRONY_REQUEST_SIZE] = {
+      [0] = PROTO_VERSION_NUMBER,
+      [1] = PKT_TYPE_CMD_REQUEST,
+  };
+  if (req_data_len > sizeof(req) - CHRONY_REQUEST_HEADER_SIZE) {
+    ERROR(PLUGIN_NAME ": Request data too long (%zu bytes)", req_data_len);
+    return CHRONY_RC_FAIL;
+  }
+  uint16_t cmd = htons(command);
+  memcpy(req + 4, &cmd, sizeof(cmd));
+  uint32_t seq = rand_r(&g_chrony_rand);
+  memcpy(req + 8, &seq, sizeof(seq));
+  if (req_data_len > 0)
+    memcpy(req + CHRONY_REQUEST_HEADER_SIZE, req_data, req_data_len);
+
+  if (send(g_chrony_socket, req, sizeof(req), 0) < 0) {
+    ERROR(PLUGIN_NAME ": Error sending packet: %s", STRERRNO);
+    return CHRONY_RC_FAIL;
+  }
+
+  uint8_t reply[CHRONY_REQUEST_SIZE];
+  ssize_t n = recv(g_chrony_socket, reply, sizeof(reply), 0);
+  if (n < 0) {
+    ERROR(PLUGIN_NAME ": Error receiving packet: %s", STRERRNO);
+    return CHRONY_RC_FAIL;
+  }
+  if ((size_t)n < CHRONY_REPLY_HEADER_SIZE) {
+    ERROR(PLUGIN_NAME ": Reply too short (%zd bytes)", n);
+    return CHRONY_RC_FAIL;
+  }
+  if (reply[0] != PROTO_VERSION_NUMBER || reply[1] != PKT_TYPE_CMD_REPLY) {
+    ERROR(PLUGIN_NAME ": Unexpected reply (version %u, type %u)", reply[0],
+          reply[1]);
+    return CHRONY_RC_FAIL;
+  }
+  if (memcmp(reply + 4, &cmd, sizeof(cmd)) != 0 ||
+      memcmp(reply + 16, &seq, sizeof(seq)) != 0) {
+    ERROR(PLUGIN_NAME ": Reply does not match the request (command %u)",
+          command);
+    return CHRONY_RC_FAIL;
+  }
+
+  *reply_code = chrony_get_u16(reply + 6);
+  *status = chrony_get_u16(reply + 8);
+  *reply_data_len = (size_t)n - CHRONY_REPLY_HEADER_SIZE;
+  memcpy(reply_data, reply + CHRONY_REPLY_HEADER_SIZE, *reply_data_len);
+  return CHRONY_RC_OK;
+}
+
+/* chrony_parse_server_stats parses the data of a RPY_SERVER_STATS reply.
+ * Versions 1 to 3 have 32 bit counters, version 4 has 64 bit counters. */
+static int chrony_parse_server_stats(uint16_t reply_code, uint8_t const *data,
+                                     size_t len, chrony_server_stats_t *s) {
+  *s = (chrony_server_stats_t){0};
+
+  if (reply_code == RPY_SERVER_STATS) {
+    if (len < 5 * sizeof(uint32_t))
+      return CHRONY_RC_FAIL;
+    s->version = 1;
+    s->ntp_hits = chrony_get_u32(data);
+    s->cmd_hits = chrony_get_u32(data + 4);
+    s->ntp_drops = chrony_get_u32(data + 8);
+    s->cmd_drops = chrony_get_u32(data + 12);
+    s->log_drops = chrony_get_u32(data + 16);
+    return CHRONY_RC_OK;
+  }
+
+  /* The order of the fields in RPY_SERVER_STATS2, 3 and 4. */
+  uint64_t *fields[] = {
+      &s->ntp_hits,
+      &s->nke_hits,
+      &s->cmd_hits,
+      &s->ntp_drops,
+      &s->nke_drops,
+      &s->cmd_drops,
+      &s->log_drops,
+      &s->ntp_auth_hits,
+      &s->ntp_interleaved_hits,
+      &s->ntp_timestamps,
+      &s->ntp_span_seconds,
+      &s->ntp_daemon_rx_timestamps,
+      &s->ntp_daemon_tx_timestamps,
+      &s->ntp_kernel_rx_timestamps,
+      &s->ntp_kernel_tx_timestamps,
+      &s->ntp_hw_rx_timestamps,
+      &s->ntp_hw_tx_timestamps,
+  };
+
+  size_t fields_num;
+  size_t field_size;
+  switch (reply_code) {
+  case RPY_SERVER_STATS2:
+    s->version = 2;
+    fields_num = 8;
+    field_size = sizeof(uint32_t);
+    break;
+  case RPY_SERVER_STATS3:
+    s->version = 3;
+    fields_num = 11;
+    field_size = sizeof(uint32_t);
+    break;
+  case RPY_SERVER_STATS4:
+    s->version = 4;
+    fields_num = STATIC_ARRAY_SIZE(fields);
+    field_size = sizeof(uint64_t);
+    break;
+  default:
+    ERROR(PLUGIN_NAME ": Unexpected server stats reply %u", reply_code);
+    return CHRONY_RC_FAIL;
+  }
+
+  if (len < fields_num * field_size) {
+    ERROR(PLUGIN_NAME ": Server stats reply too short (%zu bytes)", len);
+    return CHRONY_RC_FAIL;
+  }
+  for (size_t i = 0; i < fields_num; i++) {
+    uint8_t const *p = data + i * field_size;
+    *fields[i] = (field_size == sizeof(uint64_t)) ? chrony_get_u64(p)
+                                                  : chrony_get_u32(p);
+  }
+  return CHRONY_RC_OK;
+}
+
+/* chrony_parse_clients parses the data of a RPY_CLIENT_ACCESSES_BY_INDEX3
+ * reply. "clients" must have space for CHRONY_MAX_CLIENT_ACCESSES records. */
+static int chrony_parse_clients(uint8_t const *data, size_t len,
+                                uint32_t *n_indices, uint32_t *next_index,
+                                chrony_client_t *clients, size_t *clients_num) {
+  if (len < CHRONY_CLIENTS_HEADER_SIZE) {
+    ERROR(PLUGIN_NAME ": Clients reply too short (%zu bytes)", len);
+    return CHRONY_RC_FAIL;
+  }
+  uint32_t n = chrony_get_u32(data + 8);
+  if (n > CHRONY_MAX_CLIENT_ACCESSES ||
+      len < CHRONY_CLIENTS_HEADER_SIZE + n * CHRONY_CLIENT_SIZE) {
+    ERROR(PLUGIN_NAME ": Invalid clients reply (%" PRIu32
+                      " clients, %zu bytes)",
+          n, len);
+    return CHRONY_RC_FAIL;
+  }
+
+  *n_indices = chrony_get_u32(data);
+  *next_index = chrony_get_u32(data + 4);
+  for (uint32_t i = 0; i < n; i++) {
+    /* The record starts with the IP address of the client (20 bytes). The
+     * plugin does not use it. */
+    uint8_t const *p =
+        data + CHRONY_CLIENTS_HEADER_SIZE + (size_t)i * CHRONY_CLIENT_SIZE;
+    clients[i] = (chrony_client_t){
+        .ntp_hits = chrony_get_u32(p + 20),
+        .nke_hits = chrony_get_u32(p + 24),
+        .cmd_hits = chrony_get_u32(p + 28),
+        .ntp_drops = chrony_get_u32(p + 32),
+        .nke_drops = chrony_get_u32(p + 36),
+        .cmd_drops = chrony_get_u32(p + 40),
+        .ntp_interval = (int8_t)p[44],
+        .last_ntp_hit_ago = chrony_get_u32(p + 48),
+        .last_nke_hit_ago = chrony_get_u32(p + 52),
+        .last_cmd_hit_ago = chrony_get_u32(p + 56),
+    };
+  }
+  *clients_num = n;
+  return CHRONY_RC_OK;
+}
+
+static void chrony_distribution_add(chrony_distribution_t *d,
+                                    double const *bounds, size_t bounds_num,
+                                    double value) {
+  d->total++;
+  for (size_t i = 0; i < bounds_num; i++) {
+    if (value <= bounds[i])
+      d->buckets[i]++;
+  }
+}
+
+/* chrony_clients_add adds one client to the statistics. It uses the rules of
+ * chrony_exporter, so that the values agree. */
+static void chrony_clients_add(chrony_clients_stats_t *s,
+                               chrony_client_t const *c) {
+  if (c->nke_hits > 0)
+    s->nts_clients++;
+  else
+    s->ntp_clients++;
+
+  if (c->ntp_hits > 0 || c->ntp_drops > 0)
+    chrony_distribution_add(&s->drops, chrony_drop_buckets,
+                            STATIC_ARRAY_SIZE(chrony_drop_buckets),
+                            (double)c->ntp_drops);
+
+  if (c->ntp_hits == 0)
+    return;
+
+  if (c->last_ntp_hit_ago != CHRONY_LAST_HIT_NEVER)
+    chrony_distribution_add(&s->last_request, chrony_time_buckets,
+                            STATIC_ARRAY_SIZE(chrony_time_buckets),
+                            (double)c->last_ntp_hit_ago);
+
+  if (c->ntp_interval < CHRONY_NTP_INTERVAL_NONE)
+    chrony_distribution_add(&s->interval, chrony_time_buckets,
+                            STATIC_ARRAY_SIZE(chrony_time_buckets),
+                            pow(2.0, c->ntp_interval));
+}
+
+/* chrony_clients_done returns true when the paging through the client log is
+ * complete. It also returns true when chronyd makes no progress, so that a
+ * wrong reply cannot cause an endless loop. */
+static bool chrony_clients_done(uint32_t first_index, uint32_t next_index,
+                                uint32_t n_indices) {
+  return next_index >= n_indices || next_index <= first_index;
+}
+
 static int chrony_init_seq(void) {
   /* Initialize the sequence number generator from /dev/urandom */
   /* Fallbacks: /dev/random and time(NULL) */
@@ -809,6 +1163,19 @@ static int chrony_config(const char *p_key, const char *p_value) {
           ERROR(PLUGIN_NAME ": Error duplicating socket path");
           return CHRONY_RC_FAIL;
         }
+      } else if (strcasecmp(p_key, CONFIG_KEY_SERVER_STATS) == 0) {
+        g_chrony_server_stats = IS_TRUE(p_value);
+      } else if (strcasecmp(p_key, CONFIG_KEY_CLIENTS) == 0) {
+        g_chrony_clients = IS_TRUE(p_value);
+      } else if (strcasecmp(p_key, CONFIG_KEY_CLIENTS_INTERVAL) == 0) {
+        char *end = NULL;
+        double interval = strtod(p_value, &end);
+        if (end == p_value || *end != '\0' || !(interval >= 0)) {
+          ERROR(PLUGIN_NAME ": Invalid " CONFIG_KEY_CLIENTS_INTERVAL ": %s",
+                p_value);
+          return CHRONY_RC_FAIL;
+        }
+        g_chrony_clients_interval = DOUBLE_TO_CDTIME_T(interval);
       } else {
         WARNING(PLUGIN_NAME ": Unknown configuration variable: %s %s", p_key,
                 p_value);
@@ -1082,6 +1449,199 @@ static int chrony_request_source_stats(metric_family_t *fams, int p_src_idx,
   return CHRONY_RC_OK;
 }
 
+/* chrony_check_status checks the status of a reply to a command that chronyd
+ * may answer only on its unix socket. */
+static int chrony_check_status(char const *name, uint16_t status,
+                               c_complain_t *complaint) {
+  if (status == STT_SUCCESS) {
+    c_release(LOG_INFO, complaint, PLUGIN_NAME ": %s: chronyd answers again.",
+              name);
+    return CHRONY_RC_OK;
+  }
+  if (status == STT_UNAUTH) {
+    c_complain(LOG_ERR, complaint,
+               PLUGIN_NAME ": %s: chronyd does not allow this request. Use "
+                           "the \"" CONFIG_KEY_SOCKET "\" option.",
+               name);
+  } else if (status == STT_INACTIVE) {
+    c_complain(LOG_ERR, complaint,
+               PLUGIN_NAME ": %s: The feature is not active in chronyd.", name);
+  } else {
+    c_complain(LOG_ERR, complaint,
+               PLUGIN_NAME ": %s: chronyd returned status %u.", name, status);
+  }
+  return CHRONY_RC_FAIL;
+}
+
+static int chrony_request_server_stats(metric_family_t *fams) {
+  uint8_t data[CHRONY_MAX_REPLY_DATA];
+  size_t len = 0;
+  uint16_t reply = 0, status = 0;
+  int rc =
+      chrony_query_raw(REQ_SERVER_STATS, NULL, 0, &reply, &status, data, &len);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+  rc = chrony_check_status("serverstats", status,
+                           &g_chrony_server_stats_complaint);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+
+  chrony_server_stats_t s = {0};
+  rc = chrony_parse_server_stats(reply, data, len, &s);
+  if (rc != CHRONY_RC_OK)
+    return rc;
+
+  metric_t m = {0};
+  metric_family_t *fam = &fams[FAM_CHRONY_SERVER_NTP_REQUESTS];
+  char const *state = "chrony.request.state";
+  metric_family_append(fam, state, "received", (value_t){.counter = s.ntp_hits},
+                       &m);
+  metric_family_append(fam, state, "dropped", (value_t){.counter = s.ntp_drops},
+                       &m);
+  if (s.version >= 2)
+    metric_family_append(fam, state, "authenticated",
+                         (value_t){.counter = s.ntp_auth_hits}, &m);
+  if (s.version >= 3)
+    metric_family_append(fam, state, "interleaved",
+                         (value_t){.counter = s.ntp_interleaved_hits}, &m);
+
+  fam = &fams[FAM_CHRONY_SERVER_COMMAND_REQUESTS];
+  metric_family_append(fam, state, "received", (value_t){.counter = s.cmd_hits},
+                       &m);
+  metric_family_append(fam, state, "dropped", (value_t){.counter = s.cmd_drops},
+                       &m);
+
+  if (s.version >= 2) {
+    fam = &fams[FAM_CHRONY_SERVER_NTS_KE_CONNECTIONS];
+    char const *cstate = "chrony.connection.state";
+    metric_family_append(fam, cstate, "accepted",
+                         (value_t){.counter = s.nke_hits}, &m);
+    metric_family_append(fam, cstate, "dropped",
+                         (value_t){.counter = s.nke_drops}, &m);
+  }
+
+  metric_family_append(&fams[FAM_CHRONY_SERVER_CLIENT_LOG_DROPPED], NULL, NULL,
+                       (value_t){.counter = s.log_drops}, &m);
+
+  if (s.version >= 3) {
+    metric_family_append(&fams[FAM_CHRONY_SERVER_TIMESTAMPS_HELD], NULL, NULL,
+                         (value_t){.up_down = (int64_t)s.ntp_timestamps}, &m);
+    metric_family_append(&fams[FAM_CHRONY_SERVER_TIMESTAMPS_SPAN], NULL, NULL,
+                         (value_t){.gauge = (gauge_t)s.ntp_span_seconds}, &m);
+  }
+
+  if (s.version >= 4) {
+    struct {
+      char const *source;
+      char const *direction;
+      uint64_t value;
+    } timestamps[] = {
+        {"daemon", "receive", s.ntp_daemon_rx_timestamps},
+        {"daemon", "transmit", s.ntp_daemon_tx_timestamps},
+        {"kernel", "receive", s.ntp_kernel_rx_timestamps},
+        {"kernel", "transmit", s.ntp_kernel_tx_timestamps},
+        {"hardware", "receive", s.ntp_hw_rx_timestamps},
+        {"hardware", "transmit", s.ntp_hw_tx_timestamps},
+    };
+    fam = &fams[FAM_CHRONY_SERVER_RESPONSES_TIMESTAMPED];
+    for (size_t i = 0; i < STATIC_ARRAY_SIZE(timestamps); i++) {
+      metric_label_set(&m, "chrony.timestamp.source", timestamps[i].source);
+      metric_family_append(fam, "network.io.direction", timestamps[i].direction,
+                           (value_t){.counter = timestamps[i].value}, &m);
+    }
+  }
+
+  metric_reset(&m);
+  return CHRONY_RC_OK;
+}
+
+static void chrony_append_distribution(metric_family_t *fam,
+                                       chrony_distribution_t const *d,
+                                       double const *bounds, size_t bounds_num,
+                                       metric_t const *templ) {
+  for (size_t i = 0; i < bounds_num; i++) {
+    char le[32];
+    ssnprintf(le, sizeof(le), "%g", bounds[i]);
+    metric_family_append(fam, "le", le,
+                         (value_t){.up_down = (int64_t)d->buckets[i]}, templ);
+  }
+  metric_family_append(fam, "le", "+Inf",
+                       (value_t){.up_down = (int64_t)d->total}, templ);
+}
+
+/* chrony_request_clients reads the full client log of chronyd and appends
+ * aggregates. chronyd returns at most CHRONY_MAX_CLIENT_ACCESSES clients for
+ * each request. */
+static int chrony_request_clients(metric_family_t *fams) {
+  chrony_clients_stats_t stats = {0};
+  uint32_t first_index = 0;
+
+  while (true) {
+    /* REQ_ClientAccessesByIndex: first_index, n_clients, min_hits, reset,
+     * EOR. */
+    uint8_t req[5 * sizeof(uint32_t)] = {0};
+    chrony_put_u32(req, first_index);
+    chrony_put_u32(req + 4, CHRONY_MAX_CLIENT_ACCESSES);
+
+    uint8_t data[CHRONY_MAX_REPLY_DATA];
+    size_t len = 0;
+    uint16_t reply = 0, status = 0;
+    int rc = chrony_query_raw(REQ_CLIENT_ACCESSES_BY_INDEX3, req, sizeof(req),
+                              &reply, &status, data, &len);
+    if (rc != CHRONY_RC_OK)
+      return rc;
+    rc = chrony_check_status("clients", status, &g_chrony_clients_complaint);
+    if (rc != CHRONY_RC_OK)
+      return rc;
+    if (reply != RPY_CLIENT_ACCESSES_BY_INDEX3) {
+      ERROR(PLUGIN_NAME ": Unexpected clients reply %u", reply);
+      return CHRONY_RC_FAIL;
+    }
+
+    uint32_t n_indices = 0, next_index = 0;
+    chrony_client_t clients[CHRONY_MAX_CLIENT_ACCESSES];
+    size_t clients_num = 0;
+    rc = chrony_parse_clients(data, len, &n_indices, &next_index, clients,
+                              &clients_num);
+    if (rc != CHRONY_RC_OK)
+      return rc;
+
+    for (size_t i = 0; i < clients_num; i++)
+      chrony_clients_add(&stats, &clients[i]);
+
+    if (chrony_clients_done(first_index, next_index, n_indices))
+      break;
+    first_index = next_index;
+  }
+
+  metric_t m = {.interval = g_chrony_clients_interval};
+  metric_family_append(&fams[FAM_CHRONY_SERVER_CLIENTS],
+                       "chrony.client.protocol", "ntp",
+                       (value_t){.up_down = (int64_t)stats.ntp_clients}, &m);
+  metric_family_append(&fams[FAM_CHRONY_SERVER_CLIENTS],
+                       "chrony.client.protocol", "nts",
+                       (value_t){.up_down = (int64_t)stats.nts_clients}, &m);
+  chrony_append_distribution(&fams[FAM_CHRONY_SERVER_CLIENTS_LAST_REQUEST],
+                             &stats.last_request, chrony_time_buckets,
+                             STATIC_ARRAY_SIZE(chrony_time_buckets), &m);
+  chrony_append_distribution(&fams[FAM_CHRONY_SERVER_CLIENTS_INTERVAL],
+                             &stats.interval, chrony_time_buckets,
+                             STATIC_ARRAY_SIZE(chrony_time_buckets), &m);
+  chrony_append_distribution(&fams[FAM_CHRONY_SERVER_CLIENTS_DROPS],
+                             &stats.drops, chrony_drop_buckets,
+                             STATIC_ARRAY_SIZE(chrony_drop_buckets), &m);
+  return CHRONY_RC_OK;
+}
+
+/* chrony_clients_due returns true when the client log must be read now. */
+static bool chrony_clients_due(cdtime_t now) {
+  if (g_chrony_clients_interval == 0 || g_chrony_clients_last == 0)
+    return true;
+  /* Allow half a read interval of jitter. */
+  return now - g_chrony_clients_last + plugin_get_interval() / 2 >=
+         g_chrony_clients_interval;
+}
+
 static int chrony_read(void) {
   /* collectd read callback: Perform data acquisition */
   int rc;
@@ -1157,6 +1717,90 @@ static int chrony_read(void) {
               .name = "chrony_time_ref_seconds",
               .type = METRIC_TYPE_GAUGE,
           },
+      [FAM_CHRONY_SERVER_NTP_REQUESTS] =
+          {
+              .name = "chrony.server.ntp.requests",
+              .help = "NTP requests received by chronyd",
+              .unit = "{request}",
+              .type = METRIC_TYPE_COUNTER,
+          },
+      [FAM_CHRONY_SERVER_COMMAND_REQUESTS] =
+          {
+              .name = "chrony.server.command.requests",
+              .help = "Command requests received by chronyd",
+              .unit = "{request}",
+              .type = METRIC_TYPE_COUNTER,
+          },
+      [FAM_CHRONY_SERVER_NTS_KE_CONNECTIONS] =
+          {
+              .name = "chrony.server.nts_ke.connections",
+              .help = "NTS-KE connections received by chronyd",
+              .unit = "{connection}",
+              .type = METRIC_TYPE_COUNTER,
+          },
+      [FAM_CHRONY_SERVER_CLIENT_LOG_DROPPED] =
+          {
+              .name = "chrony.server.client_log.dropped",
+              .help = "Client log records that chronyd dropped to limit its "
+                      "memory use",
+              .unit = "{record}",
+              .type = METRIC_TYPE_COUNTER,
+          },
+      [FAM_CHRONY_SERVER_TIMESTAMPS_HELD] =
+          {
+              .name = "chrony.server.ntp.timestamps.held",
+              .help = "Pairs of receive and transmit timestamps that chronyd "
+                      "holds for clients in the interleaved mode",
+              .unit = "{timestamp}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SERVER_TIMESTAMPS_SPAN] =
+          {
+              .name = "chrony.server.ntp.timestamps.span",
+              .help = "Interval covered by the held NTP timestamps",
+              .unit = "s",
+              .type = METRIC_TYPE_GAUGE,
+          },
+      [FAM_CHRONY_SERVER_RESPONSES_TIMESTAMPED] =
+          {
+              .name = "chrony.server.ntp.responses.timestamped",
+              .help = "NTP responses that include a timestamp captured by the "
+                      "daemon, the kernel or the hardware",
+              .unit = "{response}",
+              .type = METRIC_TYPE_COUNTER,
+          },
+      [FAM_CHRONY_SERVER_CLIENTS] =
+          {
+              .name = "chrony.server.clients",
+              .help = "Clients in the client log of chronyd. NTS clients "
+                      "completed an NTS-KE handshake.",
+              .unit = "{client}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SERVER_CLIENTS_LAST_REQUEST] =
+          {
+              .name = "chrony.server.clients.ntp.last_request",
+              .help = "Clients by the time since their last NTP request in "
+                      "seconds (cumulative buckets)",
+              .unit = "{client}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SERVER_CLIENTS_INTERVAL] =
+          {
+              .name = "chrony.server.clients.ntp.interval",
+              .help = "Clients by the mean interval between their NTP "
+                      "requests in seconds (cumulative buckets)",
+              .unit = "{client}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
+      [FAM_CHRONY_SERVER_CLIENTS_DROPS] =
+          {
+              .name = "chrony.server.clients.ntp.drops",
+              .help = "Clients by the number of their dropped NTP requests "
+                      "(cumulative buckets)",
+              .unit = "{client}",
+              .type = METRIC_TYPE_UP_DOWN,
+          },
   };
 
   if (g_chrony_seq_is_initialized == 0) {
@@ -1193,6 +1837,16 @@ static int chrony_read(void) {
     if (rc != CHRONY_RC_OK)
       return rc;
   }
+
+  /* An error in the server statistics or the client log does not stop the
+   * dispatch of the other values. */
+  if (g_chrony_server_stats)
+    chrony_request_server_stats(fams);
+
+  cdtime_t now = cdtime();
+  if (g_chrony_clients && chrony_clients_due(now) &&
+      chrony_request_clients(fams) == CHRONY_RC_OK)
+    g_chrony_clients_last = now;
 
   for (size_t i = 0; i < FAM_CHRONY_MAX; i++) {
     int status = plugin_dispatch_metric_family(&fams[i]);
