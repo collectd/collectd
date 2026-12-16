@@ -1496,6 +1496,7 @@ EXPORT void plugin_log_available_writers(void) {
   pthread_mutex_lock(&write_queue.lock);
 
   if (write_queue.threads == NULL) {
+    pthread_mutex_unlock(&write_queue.lock);
     INFO("Available write targets: [none]");
     return;
   }
@@ -1512,6 +1513,7 @@ EXPORT void plugin_log_available_writers(void) {
 
   char *str = malloc(total_len + 1);
   if (str == NULL) {
+    pthread_mutex_unlock(&write_queue.lock);
     ERROR("Available write targets: failed to allocate memory for list of "
           "writers");
     return;
