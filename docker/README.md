@@ -9,6 +9,18 @@ include `collectdctl`. They differ in their [plugins](#plugins).
 | `debian`     | `debian:trixie-slim`            | yes                       | all      |
 | `distroless` | `gcr.io/distroless/cc-debian13` | no                        | selected |
 
+## Published images
+
+Releases are published as `collectd/collectd` on Docker Hub, for `amd64` and
+`arm64`:
+
+| Tag                             | Variant      | Built from          |
+| ------------------------------- | ------------ | ------------------- |
+| `<version>-debian`, `<version>` | `debian`     | release `<version>` |
+| `<version>-distroless`          | `distroless` | release `<version>` |
+| `debian`, `latest`              | `debian`     | latest release      |
+| `distroless`                    | `distroless` | latest release      |
+
 ## Building
 
 Build from the repository root, with the `opentelemetry-proto` submodule

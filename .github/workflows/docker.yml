@@ -1,0 +1,100 @@
+name: Docker
+
+# Builds the images in docker/ for amd64 and arm64 and pushes them to Docker
+# Hub with these tags:
+#
+#   <version>-debian, debian, <version>, latest
+#   <version>-distroless, distroless
+
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+env:
+  REPOSITORY: collectd/collectd
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        variant: [debian, distroless]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+    - uses: actions/checkout@v7
+    - run: |
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
+    - uses: docker/setup-buildx-action@v4
+    - uses: docker/login-action@v4
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_TOKEN }}
+    # Push the image without a tag. The merge job tags the multi-platform
+    # image that refers to it.
+    - id: build
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/${{ matrix.variant }}/Dockerfile
+        platforms: linux/${{ matrix.arch }}
+        pull: true
+        outputs: type=image,name=${{ env.REPOSITORY }},push-by-digest=true,name-canonical=true,push=true
+    - run: |
+        mkdir digests
+        touch "digests/${DIGEST#sha256:}"
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+    - uses: actions/upload-artifact@v7
+      with:
+        name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+        path: digests/*
+        if-no-files-found: error
+        retention-days: 1
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [debian, distroless]
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        path: digests
+        pattern: digests-${{ matrix.variant }}-*
+        merge-multiple: true
+    - uses: docker/setup-buildx-action@v4
+    - uses: docker/login-action@v4
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_TOKEN }}
+    - name: Push the multi-platform image
+      working-directory: digests
+      env:
+        VARIANT: ${{ matrix.variant }}
+      run: |
+        version="${GITHUB_REF_NAME#collectd-}"
+        tags=("${version}-${VARIANT}" "${VARIANT}")
+        if [[ "${VARIANT}" == debian ]]; then
+          tags+=("${version}" latest)
+        fi
+
+        args=()
+        for tag in "${tags[@]}"; do
+          args+=(--tag "${REPOSITORY}:${tag}")
+        done
+        for digest in *; do
+          args+=("${REPOSITORY}@sha256:${digest}")
+        done
+
+        docker buildx imagetools create "${args[@]}"
+        docker buildx imagetools inspect "${REPOSITORY}:${tags[0]}"
