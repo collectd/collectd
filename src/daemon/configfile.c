@@ -263,6 +263,27 @@ static int dispatch_value_typesdb(oconfig_item_t *ci) {
   return 0;
 } /* int dispatch_value_typesdb */
 
+/* sanitize_directory trims trailing slashes and ensures that the path is not
+ * empty. "name" is the name of the config option and is used when logging
+ * errors. */
+static int sanitize_directory(char *dir, char const *name) {
+  if (dir == NULL || strcmp(dir, "") == 0) {
+    ERROR("configfile: The \"%s\" path cannot be empty.", name);
+    return EINVAL;
+  }
+
+  size_t dir_sz = strlen(dir) + 1;
+  string_trim_right(dir, "/");
+
+  /* It wasn't empty before, it is empty now
+   * ==> the string contained only slashes. */
+  if (strcmp(dir, "") == 0) {
+    sstrncpy(dir, "/", dir_sz);
+  }
+
+  return 0;
+}
+
 static int dispatch_value_plugindir(oconfig_item_t *ci) {
   assert(strcasecmp(ci->key, "PluginDir") == 0);
 
@@ -272,7 +293,14 @@ static int dispatch_value_plugindir(oconfig_item_t *ci) {
     return -1;
   }
 
-  plugin_set_dir(ci->values[0].value.string);
+  char *dir = ci->values[0].value.string;
+  int status = sanitize_directory(dir, "PluginDir");
+  if (status != 0) {
+    /* Error already logged. */
+    return status;
+  }
+
+  plugin_set_dir(dir);
   return 0;
 }
 
@@ -917,31 +945,52 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
  */
 int global_option_set(const char *option, const char *value, bool from_cli) {
   int i;
-  DEBUG("option = %s; value = %s;", option, value);
 
-  for (i = 0; i < cf_global_options_num; i++)
-    if (strcasecmp(cf_global_options[i].key, option) == 0)
+  for (i = 0; i < cf_global_options_num; i++) {
+    if (strcasecmp(cf_global_options[i].key, option) == 0) {
+      /* Reset the option name, so later code can rely on a predictable
+       * capitalization. */
+      option = cf_global_options[i].key;
       break;
+    }
+  }
 
   if (i >= cf_global_options_num) {
     ERROR("configfile: Cannot set unknown global option `%s'.", option);
-    return -1;
+    return ENOENT;
   }
 
   if (cf_global_options[i].from_cli && (!from_cli)) {
-    DEBUG("configfile: Ignoring %s `%s' option because "
-          "it was overriden by a command-line option.",
+    DEBUG("configfile: Ignoring %s \"%s\" option because it was overridden by "
+          "a command-line option.",
           option, value);
     return 0;
   }
 
-  sfree(cf_global_options[i].value);
-
-  if (value != NULL)
-    cf_global_options[i].value = strdup(value);
-  else
+  if (value == NULL) {
+    /* Unset the option. */
+    sfree(cf_global_options[i].value);
     cf_global_options[i].value = NULL;
+    cf_global_options[i].from_cli = from_cli;
+    return 0;
+  }
 
+  char *newval = strdup(value);
+  if (newval == NULL) {
+    return ENOMEM;
+  }
+
+  if (string_has_suffix(option, "Dir")) {
+    int status = sanitize_directory(newval, option);
+    if (status != 0) {
+      /* Error already logged. */
+      free(newval);
+      return status;
+    }
+  }
+
+  sfree(cf_global_options[i].value);
+  cf_global_options[i].value = newval;
   cf_global_options[i].from_cli = from_cli;
 
   return 0;

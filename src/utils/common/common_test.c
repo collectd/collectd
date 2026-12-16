@@ -722,6 +722,35 @@ DEF_TEST(string_trim_suffix) {
   return 0;
 }
 
+DEF_TEST(string_trim_right) {
+  struct {
+    char const *s;
+    char const *cutset;
+    bool want_ok;
+    char const *want;
+  } cases[] = {
+      {"/host/proc/", "/", true, "/host/proc"},
+      {"/host/proc///", "/", true, "/host/proc"},
+      {"/host/proc", "/", false, "/host/proc"},
+      {"///", "/", true, ""},
+      {"", "/", false, ""},
+      {"value \t\n", " \t\n", true, "value"},
+      {"a/b/", "", false, "a/b/"},
+      {"a/b/", NULL, false, "a/b/"},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char s[32];
+    sstrncpy(s, cases[i].s, sizeof(s));
+
+    EXPECT_EQ_INT(cases[i].want_ok, string_trim_right(s, cases[i].cutset));
+    EXPECT_EQ_STR(cases[i].want, s);
+  }
+
+  EXPECT_EQ_INT(false, string_trim_right(NULL, "/"));
+
+  return 0;
+}
+
 typedef struct {
   char const *root;
   char *paths[16];
@@ -968,6 +997,7 @@ int main(void) {
   RUN_TEST(string_trim_prefix);
   RUN_TEST(string_has_suffix);
   RUN_TEST(string_trim_suffix);
+  RUN_TEST(string_trim_right);
   RUN_TEST(walk_directory);
 
   END_TEST;
