@@ -112,6 +112,7 @@ typedef struct cache_event_func_s cache_event_func_t;
 
 typedef struct write_queue_elem_s {
   metric_family_t *family;
+  gauge_t *rates;
   plugin_ctx_t ctx;
   const char *plugin;
   long ref_count;
@@ -697,6 +698,7 @@ static void write_queue_ref_single(write_queue_elem_t *elem, long dir) {
     }
 
     metric_family_free(elem->family);
+    sfree(elem->rates);
     sfree(elem);
   }
 }
@@ -867,8 +869,11 @@ static void *plugin_write_thread(void *args) /* {{{ */
       ctx.name = (char *)this_thread->name;
       plugin_set_ctx(ctx);
 
+      uc_rate_context_t previous = uc_set_rate_context((uc_rate_context_t){
+          .metrics = elem->family->metric, .rates = elem->rates});
       /* TODO(lgo): do something with the return value? */
       this_thread->callback(elem->family, &this_thread->ud);
+      uc_set_rate_context(previous);
 
       pthread_mutex_lock(&write_queue.lock);
     }
@@ -1861,6 +1866,16 @@ EXPORT int plugin_write(const char *plugin, metric_family_t const *fam) {
     return ENOMEM;
   }
 
+  gauge_t const *rates = uc_get_rates(fam);
+  if (rates != NULL) {
+    elem->rates = calloc(fam->metric.num, sizeof(*elem->rates));
+    if (elem->rates == NULL) {
+      metric_family_free(fam_copy);
+      sfree(elem);
+      return ENOMEM;
+    }
+    memcpy(elem->rates, rates, fam->metric.num * sizeof(*elem->rates));
+  }
   elem->family = fam_copy;
   elem->ctx = plugin_get_ctx();
   elem->plugin = plugin;
@@ -2082,8 +2097,15 @@ static int plugin_dispatch_metric_internal(metric_family_t const *fam) {
       return 0;
   }
 
-  /* Update the value cache */
-  uc_update(fam);
+  gauge_t *rates = NULL;
+  if (IS_MONOTONIC(fam->type)) {
+    rates = calloc(fam->metric.num, sizeof(*rates));
+    if (rates == NULL)
+      return ENOMEM;
+  }
+  uc_update_with_rates(fam, rates);
+  uc_rate_context_t previous = uc_set_rate_context(
+      (uc_rate_context_t){.metrics = fam->metric, .rates = rates});
 
   if (post_cache_chain != NULL) {
     status = fc_process_chain(fam, post_cache_chain);
@@ -2096,6 +2118,8 @@ static int plugin_dispatch_metric_internal(metric_family_t const *fam) {
   } else
     fc_default_action(fam);
 
+  uc_set_rate_context(previous);
+  sfree(rates);
   return 0;
 } /* int plugin_dispatch_values_internal */
 

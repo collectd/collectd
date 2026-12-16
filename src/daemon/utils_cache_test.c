@@ -186,8 +186,46 @@ DEF_TEST(uc_get_rate) {
   return 0;
 }
 
+DEF_TEST(queued_rates) {
+  metric_family_t fam = {.name = "test.queued", .type = METRIC_TYPE_COUNTER};
+  CHECK_ZERO(metric_family_append(&fam, "id", "a", (value_t){0}, NULL));
+  CHECK_ZERO(metric_family_append(&fam, "id", "b", (value_t){0}, NULL));
+  gauge_t rates[3][2];
+  metric_family_t *queued[3];
+  counter_t const values[][2] = {{10, 4}, {20, 4}, {50, 9}};
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(values); i++) {
+    for (size_t j = 0; j < fam.metric.num; j++) {
+      fam.metric.ptr[j].time = TIME_T_TO_CDTIME_T(i + 1);
+      fam.metric.ptr[j].value.counter = values[i][j];
+    }
+    CHECK_ZERO(uc_update_with_rates(&fam, rates[i]));
+    queued[i] = metric_family_clone(&fam);
+    CHECK_NOT_NULL(queued[i]);
+  }
+
+  /* A delayed writer sees the original rates, even for the first sample. */
+  gauge_t const want[][2] = {{NAN, NAN}, {10, 0}, {30, 5}};
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(queued); i++) {
+    uc_rate_context_t previous = uc_set_rate_context(
+        (uc_rate_context_t){.metrics = queued[i]->metric, .rates = rates[i]});
+    for (size_t j = 0; j < fam.metric.num; j++) {
+      gauge_t rate;
+      CHECK_ZERO(uc_get_rate(queued[i]->metric.ptr + j, &rate));
+      EXPECT_EQ_DOUBLE(want[i][j], rate);
+      CHECK_ZERO(uc_get_rate(fam.metric.ptr + j, &rate));
+      EXPECT_EQ_DOUBLE(want[2][j], rate);
+    }
+    uc_set_rate_context(previous);
+    metric_family_free(queued[i]);
+  }
+  metric_family_metric_reset(&fam);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(uc_get_rate);
+  RUN_TEST(queued_rates);
 
   END_TEST;
 }

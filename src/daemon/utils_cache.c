@@ -337,7 +337,10 @@ static int uc_update_rate(metric_t const *m, cache_entry_t *ce) {
   return EINVAL;
 }
 
-static int uc_update_metric(metric_t const *m) {
+static int uc_update_metric(metric_t const *m, gauge_t *rate) {
+  if (rate != NULL)
+    *rate = NAN;
+
   strbuf_t buf = STRBUF_CREATE;
   int status = metric_identity(&buf, m);
   if (status != 0) {
@@ -393,6 +396,8 @@ static int uc_update_metric(metric_t const *m) {
     ce->history_index = (ce->history_index + 1) % ce->history_length;
   }
 
+  if (rate != NULL)
+    *rate = ce->values_gauge;
   ce->last_value = m->value;
   ce->last_time = m->time;
   ce->last_update = cdtime();
@@ -412,9 +417,14 @@ static int uc_update_metric(metric_t const *m) {
 } /* int uc_update_metric */
 
 int uc_update(metric_family_t const *fam) {
+  return uc_update_with_rates(fam, NULL);
+}
+
+int uc_update_with_rates(metric_family_t const *fam, gauge_t *rates) {
   int ret = 0;
   for (size_t i = 0; i < fam->metric.num; i++) {
-    int status = uc_update_metric(fam->metric.ptr + i);
+    int status =
+        uc_update_metric(fam->metric.ptr + i, rates ? rates + i : NULL);
     if (status != 0) {
       ERROR("uc_update: uc_update_metric failed: %s", STRERROR(status));
       ret = ret || status;
@@ -471,6 +481,21 @@ int uc_get_rate_by_name(const char *name, gauge_t *ret_values) {
   return status;
 } /* gauge_t *uc_get_rate_by_name */
 
+static _Thread_local uc_rate_context_t rate_context;
+
+uc_rate_context_t uc_set_rate_context(uc_rate_context_t ctx) {
+  uc_rate_context_t previous = rate_context;
+  rate_context = ctx;
+  return previous;
+}
+
+gauge_t const *uc_get_rates(metric_family_t const *fam) {
+  if (fam == NULL || rate_context.metrics.ptr != fam->metric.ptr ||
+      rate_context.metrics.num != fam->metric.num)
+    return NULL;
+  return rate_context.rates;
+}
+
 int uc_get_rate(metric_t const *m, gauge_t *ret) {
   if (m == NULL || m->family == NULL || ret == NULL) {
     return EINVAL;
@@ -480,8 +505,19 @@ int uc_get_rate(metric_t const *m, gauge_t *ret) {
     *ret = m->value.gauge;
     return 0;
   case METRIC_TYPE_COUNTER:
-  case METRIC_TYPE_COUNTER_FP:
+  case METRIC_TYPE_COUNTER_FP: {
+    gauge_t const *rates = uc_get_rates(m->family);
+    if (rates != NULL) {
+      /* A caller may pass a copy outside the family's array. */
+      metric_list_t list = m->family->metric;
+      size_t i = ((uintptr_t)m - (uintptr_t)list.ptr) / sizeof(*m);
+      if (i < list.num && list.ptr + i == m) {
+        *ret = rates[i];
+        return 0;
+      }
+    }
     break;
+  }
   case METRIC_TYPE_UP_DOWN:
     *ret = (gauge_t)m->value.up_down;
     return 0;
