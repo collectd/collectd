@@ -98,6 +98,51 @@ jobs:
           /checks/check-built-plugins.sh ".expected-plugins/${{ matrix.container_tag }}"
         fi
 
+  docker:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [debian, distroless]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: collectd:${{ matrix.variant }}
+    steps:
+    - uses: actions/checkout@v7
+    - run: |
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
+    - name: Build container
+      run: docker build --pull -f "docker/${{ matrix.variant }}/Dockerfile" -t "${IMAGE}" .
+    - run: docker images "${IMAGE}"
+    # Start the daemon with the default configuration and fail if a plugin
+    # cannot be loaded, e.g. because a shared library is missing.
+    - name: Smoke test
+      run: |
+        docker run -d --name collectd "${IMAGE}"
+        for i in $(seq 30); do
+          status="$(docker inspect -f '{{.State.Health.Status}}' collectd)"
+          if [ "${status}" != starting ]; then
+            break
+          fi
+          sleep 1
+        done
+        docker stop collectd
+        docker logs collectd >collectd.log 2>&1
+        cat collectd.log
+        echo "Health status: ${status}"
+        test "${status}" = healthy
+        grep -q 'Initialization complete' collectd.log
+        if grep -E 'plugin_load: (Load plugin|Could not find plugin)' collectd.log; then
+          exit 1
+        fi
+        exit "$(docker inspect -f '{{.State.ExitCode}}' collectd)"
+
   experimental:
     runs-on: ubuntu-latest
     container: collectd/ci:${{ matrix.container_tag }}

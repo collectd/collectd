@@ -1,0 +1,13 @@
+# Keep build outputs and local files out of the build context of
+# this Dockerfile. .git stays: version-gen.sh derives the version from it.
+*.tar.bz2
+*.tar.gz
+*.o
+*.lo
+*.la
+.libs/
+.deps/
+autom4te.cache/
+config.log
+config.status
+tmp/
