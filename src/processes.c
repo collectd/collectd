@@ -264,6 +264,7 @@ typedef struct procstat_entry_s {
   double delay_blkio;
   double delay_swapin;
   double delay_freepages;
+  double delay_thrashing;
 
   struct procstat_entry_s *next;
 } procstat_entry_t;
@@ -535,6 +536,7 @@ static void ps_add_entry_to_procstat(procstat_t *ps, char const *cmdline,
   pse->delay_blkio = ((double)entry->delay.blkio_ns) / 1e9;
   pse->delay_swapin = ((double)entry->delay.swapin_ns) / 1e9;
   pse->delay_freepages = ((double)entry->delay.freepages_ns) / 1e9;
+  pse->delay_thrashing = ((double)entry->delay.thrashing_ns) / 1e9;
 #endif
 
   pse->num_lwp = (gauge_t)entry->num_lwp;
@@ -677,6 +679,7 @@ static void ps_list_reset(void) {
       pse->delay_blkio = 0;
       pse->delay_swapin = 0;
       pse->delay_freepages = 0;
+      pse->delay_thrashing = 0;
 
       if (pse->seen) {
         pse->seen = false;
@@ -961,6 +964,10 @@ static void ps_dispatch_delay(label_set_t resource,
       {
           .type_label = "freepages",
           .value.counter_fp = pse->delay_freepages,
+      },
+      {
+          .type_label = "thrashing",
+          .value.counter_fp = pse->delay_thrashing,
       },
   };
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(metrics); i++) {
