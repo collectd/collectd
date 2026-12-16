@@ -7270,6 +7270,7 @@ B<Synopsis:>
     </Receiver>
     <Exporter "localhost" "4317">
       EnableSSL false
+      Timeout 1.0
       SSLCACertificateFile "/path/to/root.pem"
       SSLCertificateFile "/path/to/client.pem"
       SSLCertificateKeyFile "/path/to/client.key"
@@ -7333,6 +7334,11 @@ Optionally, B<Exporter> blocks support the following options:
 =item B<EnableSSL> I<false>|I<true>
 
 Whether to require SSL when connecting. Default: I<false>.
+
+=item B<Timeout> I<Seconds>
+
+Sets the maximum time, in seconds, to wait for an export request to complete.
+Supports fractional values. Defaults to C<1.0>.
 
 =item B<SSLCACertificateFile> I<Filename>
 
