@@ -49,6 +49,7 @@ extern "C" {
 #define OT_DEFAULT_PORT "4317"
 #endif
 
+using opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
 using opentelemetry::proto::collector::metrics::v1::
     ExportMetricsServiceResponse;
 using opentelemetry::proto::collector::metrics::v1::MetricsService;
@@ -87,8 +88,9 @@ static int export_metrics(ot_callback_t *cb) {
     cb->stub = MetricsService::NewStub(chan);
   }
 
-  auto req = format_open_telemetry_export_metrics_service_request(
-      cb->resource_metrics);
+  std::unique_ptr<ExportMetricsServiceRequest> req(
+      format_open_telemetry_export_metrics_service_request(
+          cb->resource_metrics));
 
   grpc::ClientContext context;
 
@@ -100,8 +102,9 @@ static int export_metrics(ot_callback_t *cb) {
   grpc::Status status = cb->stub->Export(&context, *req, &resp);
 
   if (!status.ok()) {
-    ERROR("open_telemetry plugin: Exporting metrics failed: %s",
-          status.error_message().c_str());
+    ERROR("open_telemetry plugin: Exporting metrics failed: %s (code %d)",
+          status.error_message().c_str(),
+          static_cast<int>(status.error_code()));
     return -1;
   }
 
@@ -112,7 +115,6 @@ static int export_metrics(ot_callback_t *cb) {
            ps.rejected_data_points(), ps.error_message().c_str());
   }
 
-  delete req;
   return 0;
 }
 
