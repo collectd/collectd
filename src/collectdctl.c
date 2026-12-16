@@ -26,6 +26,7 @@
 #endif
 
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -325,12 +326,15 @@ static int flush(lcc_connection_t *c, int argc, char **argv) {
     plugins[0] = NULL;
   }
 
+  bool failed = false;
   for (size_t i = 0; i < plugins_num; ++i) {
     if (identifiers_num == 0) {
       status = lcc_flush(c, plugins[i], NULL, timeout);
-      if (status != 0)
+      if (status != 0) {
         fprintf(stderr, "ERROR: Failed to flush plugin `%s': %s.\n",
                 (plugins[i] == NULL) ? "(all)" : plugins[i], lcc_strerror(c));
+        failed = true;
+      }
     } else {
       for (size_t j = 0; j < identifiers_num; ++j) {
         status = lcc_flush(c, plugins[i], identifiers + j, timeout);
@@ -343,12 +347,13 @@ static int flush(lcc_connection_t *c, int argc, char **argv) {
                   "identifier `%s': %s.\n",
                   (plugins[i] == NULL) ? "(all)" : plugins[i], id,
                   lcc_strerror(c));
+          failed = true;
         }
       }
     }
   }
 
-  BAIL_OUT(0);
+  BAIL_OUT(failed ? -1 : 0);
 #undef BAIL_OUT
 } /* flush */
 
