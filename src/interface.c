@@ -170,8 +170,13 @@ static int interface_init(void) {
 
 static int if_read_internal(metric_family_t fams[static FAM_MAX]) {
 #if KERNEL_LINUX
+  /* "net" links to "self/net", which always shows collectd's own network
+   * namespace. With a ProcDir other than /proc, typically the host's /proc
+   * mounted into a container, read the network namespace of PID 1 instead. */
+  bool host_proc = strcmp(proc_dir(), DEFAULT_PROC_DIR) != 0;
   char proc_net_dev[PATH_MAX] = {0};
-  ssnprintf(proc_net_dev, sizeof(proc_net_dev), "%s/net/dev", proc_dir());
+  ssnprintf(proc_net_dev, sizeof(proc_net_dev), "%s/%s", proc_dir(),
+            host_proc ? "1/net/dev" : "net/dev");
 
   FILE *fh = fopen(proc_net_dev, "r");
   if (fh == NULL) {

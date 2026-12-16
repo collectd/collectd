@@ -4311,6 +4311,15 @@ than 1 sec.
 
 =head2 Plugin C<interface>
 
+On Linux, the plugin reads the interface statistics from F</proc/net/dev>,
+which always shows collectd's own network namespace. If the global B<ProcDir>
+option is set to a different directory, for example the host's F</proc>
+mounted into a container at F</host/proc>, the plugin reports the interfaces of
+PID 1's network namespace, usually the host's, without the container having to
+run in the host's network namespace. It does this by reading
+F<I<ProcDir>/1/net/dev> instead, which does not require additional privileges,
+unless the host's F</proc> is mounted with the I<hidepid> option.
+
 =over 4
 
 =item B<Interface> I<Interface>

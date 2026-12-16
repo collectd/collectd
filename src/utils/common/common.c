@@ -470,6 +470,25 @@ bool string_trim_suffix(char *s, char const *suffix) {
   return true;
 }
 
+bool string_trim_right(char *s, char const *cutset) {
+  if (s == NULL || cutset == NULL) {
+    return false;
+  }
+
+  size_t orig_len = strlen(s);
+  size_t len = orig_len;
+  while (len > 0) {
+    if (strchr(cutset, s[len - 1]) == NULL) {
+      /* Character `s[len-1]` is not in `cutset`. */
+      break;
+    }
+    len--;
+  }
+
+  s[len] = 0;
+  return len != orig_len;
+}
+
 int escape_string(char *buffer, size_t buffer_size) {
   char *temp;
   size_t j;

@@ -203,6 +203,10 @@ bool string_has_suffix(char const *s, char const *suffix);
  * cut and false otherwise. Modifies "s". */
 bool string_trim_suffix(char *s, char const *suffix);
 
+/* string_trim_right trims all characters in "cutset" from the end of "s".
+ * Returns true if any characters were cut and false otherwise. Modifies "s". */
+bool string_trim_right(char *s, char const *cutset);
+
 /*
  * NAME
  *   escape_slashes
