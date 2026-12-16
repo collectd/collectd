@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "collectd.h"
 #include "plugin.h"
 #include "testing.h"
 #include "utils/common/common.h"
-#include "collectd.h"
 
 static size_t submissions;
 static value_list_t legacy;

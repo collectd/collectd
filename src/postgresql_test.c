@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <libpq-fe.h>
+#include "collectd.h"
 #include "testing.h"
 #include "utils/common/common.h"
 #include "utils_time.h"
-#include "collectd.h"
+#include <libpq-fe.h>
 
 /* Record bound parameters instead of opening a connection. */
 struct pg_conn {
