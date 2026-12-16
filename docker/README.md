@@ -24,19 +24,19 @@ The `BUILD_IMAGE` build argument selects a different build image.
 
 ## Running
 
-The default configuration exports metrics with OTLP to `localhost:4317`. Mount
-your own configuration at `/etc/collectd.conf`:
+The default configuration exports metrics with OTLP to `localhost:4317`. Inside
+the container, `localhost` is the container itself, so point the `Exporter` at
+your collector. Mount your own configuration at `/etc/collectd.conf`:
 
 ```bash
 docker run -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 ```
 
-To collect the host's metrics instead of the container's, run the container in
-the host's network namespace and mount the host's root file system, for
-example at `/host`:
+To collect the host's metrics instead of the container's, mount the host's root
+file system, for example at `/host`:
 
 ```bash
-docker run --network=host -v /:/host:ro \
+docker run -v /:/host:ro \
   -v /path/to/collectd.conf:/etc/collectd.conf:ro collectd:debian
 ```
 
@@ -55,15 +55,15 @@ SysDir "/host/sys"
 ```
 
 - `ProcDir` and `SysDir` are global options, used by the `cpu`, `disk`,
-  `interface`, and `memory` plugins.
+  `interface`, and `memory` plugins. With `ProcDir` set, the `interface` plugin
+  reads the network namespace of the host's PID 1, so the container does not
+  need host networking.
 - `HostRoot` makes the `df` plugin read the host's mount table and report the
   host's mount points, without the `/host` prefix. The `FSType` options skip
   all `overlay` and `nsfs` mounts, such as the root file systems and network
   namespaces of other containers: the images run as a non-root user, which
   cannot access them. Remove them if the host's own root file system is an
   `overlay`.
-- `--network=host` is needed for the `interface` plugin: `/proc/net` always
-  shows the network namespace of the process reading it, even under `ProcDir`.
 - By default, file systems that the host mounts after the container started,
   such as a USB drive, also appear in the container and `df` will report them.
   If the host's `/` is a private mount, new mounts do not show up, and you need
