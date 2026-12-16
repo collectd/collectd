@@ -32,14 +32,35 @@ RUN if [ -x build.sh ]; then ./build.sh; fi \
       --prefix=/usr \
       --sysconfdir=/etc \
       --localstatedir=/var \
+      --without-libgcrypt \
       --without-libstatgrab \
       --disable-all-plugins \
+      --enable-buddyinfo \
+      --enable-cgroups \
+      --enable-contextswitch \
       --enable-cpu \
+      --enable-cpufreq \
+      --enable-cpusleep \
       --enable-df \
       --enable-disk \
+      --enable-entropy \
+      --enable-ethstat \
+      --enable-infiniband \
       --enable-interface \
+      --enable-ipc \
+      --enable-irq \
+      --enable-logfile \
+      --enable-mdevents \
       --enable-memory \
       --enable-open_telemetry \
+      --enable-pcie_errors \
+      --enable-processes \
+      --enable-protocols \
+      --enable-swap \
+      --enable-tail \
+      --enable-unixsock \
+      --enable-users \
+      --enable-write_log \
  && make -j"$(nproc)" \
  && make install-strip DESTDIR=/stage
 
@@ -49,13 +70,18 @@ COPY --from=base / /base
 RUN <<'EOF'
 set -eu
 
-mkdir -p /rootfs/usr/sbin /rootfs/usr/lib/collectd /rootfs/usr/share/collectd \
-  /rootfs/var/lib/collectd
+mkdir -p /rootfs/usr/bin /rootfs/usr/sbin /rootfs/usr/lib/collectd \
+  /rootfs/usr/share/collectd /rootfs/var/lib/collectd /rootfs/run/collectd
 cp /stage/usr/sbin/collectd /rootfs/usr/sbin/
+cp /stage/usr/bin/collectdctl /rootfs/usr/bin/
+cp -L /stage/usr/lib/libcollectdclient.so.1 /rootfs/usr/lib/
 cp /stage/usr/lib/collectd/*.so /rootfs/usr/lib/collectd/
 cp /stage/usr/share/collectd/types.db /rootfs/usr/share/collectd/
 
-binaries="/rootfs/usr/sbin/collectd $(echo /rootfs/usr/lib/collectd/*.so)"
+binaries="/rootfs/usr/sbin/collectd /rootfs/usr/bin/collectdctl
+  $(echo /rootfs/usr/lib/collectd/*.so)"
+# collectdctl links against libcollectdclient, which is not installed here.
+export LD_LIBRARY_PATH=/rootfs/usr/lib
 
 if ldd $binaries | grep 'not found'; then
   echo 'Unresolved shared library dependencies.' >&2
@@ -64,7 +90,8 @@ fi
 
 # Copy each dependency under its soname, into the directory it was found in
 # (with symbolic links such as /lib -> usr/lib resolved).
-ldd $binaries | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u |
+ldd $binaries |
+awk '$2 == "=>" && $3 ~ /^\// && $3 !~ /^\/rootfs\// { print $3 }' | sort -u |
 while read -r lib; do
   path="$(readlink -f "$(dirname "$lib")")/$(basename "$lib")"
   if [ -e "/base${path}" ]; then
@@ -79,9 +106,18 @@ FROM ${BASE_IMAGE}
 
 COPY --from=build /rootfs/usr /usr
 COPY --from=build --chown=nonroot:nonroot /rootfs/var/lib/collectd /var/lib/collectd
+COPY --from=build --chown=nonroot:nonroot /rootfs/run/collectd /run/collectd
 
 COPY docker/collectd.conf /etc/collectd.conf
 
 USER nonroot
+
+# Requires the "unixsock" plugin block of docker/collectd.conf. Flushing the
+# unixsock plugin, which has nothing to flush, checks that the daemon answers
+# without side effects. "listval" cannot parse collectd 6 metric names.
+HEALTHCHECK --interval=30s --timeout=5s \
+  --start-period=30s --start-interval=2s \
+  CMD ["/usr/bin/collectdctl", "-s", "/run/collectd/collectd.sock", \
+       "flush", "plugin=unixsock"]
 
 ENTRYPOINT ["/usr/sbin/collectd", "-f"]

@@ -1,8 +1,8 @@
 # collectd: distroless
 
 A small collectd image based on `gcr.io/distroless/cc-debian13`. It contains
-the collectd daemon, its plugins, and only the shared libraries those need that
-the base image lacks. There is no shell and no package manager.
+the collectd daemon, a selection of plugins, and only the shared libraries
+those need that the base image lacks. There is no shell and no package manager.
 
 Use this variant in production, where image size and attack surface matter. To
 debug, use the [`debian`](../debian/) variant or `docker debug`.
