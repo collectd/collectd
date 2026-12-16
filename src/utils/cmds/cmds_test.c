@@ -34,6 +34,7 @@
 #include "utils/common/common.h"
 #include "utils/strbuf/strbuf.h"
 #include "testing.h"
+#include "utils/cmds/flush.h"
 #include "utils/cmds/putmetric.h"
 // clang-format on
 
@@ -518,8 +519,26 @@ DEF_TEST(format_putmetric) {
   return 0;
 }
 
+DEF_TEST(flush_error) {
+  /* The mock daemon returns ENOTSUP for every flush request. */
+  char command[] = "FLUSH plugin=first plugin=second";
+  FILE *fh = tmpfile();
+  CHECK_NOT_NULL(fh);
+  cmd_status_t status = cmd_handle_flush(fh, command);
+  rewind(fh);
+  char reply[128] = {0};
+  char *line = fgets(reply, sizeof(reply), fh);
+  fclose(fh);
+
+  EXPECT_EQ_INT(CMD_ERROR, status);
+  CHECK_NOT_NULL(line);
+  EXPECT_EQ_STR("-1 Done: 0 successful, 2 errors\n", reply);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   RUN_TEST(parse);
+  RUN_TEST(flush_error);
   RUN_TEST(format_putmetric);
   END_TEST;
 }

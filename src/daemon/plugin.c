@@ -1874,29 +1874,23 @@ EXPORT int plugin_write(const char *plugin, metric_family_t const *fam) {
 
 EXPORT int plugin_flush(const char *plugin, cdtime_t timeout,
                         const char *identifier) {
-  llentry_t *le;
-
-  if (list_flush == NULL)
-    return 0;
-
-  le = llist_head(list_flush);
-  while (le != NULL) {
-    if ((plugin != NULL) && (strcmp(plugin, le->key) != 0)) {
-      le = le->next;
+  int status = 0;
+  for (llentry_t *le = llist_head(list_flush); le != NULL; le = le->next) {
+    if (plugin != NULL && strcmp(plugin, le->key) != 0)
       continue;
-    }
 
     callback_func_t *cf = le->value;
     plugin_ctx_t old_ctx = plugin_set_ctx(cf->cf_ctx);
     plugin_flush_cb callback = cf->cf_callback.flush;
-
-    (*callback)(timeout, identifier, &cf->cf_udata);
-
+    int result = callback(timeout, identifier, &cf->cf_udata);
     plugin_set_ctx(old_ctx);
 
-    le = le->next;
+    if (plugin != NULL)
+      return result;
+    if (status == 0)
+      status = result;
   }
-  return 0;
+  return plugin != NULL ? ENOENT : status;
 } /* int plugin_flush */
 
 EXPORT int plugin_shutdown_all(void) {

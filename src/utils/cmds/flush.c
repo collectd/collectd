@@ -182,12 +182,12 @@ cmd_status_t cmd_handle_flush(FILE *fh, char *buffer) {
     strset_foreach(cmd.cmd.flush.plugins, flush_plugin, &res);
   }
 
-  cmd_error(CMD_OK, &err, "Done: %i successful, %i errors", res.success,
+  status = res.error == 0 ? CMD_OK : CMD_ERROR;
+  cmd_error(status, &err, "Done: %i successful, %i errors", res.success,
             res.error);
 
   cmd_destroy(&cmd);
-  return 0;
-#undef PRINT_TO_SOCK
+  return status;
 } /* cmd_status_t cmd_handle_flush */
 
 void cmd_destroy_flush(cmd_flush_t *flush) {
