@@ -582,11 +582,41 @@ DEF_TEST(metric_family_append) {
   return 0;
 }
 
+DEF_TEST(metric_family_clone_metadata) {
+  metric_t metrics[2] = {0};
+  metric_family_t fam = {
+      .name = "test.clone",
+      .type = METRIC_TYPE_GAUGE,
+      .metric = {.ptr = metrics, .num = STATIC_ARRAY_SIZE(metrics)},
+  };
+  metrics[1].meta = meta_data_create();
+  CHECK_NOT_NULL(metrics[1].meta);
+  CHECK_ZERO(meta_data_add_string(metrics[1].meta, "owner", "alice"));
+
+  metric_family_t *copy = metric_family_clone(&fam);
+  CHECK_NOT_NULL(copy);
+  EXPECT_EQ_INT(2, copy->metric.num);
+  OK(copy->metric.ptr[0].meta == NULL);
+  metric_t *m = &copy->metric.ptr[1];
+  OK(m->family == copy);
+  CHECK_NOT_NULL(m->meta);
+  OK(m->meta != metrics[1].meta);
+  metric_reset(&metrics[1]);
+
+  char *owner = NULL;
+  CHECK_ZERO(meta_data_get_string(m->meta, "owner", &owner));
+  EXPECT_EQ_STR("alice", owner);
+  sfree(owner);
+  metric_family_free(copy);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(metric_label_set);
   RUN_TEST(metric_identity);
   RUN_TEST(metric_parse_identity);
   RUN_TEST(metric_family_append);
+  RUN_TEST(metric_family_clone_metadata);
 
   END_TEST;
 }
