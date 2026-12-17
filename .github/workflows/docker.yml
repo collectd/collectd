@@ -29,31 +29,38 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-    - uses: actions/checkout@v7
-    - run: |
+    - name: Check out the repository
+      uses: actions/checkout@v7
+    - name: Check out the opentelemetry-proto submodule
+      run: |
         git submodule init -- opentelemetry-proto
         git submodule update -- opentelemetry-proto
-    - uses: docker/setup-buildx-action@v4
-    - uses: docker/login-action@v4
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Log in to Docker Hub
+      uses: docker/login-action@v4
       with:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
-    # Push the image without a tag. The merge job tags the multi-platform
-    # image that refers to it.
-    - id: build
+    - name: Build and push the image
+      id: build
       uses: docker/build-push-action@v7
       with:
         context: .
         file: docker/${{ matrix.variant }}/Dockerfile
         platforms: linux/${{ matrix.arch }}
         pull: true
-        outputs: type=image,name=${{ env.DOCKER_REPO }},push-by-digest=true,name-canonical=true,push=true
-    - run: |
+        # buildx's --output option. This is an _input_ called "outputs".
+        outputs: type=image,name=${{ env.DOCKER_REPO }},push-by-digest=true,push=true
+    - name: Save the image digest
+      env:
+        # This references build's _output_ called "digest".
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: |
         mkdir digests
         touch "digests/${DIGEST#sha256:}"
-      env:
-        DIGEST: ${{ steps.build.outputs.digest }}
-    - uses: actions/upload-artifact@v7
+    - name: Upload the image digest
+      uses: actions/upload-artifact@v7
       with:
         name: digests-${{ matrix.variant }}-${{ matrix.arch }}
         path: digests/*
@@ -67,13 +74,16 @@ jobs:
       matrix:
         variant: [debian, distroless]
     steps:
-    - uses: actions/download-artifact@v8
+    - name: Download the image digests
+      uses: actions/download-artifact@v8
       with:
         path: digests
         pattern: digests-${{ matrix.variant }}-*
         merge-multiple: true
-    - uses: docker/setup-buildx-action@v4
-    - uses: docker/login-action@v4
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Log in to Docker Hub
+      uses: docker/login-action@v4
       with:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
@@ -81,10 +91,11 @@ jobs:
       working-directory: digests
       env:
         VARIANT: ${{ matrix.variant }}
+        DEFAULT_VARIANT: debian
       run: |
         version="${GITHUB_REF_NAME#collectd-}"
         tags=("${version}-${VARIANT}" "${VARIANT}")
-        if [[ "${VARIANT}" == debian ]]; then
+        if [[ "${VARIANT}" == "${DEFAULT_VARIANT}" ]]; then
           tags+=("${version}" latest)
         fi
 
