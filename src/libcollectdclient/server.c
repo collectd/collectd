@@ -50,7 +50,12 @@
 // clang-format on
 
 #include <stdio.h>
-#define DEBUG(...) printf(__VA_ARGS__)
+
+#if COLLECT_DEBUG
+#define DEBUG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define DEBUG(...) /* noop */
+#endif
 
 #ifdef WIN32
 #include <ws2tcpip.h>
