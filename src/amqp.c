@@ -65,6 +65,13 @@ int amqp_socket_close(amqp_socket_t *);
 
 #define CAMQP_CHANNEL 1
 
+/* Size of the buffer used to format sent messages and to receive messages,
+ * including the terminating null byte. Received messages with a larger body are
+ * dropped. */
+#ifndef CAMQP_BUFFER_SIZE
+#define CAMQP_BUFFER_SIZE 8192
+#endif
+
 /*
  * Data types
  */
@@ -580,18 +587,24 @@ static int camqp_shutdown(void) /* {{{ */
  * Subscribing code
  */
 static int camqp_read_body(camqp_config_t *conf, /* {{{ */
-                           size_t body_size, const char *content_type) {
-  char body[body_size + 1];
-  char *body_ptr;
-  size_t received;
-  amqp_frame_t frame;
+                           uint64_t body_size, const char *content_type) {
+  char body[CAMQP_BUFFER_SIZE] = {0};
   int status;
 
-  memset(body, 0, sizeof(body));
-  body_ptr = &body[0];
-  received = 0;
+  /* The NULL byte is not part of the payload, so we ensure that body_size is
+   * less than the buffer size to leave room for the NULL byte. */
+  if (body_size >= sizeof(body)) {
+    ERROR("amqp plugin: Message body size %" PRIu64 " exceeds the buffer "
+          "size of %zu bytes.",
+          body_size, sizeof(body));
+    return EINVAL;
+  }
+
+  char *body_ptr = body;
+  size_t received = 0;
 
   while (received < body_size) {
+    amqp_frame_t frame = {0};
     status = amqp_simple_wait_frame(conf->connection, &frame);
     if (status < 0) {
       status = (-1) * status;
@@ -662,8 +675,8 @@ static int camqp_read_header(camqp_config_t *conf) /* {{{ */
     return -1;
   }
 
-  status = camqp_read_body(conf, (size_t)frame.payload.properties.body_size,
-                           content_type);
+  status =
+      camqp_read_body(conf, frame.payload.properties.body_size, content_type);
 
   sfree(content_type);
   return status;
@@ -792,7 +805,7 @@ static int camqp_write(metric_single_t const *m, /* {{{ */
                        user_data_t *user_data) {
   camqp_config_t *conf = user_data->data;
   char routing_key[6 * DATA_MAX_NAME_LEN];
-  char buffer[8192];
+  char buffer[CAMQP_BUFFER_SIZE];
   int status;
   char *index_p = (char *)&buffer[0];
 
