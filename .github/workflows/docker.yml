@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  REPOSITORY: collectd/collectd
+  DOCKER_REPO: collectd/collectd
 
 jobs:
   build:
@@ -47,7 +47,7 @@ jobs:
         file: docker/${{ matrix.variant }}/Dockerfile
         platforms: linux/${{ matrix.arch }}
         pull: true
-        outputs: type=image,name=${{ env.REPOSITORY }},push-by-digest=true,name-canonical=true,push=true
+        outputs: type=image,name=${{ env.DOCKER_REPO }},push-by-digest=true,name-canonical=true,push=true
     - run: |
         mkdir digests
         touch "digests/${DIGEST#sha256:}"
@@ -90,11 +90,11 @@ jobs:
 
         args=()
         for tag in "${tags[@]}"; do
-          args+=(--tag "${REPOSITORY}:${tag}")
+          args+=(--tag "${DOCKER_REPO}:${tag}")
         done
         for digest in *; do
-          args+=("${REPOSITORY}@sha256:${digest}")
+          args+=("${DOCKER_REPO}@sha256:${digest}")
         done
 
         docker buildx imagetools create "${args[@]}"
-        docker buildx imagetools inspect "${REPOSITORY}:${tags[0]}"
+        docker buildx imagetools inspect "${DOCKER_REPO}:${tags[0]}"
