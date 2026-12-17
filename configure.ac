@@ -120,6 +120,13 @@ AM_CONDITIONAL([BUILD_NETBSD], [test "x$ac_system" = "xNetBSD"])
 AM_CONDITIONAL([BUILD_SOLARIS], [test "x$ac_system" = "xSolaris"])
 AM_CONDITIONAL([BUILD_WIN32], [test "x$ac_system" = "xWindows"])
 
+# Fuzzers are built when LIB_FUZZING_ENGINE is set. The name follows the
+# OSS-Fuzz convention. To build them locally, use something like:
+#   ./configure CC=clang CFLAGS="-g -O1 -fsanitize=fuzzer-no-link,address" \
+#     LIB_FUZZING_ENGINE=-fsanitize=fuzzer
+AC_ARG_VAR([LIB_FUZZING_ENGINE], [Linker flags for fuzzers, e.g. -fsanitize=fuzzer. Fuzzers are only built if set.])
+AM_CONDITIONAL([BUILD_FUZZERS], [test "x$LIB_FUZZING_ENGINE" != "x"])
+
 if test "x$ac_system" = "xSolaris"; then
   AC_DEFINE([_POSIX_PTHREAD_SEMANTICS], [1], [Define to enforce POSIX thread semantics under Solaris.])
   AC_DEFINE([_REENTRANT], [1], [Define to enable reentrancy interfaces.])
@@ -7813,6 +7820,7 @@ AC_MSG_RESULT([    CPPFLAGS  . . . . . . $CPPFLAGS])
 AC_MSG_RESULT([    GRPC_CPP_PLUGIN . . . $GRPC_CPP_PLUGIN])
 AC_MSG_RESULT([    LD  . . . . . . . . . $LD])
 AC_MSG_RESULT([    LDFLAGS . . . . . . . $LDFLAGS])
+AC_MSG_RESULT([    LIB_FUZZING_ENGINE  . $LIB_FUZZING_ENGINE])
 AC_MSG_RESULT([    PROTOC  . . . . . . . $PROTOC])
 AC_MSG_RESULT([    YACC  . . . . . . . . $YACC])
 AC_MSG_RESULT([    YFLAGS  . . . . . . . $YFLAGS])

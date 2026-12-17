@@ -695,6 +695,18 @@ test_libcollectd_network_parse_CPPFLAGS += $(GCRYPT_CFLAGS)
 test_libcollectd_network_parse_LDADD = $(GCRYPT_LIBS)
 endif
 
+if BUILD_FUZZERS
+noinst_PROGRAMS = fuzz_libcollectd_network_parse
+
+fuzz_libcollectd_network_parse_SOURCES = src/libcollectdclient/network_parse_fuzz.c
+fuzz_libcollectd_network_parse_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/src/libcollectdclient \
+	-I$(top_builddir)/src/libcollectdclient
+fuzz_libcollectd_network_parse_LDFLAGS = $(LIB_FUZZING_ENGINE)
+fuzz_libcollectd_network_parse_LDADD = libcollectdclient.la
+endif
+
 liboconfig_la_SOURCES = \
 	src/liboconfig/oconfig.c \
 	src/liboconfig/oconfig.h \
