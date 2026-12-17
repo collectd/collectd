@@ -1702,6 +1702,25 @@ if BUILD_WITH_LIBNSL
 test_plugin_network_LDADD += -lnsl
 endif
 check_PROGRAMS += test_plugin_network
+
+if BUILD_FUZZERS
+noinst_PROGRAMS += fuzz_plugin_network
+fuzz_plugin_network_SOURCES = \
+	src/network_fuzz.c \
+	src/utils_fbhash.c
+fuzz_plugin_network_CPPFLAGS = $(AM_CPPFLAGS) $(GCRYPT_CFLAGS)
+fuzz_plugin_network_LDFLAGS = $(LIB_FUZZING_ENGINE)
+fuzz_plugin_network_LDADD = \
+	libavltree.la \
+	libplugin_mock.la \
+	$(GCRYPT_LIBS)
+if BUILD_WITH_LIBSOCKET
+fuzz_plugin_network_LDADD += -lsocket
+endif
+if BUILD_WITH_LIBNSL
+fuzz_plugin_network_LDADD += -lnsl
+endif
+endif
 endif
 
 if BUILD_PLUGIN_NFS
