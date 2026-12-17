@@ -76,7 +76,7 @@ static char const *const label_model = "hw.model";
 static char const *const label_vendor = "hw.vendor";
 static char const *const label_type = "hw.type";
 static char const *const label_task = "hw.gpu.task";
-static char const *const label_clock = "hw.gpu.clock";
+static char const *const label_frequency_domain = "hw.frequency.domain";
 static char const *const label_sensor_location = "hw.sensor_location";
 
 enum {
@@ -84,7 +84,7 @@ enum {
   FAM_GPU_MEMORY_LIMIT,
   FAM_GPU_MEMORY_UTILIZATION,
   FAM_GPU_UTILIZATION,
-  FAM_GPU_FREQUENCY,
+  FAM_FREQUENCY,
   FAM_FAN_SPEED_RATIO,
   FAM_TEMPERATURE,
   FAM_POWER,
@@ -186,9 +186,9 @@ static int nvml_read(void) {
               .unit = "1",
               .type = METRIC_TYPE_GAUGE,
           },
-      [FAM_GPU_FREQUENCY] =
+      [FAM_FREQUENCY] =
           {
-              .name = "hw.gpu.frequency",
+              .name = "hw.frequency",
               .help = "Current frequency of the GPU clock domain.",
               .unit = "Hz",
               .type = METRIC_TYPE_GAUGE,
@@ -287,16 +287,17 @@ static int nvml_read(void) {
     unsigned int sm_clk_mhz;
     TRYOPT(nvmlDeviceGetClockInfo(dev, NVML_CLOCK_SM, &sm_clk_mhz))
     if (nv_status == NVML_SUCCESS) {
-      metric_family_append(&fams[FAM_GPU_FREQUENCY], label_clock,
+      metric_family_append(&fams[FAM_FREQUENCY], label_frequency_domain,
                            "multiprocessor",
-                           (value_t){.gauge = 1e6 * sm_clk_mhz}, &m);
+                           (value_t){.gauge = 1e6 * sm_clk_mhz}, &m_hw);
     }
 
     unsigned int mem_clk_mhz;
     TRYOPT(nvmlDeviceGetClockInfo(dev, NVML_CLOCK_MEM, &mem_clk_mhz))
     if (nv_status == NVML_SUCCESS) {
-      metric_family_append(&fams[FAM_GPU_FREQUENCY], label_clock, "memory",
-                           (value_t){.gauge = 1e6 * mem_clk_mhz}, &m);
+      metric_family_append(&fams[FAM_FREQUENCY], label_frequency_domain,
+                           "memory", (value_t){.gauge = 1e6 * mem_clk_mhz},
+                           &m_hw);
     }
 
     // NVML reports the fan speed as a percentage of its maximum speed.
