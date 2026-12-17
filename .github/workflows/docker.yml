@@ -1,0 +1,111 @@
+name: Docker
+
+# Builds the images in docker/ for amd64 and arm64 and pushes them to Docker
+# Hub with these tags:
+#
+#   <version>-debian, debian, <version>, latest
+#   <version>-distroless, distroless
+
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+env:
+  DOCKER_REPO: collectd/collectd
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        variant: [debian, distroless]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+    - name: Check out the repository
+      uses: actions/checkout@v7
+    - name: Check out the opentelemetry-proto submodule
+      run: |
+        git submodule init -- opentelemetry-proto
+        git submodule update -- opentelemetry-proto
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Log in to Docker Hub
+      uses: docker/login-action@v4
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_TOKEN }}
+    - name: Build and push the image
+      id: build
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/${{ matrix.variant }}/Dockerfile
+        platforms: linux/${{ matrix.arch }}
+        pull: true
+        # buildx's --output option. This is an _input_ called "outputs".
+        outputs: type=image,name=${{ env.DOCKER_REPO }},push-by-digest=true,push=true
+    - name: Save the image digest
+      env:
+        # This references build's _output_ called "digest".
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: |
+        mkdir digests
+        touch "digests/${DIGEST#sha256:}"
+    - name: Upload the image digest
+      uses: actions/upload-artifact@v7
+      with:
+        name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+        path: digests/*
+        if-no-files-found: error
+        retention-days: 1
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [debian, distroless]
+    steps:
+    - name: Download the image digests
+      uses: actions/download-artifact@v8
+      with:
+        path: digests
+        pattern: digests-${{ matrix.variant }}-*
+        merge-multiple: true
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Log in to Docker Hub
+      uses: docker/login-action@v4
+      with:
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_TOKEN }}
+    - name: Push the multi-platform image
+      working-directory: digests
+      env:
+        VARIANT: ${{ matrix.variant }}
+        DEFAULT_VARIANT: debian
+      run: |
+        version="${GITHUB_REF_NAME#collectd-}"
+        tags=("${version}-${VARIANT}" "${VARIANT}")
+        if [[ "${VARIANT}" == "${DEFAULT_VARIANT}" ]]; then
+          tags+=("${version}" latest)
+        fi
+
+        args=()
+        for tag in "${tags[@]}"; do
+          args+=(--tag "${DOCKER_REPO}:${tag}")
+        done
+        for digest in *; do
+          args+=("${DOCKER_REPO}@sha256:${digest}")
+        done
+
+        docker buildx imagetools create "${args[@]}"
+        docker buildx imagetools inspect "${DOCKER_REPO}:${tags[0]}"

@@ -22,7 +22,7 @@ ARG BASE_IMAGE=debian:trixie-slim
 FROM ${BUILD_IMAGE} AS build
 
 WORKDIR /src
-COPY --exclude=docker . .
+COPY . .
 
 # Release tarballs ship a generated configure script and no build.sh.
 RUN if [ -x build.sh ]; then ./build.sh; fi \
