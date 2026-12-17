@@ -456,6 +456,7 @@ libmetric_la_LIBADD = libmetadata.la libutf8.la $(COMMON_LIBS)
 
 libplugin_mock_la_SOURCES = \
 	src/daemon/plugin_mock.c \
+	src/daemon/plugin_mock.h \
 	src/daemon/configfile.c \
 	src/daemon/configfile.h \
 	src/daemon/globals.c \
