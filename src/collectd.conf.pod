@@ -132,12 +132,21 @@ an interval, that setting will take precedence.
 
 =item B<FlushInterval> I<Seconds>
 
-Specifies the interval, in seconds, to call the flush callback if it's
-defined in this plugin. By default, this is disabled.
+Specifies how often, in seconds, the flush callback of a plugin is called, if
+the plugin defines one. By default, this is disabled.
 
 =item B<FlushTimeout> I<Seconds>
 
-Specifies the value of the timeout argument of the flush callback.
+Specifies the timeout argument passed to the plugin's flush callback. Its
+meaning is plugin-specific. Write plugins commonly use it as an age threshold:
+only queued data older than this many seconds is flushed. With the default
+value of zero, all queued data is typically flushed when the callback runs.
+
+For example, with B<FlushInterval 10> and B<FlushTimeout 30>, the plugin is
+asked every ten seconds to flush data older than 30 seconds. Recent data may
+therefore remain queued until a later flush. B<FlushTimeout> does not guarantee
+that metrics are written after exactly that many seconds; see the documentation
+of the respective plugin for its flush behavior.
 
 =back
 
