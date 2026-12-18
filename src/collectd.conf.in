@@ -410,6 +410,9 @@
 #	Host    "localhost"
 #	Port    "323"
 #	Timeout "2"
+#	# Alternative to Host and Port: the unix command socket of chronyd.
+#	# Remove Host and Port when you set Socket.
+#	#Socket "/run/chrony/chronyd.sock"
 #</Plugin>
 
 #<Plugin connectivity>
