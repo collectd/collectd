@@ -45,6 +45,13 @@
 
 #define CJ_DEFAULT_HOST "localhost"
 #define CJ_ANY "*"
+
+/* Size of the buffers used for map keys and values, including the terminating
+ * null byte. Longer keys and values are ignored. */
+#ifndef CJ_BUFFER_SIZE
+#define CJ_BUFFER_SIZE 1024
+#endif
+
 #define COUCH_MIN(x, y) ((x) < (y) ? (x) : (y))
 
 struct cj_key_s;
@@ -234,9 +241,20 @@ static int cj_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
   cj_t *db = (cj_t *)ctx;
 
   /* Create a null-terminated version of the string. */
-  char buffer[number_len + 1];
+  char buffer[CJ_BUFFER_SIZE];
+  if (number_len >= sizeof(buffer)) {
+    /* Only warn if the value belongs to a configured key. */
+    cj_tree_entry_t *e = db->state[db->depth].entry;
+    if (e != NULL && e->type == KEY) {
+      WARNING("curl_json plugin: Value of key \"%s\" has length %zu, which "
+              "exceeds buffer limit of %zu bytes.",
+              e->key->path, (size_t)number_len, sizeof(buffer) - 1);
+    }
+    cj_advance_array(ctx);
+    return CJ_CB_CONTINUE;
+  }
   memcpy(buffer, number, number_len);
-  buffer[sizeof(buffer) - 1] = '\0';
+  buffer[number_len] = '\0';
 
   if (db->state[db->depth].entry == NULL ||
       db->state[db->depth].entry->type != KEY) {
@@ -269,10 +287,25 @@ static int cj_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
  * NULL. */
 static int cj_cb_map_key(void *ctx, unsigned char const *in_name,
                          yajl_len_t in_name_len) {
-  char name[in_name_len + 1];
+  cj_t *db = (cj_t *)ctx;
 
-  memmove(name, in_name, in_name_len);
-  name[sizeof(name) - 1] = '\0';
+  char name[CJ_BUFFER_SIZE];
+  if (in_name_len >= sizeof(name)) {
+    /* Only warn if the key could match the configuration, i.e. if keys are
+     * configured at this level. */
+    cj_tree_entry_t *parent = db->state[db->depth - 1].entry;
+    if (parent != NULL && parent->type == TREE) {
+      WARNING("curl_json plugin: Map key of length %zu exceeds buffer limit of "
+              "%zu bytes.",
+              (size_t)in_name_len, sizeof(name) - 1);
+    }
+    /* Too long to match the configuration: ignore the key and its value. */
+    db->state[db->depth].name[0] = 0;
+    db->state[db->depth].entry = NULL;
+    return CJ_CB_CONTINUE;
+  }
+  memcpy(name, in_name, in_name_len);
+  name[in_name_len] = '\0';
 
   if (cj_load_key(ctx, name) != 0)
     return CJ_CB_ABORT;
