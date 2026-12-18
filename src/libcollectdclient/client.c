@@ -288,7 +288,10 @@ static int lcc_receive(lcc_connection_t *c, /* {{{ */
   /* Read the first line, containing the status and a message */
   ptr = fgets(buffer, sizeof(buffer), c->fh);
   if (ptr == NULL) {
-    lcc_set_errno(c, errno);
+    if (feof(c->fh))
+      LCC_SET_ERRSTR(c, "Server closed the connection");
+    else
+      lcc_set_errno(c, errno);
     return -1;
   }
   lcc_chomp(buffer);
@@ -300,7 +303,7 @@ static int lcc_receive(lcc_connection_t *c, /* {{{ */
   errno = 0;
   res.status = (int)strtol(buffer, &ptr, 0);
   if ((errno != 0) || (ptr == &buffer[0])) {
-    lcc_set_errno(c, errno);
+    LCC_SET_ERRSTR(c, "Invalid response status");
     return -1;
   }
 
@@ -775,6 +778,26 @@ int lcc_putval(lcc_connection_t *c, const lcc_value_list_t *vl) /* {{{ */
   lcc_response_free(&res);
   return 0;
 } /* }}} int lcc_putval */
+
+int lcc_ping(lcc_connection_t *c) {
+  if (c == NULL)
+    return -1;
+
+  lcc_response_t res;
+  int status = lcc_sendreceive(c, "PING", &res);
+  if (status != 0)
+    return status;
+
+  if (res.status != 0) {
+    LCC_SET_ERRSTR(c, "Server error: %s", res.message);
+    status = -1;
+  } else if (res.lines_num != 0 || strcmp(res.message, "PONG") != 0) {
+    LCC_SET_ERRSTR(c, "Unexpected response to PING: %s", res.message);
+    status = -1;
+  }
+  lcc_response_free(&res);
+  return status;
+}
 
 int lcc_flush(lcc_connection_t *c, const char *plugin, /* {{{ */
               lcc_identifier_t *ident, int timeout) {
