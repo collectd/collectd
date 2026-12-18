@@ -44,15 +44,15 @@
 #error "No applicable input method."
 #endif
 
-static void cs_submit(derive_t context_switches) {
+static void cs_submit(counter_t v) {
   metric_family_t fam = {
-      .name = "context_switches_total",
+      .name = "system.context_switches",
       .type = METRIC_TYPE_COUNTER,
+      .unit = "{context_switch}",
+      .help = "System level context switches",
   };
 
-  metric_family_metric_append(&fam, (metric_t){
-                                        .value.counter = context_switches,
-                                    });
+  metric_family_metric_append(&fam, (metric_t){.value.counter = v});
 
   int status = plugin_dispatch_metric_family(&fam);
   if (status != 0) {
@@ -77,46 +77,40 @@ static int cs_read(void) {
     return -1;
   }
 
-  cs_submit(value);
+  cs_submit((counter_t)value);
   /* #endif HAVE_SYSCTLBYNAME */
 
 #elif KERNEL_LINUX
-  FILE *fh;
-  char buffer[64];
-  int numfields;
-  char *fields[3];
-  derive_t result = 0;
   int status = -2;
 
-  char proc_stat[PATH_MAX] = {0};
+  char proc_stat[PATH_MAX];
   ssnprintf(proc_stat, sizeof(proc_stat), "%s/stat", proc_dir());
 
-  fh = fopen(proc_stat, "r");
+  FILE *fh = fopen(proc_stat, "r");
   if (fh == NULL) {
     ERROR("contextswitch plugin: unable to open %s: %s", proc_stat, STRERRNO);
     return -1;
   }
 
+  char buffer[64] = {0};
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
-    char *endptr;
-
-    numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
+    char *fields[3] = {0};
+    int numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
     if (numfields != 2)
       continue;
 
     if (strcmp("ctxt", fields[0]) != 0)
       continue;
 
-    errno = 0;
-    endptr = NULL;
-    result = (derive_t)strtoll(fields[1], &endptr, /* base = */ 10);
-    if ((endptr == fields[1]) || (errno != 0)) {
+    value_t v = {0};
+    int err = parse_value(fields[0], &v, METRIC_TYPE_COUNTER);
+    if (err != 0) {
       ERROR("contextswitch plugin: Cannot parse ctxt value: %s", fields[1]);
       status = -1;
       break;
     }
 
-    cs_submit(result);
+    cs_submit(v.counter);
     status = 0;
     break;
   }
@@ -137,7 +131,7 @@ static int cs_read(void) {
     return -1;
   }
 
-  cs_submit(perfcputotal.pswitch);
+  cs_submit((counter_t)perfcputotal.pswitch);
   status = 0;
 #endif /* defined(HAVE_PERFSTAT) */
 
