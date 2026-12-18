@@ -1996,6 +1996,17 @@ rrdtool_la_SOURCES = \
 rrdtool_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBRRD_CFLAGS)
 rrdtool_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBRRD_LDFLAGS)
 rrdtool_la_LIBADD = libstrset.la $(BUILD_WITH_LIBRRD_LIBS)
+
+test_plugin_rrdtool_SOURCES = src/rrdtool_test.c \
+			      src/daemon/utils_random.c \
+			      src/daemon/utils_random.h \
+			      src/utils/rrdcreate/rrdcreate.c \
+			      src/utils/rrdcreate/rrdcreate.h
+test_plugin_rrdtool_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBRRD_CFLAGS)
+test_plugin_rrdtool_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBRRD_LDFLAGS)
+test_plugin_rrdtool_LDADD = libplugin_mock.la libstrset.la \
+			    $(BUILD_WITH_LIBRRD_LIBS)
+check_PROGRAMS += test_plugin_rrdtool
 endif
 
 if BUILD_PLUGIN_SENSORS
