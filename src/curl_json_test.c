@@ -682,6 +682,68 @@ DEF_TEST(init_value_list) {
   return 0;
 }
 
+/* test_repeat returns a string consisting of "n" times "c", followed by
+ * "suffix". The caller must free the returned string. */
+static char *test_repeat(char c, size_t n, char const *suffix) {
+  size_t suffix_len = strlen(suffix);
+  char *ret = malloc(n + suffix_len + 1);
+  assert(ret != NULL);
+
+  memset(ret, c, n);
+  memcpy(ret + n, suffix, suffix_len + 1);
+  return ret;
+}
+
+DEF_TEST(long_tokens) {
+  struct {
+    size_t key_len;
+    size_t value_len;
+    derive_t want;
+  } cases[] = {
+      /* longest key that fits */
+      {CJ_BUFFER_SIZE - 1, 2, 42},
+      /* key too long: ignored */
+      {CJ_BUFFER_SIZE, 2, -1},
+      /* longest value that fits */
+      {3, CJ_BUFFER_SIZE - 1, 42},
+      /* value too long: ignored */
+      {3, CJ_BUFFER_SIZE, -1},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char *key = test_repeat('k', cases[i].key_len, "");
+    char *value = test_repeat(' ', cases[i].value_len - 2, "42");
+
+    char *json = ssnprintf_alloc("{\"%s\":\"%s\"}", key, value);
+    CHECK_NOT_NULL(json);
+
+    test_prepare();
+    cj_t *db = test_parse_setup(json, key);
+    EXPECT_EQ_INT(cases[i].want, test_metric(key));
+
+    test_teardown(db);
+    free(json);
+    free(value);
+    free(key);
+  }
+
+  /* Tokens larger than the thread's stack are skipped, and parsing continues
+   * with the next key. */
+  char *token = test_repeat('x', 16 * 1024 * 1024, "");
+  char *json =
+      ssnprintf_alloc("{\"%s\":1,\"s\":\"%s\",\"foo\":42}", token, token);
+  CHECK_NOT_NULL(json);
+  free(token);
+
+  test_prepare();
+  cj_t *db = test_parse_setup(json, "foo");
+  EXPECT_EQ_INT(42, test_metric("foo"));
+
+  test_teardown(db);
+  free(json);
+  return 0;
+}
+
 int main(void) {
   cj_submit = test_submit;
 
@@ -692,6 +754,7 @@ int main(void) {
   RUN_TEST(recreate_failure_recovers_on_next_read);
   RUN_TEST(recreated_handle_reapplies_options);
   RUN_TEST(init_value_list);
+  RUN_TEST(long_tokens);
 
   test_values_reset();
   test_curl_reset();
