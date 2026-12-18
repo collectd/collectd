@@ -81,12 +81,11 @@ COPY docker/collectd.conf /etc/collectd.conf
 
 USER collectd
 
-# Requires the "unixsock" plugin block of docker/collectd.conf. Flushing the
-# unixsock plugin, which has nothing to flush, checks that the daemon answers
-# without side effects. "listval" cannot parse collectd 6 metric names.
+# Probe unixsock with an unused identifier. The OpenTelemetry exporter
+# ignores identifiers, so request only data older than INT_MAX seconds.
 HEALTHCHECK --interval=30s --timeout=5s \
   --start-period=30s --start-interval=2s \
   CMD ["/usr/bin/collectdctl", "-s", "/run/collectd/collectd.sock", \
-       "flush", "plugin=unixsock"]
+       "flush", "identifier=docker/unixsock/healthcheck", "timeout=2147483647"]
 
 ENTRYPOINT ["/usr/sbin/collectd", "-f"]
