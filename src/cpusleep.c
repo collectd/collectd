@@ -25,9 +25,8 @@
  * Authors:
  *	 rinigus <http://github.com/rinigus>
  *
- * CPU sleep is reported in milliseconds of sleep per second of wall
- * time. For that, the time difference between BOOT and MONOTONIC clocks
- * is reported using derive type.
+ * The time the system spent suspended is reported in seconds, as the
+ * difference between the BOOTTIME and MONOTONIC clocks.
  **/
 
 #include "collectd.h"
@@ -36,14 +35,16 @@
 #include "utils/common/common.h"
 #include <time.h>
 
-static void cpusleep_submit(counter_t cpu_sleep) {
+static void cpusleep_submit(double suspend_time) {
   metric_family_t fam = {
-      .name = "cpusleep_milliseconds_total",
-      .type = METRIC_TYPE_COUNTER,
+      .name = "system.suspend.time",
+      .help = "Time the system has spent in a suspended state",
+      .unit = "s",
+      .type = METRIC_TYPE_COUNTER_FP,
   };
 
   metric_family_metric_append(&fam, (metric_t){
-                                        .value.counter = cpu_sleep,
+                                        .value.counter_fp = suspend_time,
                                     });
 
   int status = plugin_dispatch_metric_family(&fam);
@@ -67,13 +68,11 @@ static int cpusleep_read(void) {
     return -1;
   }
 
-  // to avoid false positives in counter overflow due to reboot,
-  // derive is used. Sleep is calculated in milliseconds
-  derive_t diffsec = b.tv_sec - m.tv_sec;
-  derive_t diffnsec = b.tv_nsec - m.tv_nsec;
-  derive_t sleep = diffsec * 1000 + diffnsec / 1000000;
+  // BOOTTIME advances while the system is suspended, MONOTONIC does not.
+  double suspend_time =
+      (double)(b.tv_sec - m.tv_sec) + (double)(b.tv_nsec - m.tv_nsec) / 1e9;
 
-  cpusleep_submit(sleep);
+  cpusleep_submit(suspend_time);
 
   return 0;
 }
