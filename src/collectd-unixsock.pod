@@ -213,6 +213,9 @@ flushed. You can have multiple B<plugin> options to flush multiple plugins in
 one go. If the B<plugin> option is not given all plugins providing a flush
 callback will be flushed.
 
+The command returns a negative status if a named plugin has no flush
+callback or any callback fails. The remaining requests are still attempted.
+
 If the B<identifier> option is given only the specified values will be flushed.
 This is meant to be used by graphing or displaying frontends which want to have
 the latest values for a specific graph. Again, you can specify the

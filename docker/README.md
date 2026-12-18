@@ -47,11 +47,12 @@ collectd logs to standard output, so `docker logs` shows its messages.
 
 The images define a health check, which uses `collectdctl` to check that the
 daemon answers on the `unixsock` socket. If you replace the configuration, keep
-the `unixsock` block, or the container will be reported as unhealthy. The same
-socket lets you query the daemon:
+the `unixsock` block, or the container will be reported as unhealthy. To run the
+health check manually, use the following command.
 
 ```bash
-docker exec <container> collectdctl -s /run/collectd/collectd.sock flush
+docker exec <container> collectdctl -s /run/collectd/collectd.sock \
+  flush identifier=docker/unixsock/healthcheck timeout=2147483647
 ```
 
 ## Host monitoring

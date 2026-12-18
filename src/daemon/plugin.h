@@ -222,6 +222,8 @@ int plugin_shutdown_all(void);
  */
 int plugin_write(const char *plugin, metric_family_t const *fam);
 
+/* Return the named flush callback's status, or ENOENT if it is not registered.
+ * With a NULL plugin, run all callbacks and return the first error or zero. */
 int plugin_flush(const char *plugin, cdtime_t timeout, const char *identifier);
 
 /*
