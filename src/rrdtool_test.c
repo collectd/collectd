@@ -210,21 +210,37 @@ DEF_TEST(metric_to_filename) {
   return 0;
 }
 
-DEF_TEST(metric_to_filename_enospc) {
+DEF_TEST(metric_to_filename_truncated) {
+  char const *want = "router78/system.load/1m.rrd";
+
   metric_family_t fam = {.name = "system.load", .type = METRIC_TYPE_GAUGE};
+  CHECK_ZERO(label_set_add(&fam.resource, "host.name", "router78"));
   metric_t m = {.family = &fam};
-
-  char path[8] = {0};
-  strbuf_t buf = STRBUF_CREATE_STATIC(path);
+  CHECK_ZERO(label_set_add(&m.label, "duration", "1m"));
   datadir = NULL;
-  OK(metric_to_filename(&buf, &m) != 0);
 
+  char path[64];
+
+  /* One byte less than required, including the terminating null byte. */
+  for (size_t size = 1; size <= strlen(want); size++) {
+    memset(path, 0, sizeof(path));
+    strbuf_t buf = STRBUF_CREATE_FIXED(path, size);
+    OK(metric_to_filename(&buf, &m) != 0);
+  }
+
+  memset(path, 0, sizeof(path));
+  strbuf_t buf = STRBUF_CREATE_FIXED(path, strlen(want) + 1);
+  CHECK_ZERO(metric_to_filename(&buf, &m));
+  EXPECT_EQ_STR(want, path);
+
+  label_set_reset(&m.label);
+  label_set_reset(&fam.resource);
   return 0;
 }
 
 int main(void) {
   RUN_TEST(metric_to_filename);
-  RUN_TEST(metric_to_filename_enospc);
+  RUN_TEST(metric_to_filename_truncated);
 
   END_TEST;
 }
