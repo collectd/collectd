@@ -233,18 +233,20 @@ static int rra_get(char ***ret, metric_t const *m,
 static int ds_get(strbuf_t *ret, /* {{{ */
                   metric_t const *m, rrdcreate_config_t const *cfg) {
   metric_family_t const *fam = m->family;
-  char const *type;
 
-  if (fam->type == METRIC_TYPE_COUNTER)
-    type = "COUNTER";
-  else if (fam->type == METRIC_TYPE_GAUGE)
-    type = "GAUGE";
-  else {
+  if (fam->type == METRIC_TYPE_UNTYPED) {
     P_ERROR("ds_get: Unknown DS type: %i", fam->type);
     return EINVAL;
   }
 
-  return strbuf_printf(ret, "DS:%s:%s:%i:U:U", fam->name, type,
+  char const *type = "GAUGE";
+  if (fam->type == METRIC_TYPE_COUNTER) {
+    type = "COUNTER";
+  } else if (fam->type == METRIC_TYPE_COUNTER_FP) {
+    type = "DCOUNTER";
+  }
+
+  return strbuf_printf(ret, "DS:value:%s:%i:U:U", type,
                        (cfg->heartbeat > 0)
                            ? cfg->heartbeat
                            : (int)CDTIME_T_TO_TIME_T(2 * m->interval));
@@ -261,8 +263,8 @@ static int srrd_create(const char *filename, /* {{{ */
     return -EINVAL;
 
   /* Some versions of librrd don't have the `const' qualifier for the first
-   * argument, so we have to copy the pointer here to avoid warnings. It sucks,
-   * but what else can we do? :(  -octo */
+   * argument, so we have to copy the pointer here to avoid warnings. It
+   * sucks, but what else can we do? :(  -octo */
   filename_copy = strdup(filename);
   if (filename_copy == NULL) {
     ERROR("srrd_create: strdup failed.");
