@@ -1934,11 +1934,10 @@ the FreeBSD man page for cpufreq(4) for more details.
 
 This plugin doesn't have any options. It reads CLOCK_BOOTTIME and
 CLOCK_MONOTONIC and reports the difference between these clocks. Since
-BOOTTIME clock increments while device is suspended and MONOTONIC
-clock does not, the derivative of the difference between these clocks
-gives the relative amount of time the device has spent in suspend
-state. The recorded value is in milliseconds of sleep per seconds of
-wall clock.
+BOOTTIME clock increments while the device is suspended and the MONOTONIC
+clock does not, the difference between these clocks is the total time the
+device has spent in suspend state. It is reported as the counter
+C<system.suspend.time> in seconds.
 
 =head2 Plugin C<csv>
 
