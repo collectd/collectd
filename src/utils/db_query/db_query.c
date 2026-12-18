@@ -37,6 +37,11 @@ struct udb_result_s; /* {{{ */
 typedef struct udb_result_s udb_result_t;
 struct udb_result_s {
   char *type;
+  char *metric;
+  char *unit;
+  char *help;
+  label_set_t labels;
+  metric_type_t metric_type;
   char *instance_prefix;
   char **instances;
   size_t instances_num;
@@ -83,6 +88,7 @@ struct udb_query_preparation_area_s /* {{{ */
   char *host;
   char *plugin;
   char *db_name;
+  label_set_t labels;
 
   udb_result_preparation_area_t *result_prep_areas;
 }; /* }}} */
@@ -156,6 +162,82 @@ static int udb_config_set_uint(unsigned int *ret_value, /* {{{ */
 /*
  * Result private functions
  */
+/* SQL returns decimal numbers. Reject partial conversions and overflows. */
+static int udb_parse_metric_value(const char *text, metric_type_t type,
+                                  value_t *value) {
+  while (isspace((unsigned char)*text))
+    text++;
+
+  char *end = NULL;
+  errno = 0;
+  if (type == METRIC_TYPE_COUNTER) {
+    if (*text == '-')
+      return EINVAL;
+    value->counter = strtoull(text, &end, 10);
+  } else if (type == METRIC_TYPE_UP_DOWN) {
+    value->up_down = strtoll(text, &end, 10);
+  } else if (IS_DOUBLE(type)) {
+    double number = strtod(text, &end);
+    if (!isfinite(number) || (type == METRIC_TYPE_COUNTER_FP && number < 0))
+      return EINVAL;
+    value->gauge = number;
+  } else {
+    return EINVAL;
+  }
+  if (errno == ERANGE || end == text)
+    return EINVAL;
+  while (isspace((unsigned char)*end))
+    end++;
+  return *end == 0 ? 0 : EINVAL;
+}
+
+static int udb_result_submit_metric(udb_result_t const *r,
+                                    udb_result_preparation_area_t const *row,
+                                    udb_query_preparation_area_t const *area) {
+  metric_t m = {0};
+  metric_family_t fam = {.name = r->metric,
+                         .unit = r->unit,
+                         .help = r->help,
+                         .type = r->metric_type,
+                         .metric = {.ptr = &m, .num = 1}};
+  m.family = &fam;
+  if (udb_parse_metric_value(row->values_buffer[0], fam.type, &m.value) != 0)
+    return EINVAL;
+
+  int status = label_set_clone(&m.label, area->labels);
+  if (status == 0)
+    status = metric_label_set(&m, "server.address", area->host);
+  /* Keep the caller's identity when no database labels were supplied. */
+  if (status == 0 && metric_label_get(&m, "db.system.name") == NULL)
+    status = metric_label_set(&m, "collectd.plugin.name", area->plugin);
+  if (status == 0 && row->plugin_instance == NULL &&
+      metric_label_get(&m, "db.namespace") == NULL)
+    status = metric_label_set(&m, "collectd.plugin.instance", area->db_name);
+  if (status == 0 && row->plugin_instance != NULL)
+    status =
+        metric_label_set(&m, "collectd.plugin.instance", row->plugin_instance);
+  if (status == 0 && r->instance_prefix != NULL)
+    status = metric_label_set(&m, "collectd.type.instance", r->instance_prefix);
+  for (size_t i = 0; status == 0 && i < r->labels.num; i++)
+    status =
+        metric_label_set(&m, r->labels.ptr[i].name, r->labels.ptr[i].value);
+  for (size_t i = 0; status == 0 && i < r->instances_num; i++)
+    status = metric_label_set(&m, r->instances[i], row->instances_buffer[i]);
+
+  if (status == 0 && r->metadata_num > 0) {
+    m.meta = meta_data_create();
+    if (m.meta == NULL)
+      status = ENOMEM;
+    for (size_t i = 0; status == 0 && i < r->metadata_num; i++)
+      status =
+          meta_data_add_string(m.meta, r->metadata[i], row->metadata_buffer[i]);
+  }
+  if (status == 0)
+    status = plugin_dispatch_metric_family(&fam);
+  metric_reset(&m);
+  return status;
+}
+
 static int udb_result_submit(udb_result_t *r, /* {{{ */
                              udb_result_preparation_area_t *r_area,
                              udb_query_t const *q,
@@ -301,6 +383,8 @@ static int udb_result_handle_result(udb_result_t *r, /* {{{ */
   if (q->plugin_instance_from)
     r_area->plugin_instance = column_values[q_area->plugin_instance_pos];
 
+  if (r->metric != NULL)
+    return udb_result_submit_metric(r, r_area, q_area);
   return udb_result_submit(r, r_area, q, q_area);
 } /* }}} int udb_result_handle_result */
 
@@ -324,24 +408,25 @@ static int udb_result_prepare_result(udb_result_t const *r, /* {{{ */
   udb_result_finish_result(r, prep_area);                                      \
   return (status)
 
-  /* Read `ds' and check number of values {{{ */
-  prep_area->ds = plugin_get_ds(r->type);
-  if (prep_area->ds == NULL) {
-    P_ERROR("udb_result_prepare_result: Type `%s' is not "
-            "known by the daemon. See types.db(5) for details.",
-            r->type);
-    BAIL_OUT(-1);
-  }
+  /* Only legacy results need a types.db entry. */
+  if (r->metric == NULL) {
+    prep_area->ds = plugin_get_ds(r->type);
+    if (prep_area->ds == NULL) {
+      P_ERROR("udb_result_prepare_result: Type `%s' is not "
+              "known by the daemon. See types.db(5) for details.",
+              r->type);
+      BAIL_OUT(-1);
+    }
 
-  if (prep_area->ds->ds_num != r->values_num) {
-    P_ERROR("udb_result_prepare_result: The type `%s' "
-            "requires exactly %" PRIsz
-            " value%s, but the configuration specifies %" PRIsz ".",
-            r->type, prep_area->ds->ds_num,
-            (prep_area->ds->ds_num == 1) ? "" : "s", r->values_num);
-    BAIL_OUT(-1);
+    if (prep_area->ds->ds_num != r->values_num) {
+      P_ERROR("udb_result_prepare_result: The type `%s' "
+              "requires exactly %" PRIsz
+              " value%s, but the configuration specifies %" PRIsz ".",
+              r->type, prep_area->ds->ds_num,
+              (prep_area->ds->ds_num == 1) ? "" : "s", r->values_num);
+      BAIL_OUT(-1);
+    }
   }
-  /* }}} */
 
   /* Allocate r->instances_pos, r->values_pos, r->metadata_post,
    * r->instances_buffer, r->values_buffer, and r->metadata_buffer {{{ */
@@ -457,6 +542,10 @@ static void udb_result_free(udb_result_t *r) /* {{{ */
     return;
 
   sfree(r->type);
+  sfree(r->metric);
+  sfree(r->unit);
+  sfree(r->help);
+  label_set_reset(&r->labels);
   sfree(r->instance_prefix);
 
   for (size_t i = 0; i < r->instances_num; i++)
@@ -506,7 +595,25 @@ static int udb_result_create(const char *query_name, /* {{{ */
 
     if (strcasecmp("Type", child->key) == 0)
       status = cf_util_get_string(child, &r->type);
-    else if (strcasecmp("InstancePrefix", child->key) == 0)
+    else if (strcasecmp("Metric", child->key) == 0)
+      status = cf_util_get_string(child, &r->metric);
+    else if (strcasecmp("Help", child->key) == 0)
+      status = cf_util_get_string(child, &r->help);
+    else if (strcasecmp("Unit", child->key) == 0)
+      status = cf_util_get_string(child, &r->unit);
+    else if (strcasecmp("Label", child->key) == 0) {
+      if (child->values_num != 2 ||
+          child->values[0].type != OCONFIG_TYPE_STRING ||
+          child->values[1].type != OCONFIG_TYPE_STRING ||
+          child->values[1].value.string[0] == 0) {
+        P_ERROR("Query %s: Label requires a name and a non-empty value.",
+                query_name);
+        status = EINVAL;
+      } else {
+        status = label_set_update(&r->labels, child->values[0].value.string,
+                                  child->values[1].value.string);
+      }
+    } else if (strcasecmp("InstancePrefix", child->key) == 0)
       status = cf_util_get_string(child, &r->instance_prefix);
     else if (strcasecmp("InstancesFrom", child->key) == 0)
       status = udb_config_add_string(&r->instances, &r->instances_num, child);
@@ -541,6 +648,27 @@ static int udb_result_create(const char *query_name, /* {{{ */
 
     break;
   } /* while (status == 0) */
+
+  if (status == 0 && r->metric != NULL) {
+    static const metric_type_t types[] = {
+        METRIC_TYPE_COUNTER, METRIC_TYPE_COUNTER_FP, METRIC_TYPE_GAUGE,
+        METRIC_TYPE_UP_DOWN, METRIC_TYPE_UP_DOWN_FP};
+    for (size_t i = 0; i < STATIC_ARRAY_SIZE(types); i++) {
+      if (strcasecmp(r->type, METRIC_TYPE_TO_STRING(types[i])) == 0)
+        r->metric_type = types[i];
+    }
+    if (r->metric_type == METRIC_TYPE_UNTYPED || r->values_num != 1 ||
+        r->metric[0] == 0) {
+      P_ERROR("Query %s: Metric requires a name, a valid metric type and "
+              "exactly one value column.",
+              query_name);
+      status = EINVAL;
+    }
+  } else if (status == 0 &&
+             (r->unit != NULL || r->help != NULL || r->labels.num != 0)) {
+    P_ERROR("Query %s: Unit, Help and Label require Metric.", query_name);
+    status = EINVAL;
+  }
 
   if (status != 0) {
     udb_result_free(r);
@@ -832,6 +960,7 @@ void udb_query_finish_result(udb_query_t const *q, /* {{{ */
   sfree(prep_area->host);
   sfree(prep_area->plugin);
   sfree(prep_area->db_name);
+  label_set_reset(&prep_area->labels);
 
   for (r = q->results, r_area = prep_area->result_prep_areas; r != NULL;
        r = r->next, r_area = r_area->next) {
@@ -841,6 +970,13 @@ void udb_query_finish_result(udb_query_t const *q, /* {{{ */
     udb_result_finish_result(r, r_area);
   }
 } /* }}} void udb_query_finish_result */
+
+int udb_query_set_metric_label(udb_query_preparation_area_t *area,
+                               const char *name, const char *value) {
+  if (area == NULL)
+    return EINVAL;
+  return label_set_update(&area->labels, name, value);
+}
 
 int udb_query_handle_result(udb_query_t const *q, /* {{{ */
                             udb_query_preparation_area_t *prep_area,
@@ -1031,6 +1167,7 @@ void udb_query_delete_preparation_area(
   sfree(q_area->host);
   sfree(q_area->plugin);
   sfree(q_area->db_name);
+  label_set_reset(&q_area->labels);
 
   free(q_area);
 } /* }}} void udb_query_delete_preparation_area */

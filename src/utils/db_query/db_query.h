@@ -72,6 +72,9 @@ int udb_query_prepare_result(udb_query_t const *q,
                              const char *host, const char *plugin,
                              const char *db_name, char **column_names,
                              size_t column_num);
+/* Set a default label for metric results until udb_query_finish_result(). */
+int udb_query_set_metric_label(udb_query_preparation_area_t *area,
+                               const char *name, const char *value);
 int udb_query_handle_result(udb_query_t const *q,
                             udb_query_preparation_area_t *prep_area,
                             char **column_values);

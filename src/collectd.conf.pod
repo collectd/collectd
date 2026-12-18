@@ -7793,8 +7793,9 @@ L<http://www.postgresql.org/docs/manuals/>.
       Statement "SELECT magic FROM wizard WHERE host = $1;"
       Param hostname
       <Result>
+        Metric "wizard.magic"
+        Help "Magic available to the wizard."
         Type gauge
-        InstancePrefix "magic"
         ValuesFrom magic
       </Result>
     </Query>
@@ -7807,15 +7808,17 @@ L<http://www.postgresql.org/docs/manuals/>.
                                      FROM tickets) type \
                         GROUP BY type;"
       <Result>
-        Type counter
-        InstancePrefix "rt36_tickets"
+        Metric "rt36.tickets"
+        Label "rt36.queue" "support"
+        Help "Number of tickets by status."
+        Type up_down
         InstancesFrom "type"
         ValuesFrom "count"
       </Result>
     </Query>
 
     <Writer sqlstore>
-      Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7, $8, $9);"
+      Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7);"
       StoreRates true
     </Writer>
 
@@ -7936,48 +7939,58 @@ the daemon.
 
 =over 4
 
+=item B<Metric> I<name>
+
+Report one collectd 6 metric per row. C<db.system.name> is C<postgresql>
+and C<db.namespace> defaults to the database name. The predefined per-table
+queries use C<postgresql.schema.name> for the schema and C<db.collection.name>
+for the table. C<server.address> is the configured host or the collectd
+hostname for local sockets and localhost. An explicit B<Port> also sets
+C<server.port>.
+
+An explicit B<Plugin> sets C<collectd.plugin.name>. An explicit B<Instance> that
+differs from the database name sets C<collectd.plugin.instance>.
+B<PluginInstanceFrom> overrides this label for each row.
+
+=item B<Label> I<name> I<value>
+
+Add a static label to the metric. Both arguments must be non-empty strings.
+This option can be repeated and requires B<Metric>. B<Label> overrides
+database labels of the same name. Columns selected with B<InstancesFrom>
+take precedence over static labels.
+
+=item B<Help> I<description>
+
+Optional description of the metric family. Requires B<Metric>.
+
+=item B<Unit> I<unit>
+
+Optional UCUM unit of the metric, for example C<By> for bytes.
+
 =item B<Type> I<type>
 
-The I<type> name to be used when dispatching the values. The type describes
-how to handle the data and where to store it. See L<types.db(5)> for more
-details on types and their configuration. The number and type of values (as
-selected by the B<ValuesFrom> option) has to match the type of the given name.
-
-This option is mandatory.
+With B<Metric>, specify C<gauge>, C<counter>, C<counter_fp>, C<up_down>
+or C<up_down_fp>. Without B<Metric>, the legacy L<types.db(5)> mapping
+applies and the number of value columns must match the data set.
 
 =item B<InstancePrefix> I<prefix>
 
 =item B<InstancesFrom> I<column0> [I<column1> ...]
 
-Specify how to create the "TypeInstance" for each data set (i.E<nbsp>e. line).
-B<InstancePrefix> defines a static prefix that will be prepended to all type
-instances. B<InstancesFrom> defines the column names whose values will be used
-to create the type instance. Multiple values will be joined together using the
-hyphen (C<->) as separation character.
-
-The plugin itself does not check whether or not all built instances are
-different. It is your responsibility to assure that each is unique.
-
-Both options are optional. If none is specified, the type instance will be
-empty.
+With B<Metric>, B<InstancePrefix> sets the C<collectd.type.instance> label and each
+B<InstancesFrom> column becomes a separate label named after the column.
+Choose labels that distinguish rows. Legacy results join the prefix and
+column values with hyphens to form the type instance.
 
 =item B<ValuesFrom> I<column0> [I<column1> ...]
 
-Names the columns whose content is used as the actual data for the data sets
-that are dispatched to the daemon. How many such columns you need is
-determined by the B<Type> setting as explained above. If you specify too many
-or not enough columns, the plugin will complain about that and no data will be
-submitted to the daemon.
+Select the numeric value columns. B<Metric> requires exactly one column.
+Use multiple B<Result> blocks for multiple metrics.
 
-The actual data type, as seen by PostgreSQL, is not that important as long as
-it represents numbers. The plugin will automatically cast the values to the
-right type if it know how to do that. For that, it uses the L<strtoll(3)> and
-L<strtod(3)> functions, so anything supported by those functions is supported
-by the plugin as well.
+=item B<MetadataFrom> I<column0> [I<column1> ...]
 
-This option is required inside a B<Result> block and may be specified multiple
-times. If multiple B<ValuesFrom> options are specified, the columns are read
-in the given order.
+Attach the selected columns to the metric as string metadata. Metadata is
+separate from the labels used to identify the metric.
 
 =back
 
@@ -8048,71 +8061,49 @@ specified:
 
 =item B<Statement> I<sql statement>
 
-This mandatory option specifies the SQL statement that will be executed for
-each submitted value. A single SQL statement is allowed only. Anything after
-the first semicolon will be ignored.
-
-Nine parameters will be passed to the statement and should be specified as
-tokens B<$1>, B<$2>, through B<$9> in the statement string. The following
-values are made available through those parameters:
+Execute one parameterized SQL statement per metric. The collectd 6 writer
+replaces the nine arguments used in collectd 5. Update existing statements
+and schemas before upgrading. See F<contrib/postgresql/collectd_insert_v6.sql>
+for a sample table and function. The plugin requires libpq and YAJL 2.
 
 =over 4
 
 =item B<$1>
 
-The timestamp of the queried value as an RFC 3339-formatted local time.
+RFC 3339 timestamp with time zone.
 
 =item B<$2>
 
-The hostname of the queried value.
+Metric family name.
 
 =item B<$3>
 
-The plugin name of the queried value.
+Metric type after rate conversion.
 
 =item B<$4>
 
-The plugin instance of the queried value. This value may be B<NULL> if there
-is no plugin instance.
+Unit, or SQL NULL if unavailable.
 
 =item B<$5>
 
-The type of the queried value (cf. L<types.db(5)>).
+Resource attributes as a JSON object.
 
 =item B<$6>
 
-The type instance of the queried value. This value may be B<NULL> if there is
-no type instance.
+Metric labels as a JSON object.
 
 =item B<$7>
 
-An array of names for the submitted values (i.E<nbsp>e., the name of the data
-sources of the submitted value-list).
-
-=item B<$8>
-
-An array of types for the submitted values (i.E<nbsp>e., the type of the data
-sources of the submitted value-list; C<counter>, C<gauge>, ...). Note, that if
-B<StoreRates> is enabled (which is the default, see below), all types will be
-C<gauge>.
-
-=item B<$9>
-
-An array of the submitted values. The dimensions of the value name and value
-arrays match.
+Numeric value.
 
 =back
 
-In general, it is advisable to create and call a custom function in the
-PostgreSQL database for this purpose. Any procedural language supported by
-PostgreSQL will do (see chapter "Server Programming" in the PostgreSQL manual
-for details).
-
 =item B<StoreRates> B<false>|B<true>
 
-If set to B<true> (the default), convert counter values to rates. If set to
-B<false> counter values are stored as is, i.E<nbsp>e. as an increasing integer
-number.
+By default, store rates per second for counters as gauges. Append C</s> to
+the unit when present (for example, C<By> becomes C<By/s>). Skip counters
+until a rate is available. Set to B<false> to store cumulative values.
+Other metric types are unchanged.
 
 =back
 
@@ -8257,9 +8248,9 @@ callbacks are available with the C<postgresql> plugin:
 
 Flush all writer backends.
 
-=item B<postgresql->I<database>
+=item B<postgresql->I<instance>
 
-Flush all writers of the specified I<database> only.
+Flush all writers of the specified database instance only.
 
 =back
 

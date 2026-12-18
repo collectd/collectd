@@ -7102,6 +7102,7 @@ fi
 if test "x$with_libyajl2" != "xyes"; then
   plugin_write_http="no (libyajl2 not found)"
   plugin_write_redis="no (libyajl2 not found)"
+  plugin_postgresql="no (libyajl2 not found)"
 fi
 if test "x$with_libhiredis" != "xyes"; then
   plugin_write_redis="no (libhiredis not found)"
@@ -7348,7 +7349,6 @@ plugin_mqtt="no (collectd 6 support missing)"
 plugin_network="no (collectd 6 support missing)"
 plugin_openldap="no (collectd 6 support missing)"
 plugin_perl="no (collectd 6 support missing)"
-plugin_postgresql="no (collectd 6 support missing)"
 plugin_python="no (collectd 6 support missing)"
 plugin_redis="no (collectd 6 support missing)"
 plugin_rrdcached="no (collectd 6 support missing)"
