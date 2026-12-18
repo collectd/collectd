@@ -29,6 +29,7 @@
 
 #include <errno.h>
 #include <stdbool.h>
+#include <string.h>
 
 #define STATIC_BUFFER_SIZE 9
 
@@ -293,6 +294,112 @@ DEF_TEST(print_restricted) {
   return 0;
 }
 
+DEF_TEST(print_sanitized) {
+  struct {
+    char const *name;
+    char const *s;
+    char const *reject;
+    char replace_char;
+    char const *want;
+    int want_err;
+  } cases[] = {
+      {
+          .name = "nothing to replace",
+          .s = "router78",
+          .reject = "/:",
+          .replace_char = '_',
+          .want = "router78",
+      },
+      {
+          .name = "replace rejected characters",
+          .s = "a/b:c-d",
+          .reject = "/:-",
+          .replace_char = '_',
+          .want = "a_b_c_d",
+      },
+      {
+          .name = "only rejected characters",
+          .s = "///",
+          .reject = "/",
+          .replace_char = '?',
+          .want = "???",
+      },
+      {
+          .name = "empty string",
+          .s = "",
+          .reject = "/",
+          .replace_char = '_',
+          .want = "",
+      },
+      {
+          .name = "unrelated characters are not touched",
+          /* \x0d, \x0f and \x1a used to be rejected by accident. */
+          .s = "\x0d\x0f\x1a /:-.A",
+          .reject = "/:-",
+          .replace_char = '_',
+          .want = "\x0d\x0f\x1a ___.A",
+      },
+      {
+          .name = "non-ASCII characters",
+          .s = "caf\xc3\xa9/\xff",
+          .reject = "/",
+          .replace_char = '_',
+          .want = "caf\xc3\xa9_\xff",
+      },
+      {
+          .name = "replace char is rejected",
+          .s = "a/b",
+          .reject = "/_",
+          .replace_char = '_',
+          .want_err = EINVAL,
+      },
+      {
+          .name = "empty reject list",
+          .s = "a/b",
+          .reject = "",
+          .replace_char = '_',
+          .want_err = EINVAL,
+      },
+      {
+          .name = "replace char is zero",
+          .s = "a/b",
+          .reject = "/",
+          .replace_char = 0,
+          .want_err = EINVAL,
+      },
+  };
+
+  for (size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++) {
+    printf("# Case %zu: %s\n", i, cases[i].name);
+    strbuf_t buf = STRBUF_CREATE;
+
+    EXPECT_EQ_INT(cases[i].want_err,
+                  strbuf_print_sanitized(&buf, cases[i].s, cases[i].reject,
+                                         cases[i].replace_char));
+    EXPECT_EQ_STR(cases[i].want, buf.ptr);
+    if (cases[i].want_err == 0) {
+      OK(strpbrk(buf.ptr, cases[i].reject) == NULL);
+    }
+
+    STRBUF_DESTROY(buf);
+  }
+
+  /* Existing content is not modified. */
+  strbuf_t buf = STRBUF_CREATE;
+  CHECK_ZERO(strbuf_print(&buf, "a/b:"));
+  CHECK_ZERO(strbuf_print_sanitized(&buf, "c/d:", "/:", '_'));
+  EXPECT_EQ_STR("a/b:c_d_", buf.ptr);
+  STRBUF_DESTROY(buf);
+
+  /* Truncated output is sanitized, too. */
+  char mem[8] = {0};
+  buf = STRBUF_CREATE_STATIC(mem);
+  EXPECT_EQ_INT(ENOSPC, strbuf_print_sanitized(&buf, "a/b/c/d/e", "/", '_'));
+  EXPECT_EQ_STR("a_b_c_d", buf.ptr);
+
+  return 0;
+}
+
 int main(int argc, char **argv) /* {{{ */
 {
   RUN_TEST(dynamic_heap);
@@ -302,6 +409,7 @@ int main(int argc, char **argv) /* {{{ */
   RUN_TEST(static_stack);
   RUN_TEST(print_escaped);
   RUN_TEST(print_restricted);
+  RUN_TEST(print_sanitized);
 
   END_TEST;
 } /* }}} int main */
