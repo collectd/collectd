@@ -107,6 +107,7 @@ __attribute__((noreturn)) static void exit_usage(const char *name, int status) {
 
       "\nAvailable commands:\n\n"
 
+      " * ping\n"
       " * getval <identifier>\n"
       " * flush [timeout=<seconds>] [plugin=<name>] [identifier=<id>]\n"
       " * listval\n"
@@ -241,6 +242,21 @@ static int getval(lcc_connection_t *c, int argc, char **argv) {
   BAIL_OUT(0);
 #undef BAIL_OUT
 } /* getval */
+
+static int ping(lcc_connection_t *c, int argc) {
+  if (argc != 1) {
+    fprintf(stderr, "ERROR: ping: Does not accept any arguments.\n");
+    return -1;
+  }
+
+  if (lcc_ping(c) != 0) {
+    fprintf(stderr, "ERROR: ping: %s.\n", lcc_strerror(c));
+    return -1;
+  }
+
+  puts("PONG");
+  return 0;
+}
 
 static int flush(lcc_connection_t *c, int argc, char **argv) {
   int timeout = -1;
@@ -588,7 +604,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  if (strcasecmp(argv[optind], "getval") == 0)
+  if (strcasecmp(argv[optind], "ping") == 0)
+    status = ping(c, argc - optind);
+  else if (strcasecmp(argv[optind], "getval") == 0)
     status = getval(c, argc - optind, argv + optind);
   else if (strcasecmp(argv[optind], "flush") == 0)
     status = flush(c, argc - optind, argv + optind);

@@ -60,6 +60,9 @@ int lcc_disconnect(lcc_connection_t *c);
     (c) = NULL;                                                                \
   } while (0)
 
+/* Return zero if the daemon responds to PING with PONG. */
+int lcc_ping(lcc_connection_t *c);
+
 int lcc_getval(lcc_connection_t *c, lcc_identifier_t *ident,
                size_t *ret_values_num, gauge_t **ret_values,
                char ***ret_values_names);

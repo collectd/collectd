@@ -48,6 +48,14 @@ The following commands are implemented:
 
 =over 4
 
+=item B<PING>
+
+Check that the daemon responds without flushing data or querying the value
+cache. This command takes no arguments.
+
+  -> | PING
+  <- | 0 PONG
+
 =item B<GETVAL> I<Identifier>
 
 If the value identified by I<Identifier> (see below) is found the complete

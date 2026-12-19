@@ -81,11 +81,9 @@ COPY docker/collectd.conf /etc/collectd.conf
 
 USER collectd
 
-# Probe unixsock with an unused identifier. The OpenTelemetry exporter
-# ignores identifiers, so request only data older than INT_MAX seconds.
+# Check that the daemon responds through the unixsock plugin.
 HEALTHCHECK --interval=30s --timeout=5s \
   --start-period=30s --start-interval=2s \
-  CMD ["/usr/bin/collectdctl", "-s", "/run/collectd/collectd.sock", \
-       "flush", "identifier=docker/unixsock/healthcheck", "timeout=2147483647"]
+  CMD ["/usr/bin/collectdctl", "-s", "/run/collectd/collectd.sock", "ping"]
 
 ENTRYPOINT ["/usr/sbin/collectd", "-f"]

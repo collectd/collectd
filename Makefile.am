@@ -665,7 +665,7 @@ libcollectdclient_la_CPPFLAGS = \
 	-I$(srcdir)/src/libcollectdclient \
 	-I$(top_builddir)/src/libcollectdclient \
 	-I$(srcdir)/src/daemon
-libcollectdclient_la_LDFLAGS = -version-info 2:0:1
+libcollectdclient_la_LDFLAGS = -version-info 3:0:2
 libcollectdclient_la_LIBADD = -lm
 if BUILD_WIN32
 libcollectdclient_la_LDFLAGS += -shared -no-undefined
@@ -674,6 +674,12 @@ endif
 if BUILD_WITH_LIBGCRYPT
 libcollectdclient_la_CPPFLAGS += $(GCRYPT_CFLAGS)
 libcollectdclient_la_LIBADD += $(GCRYPT_LIBS)
+endif
+
+if !BUILD_WIN32
+check_PROGRAMS += test_libcollectd_client
+test_libcollectd_client_SOURCES = src/libcollectdclient/client_test.c
+test_libcollectd_client_CPPFLAGS = $(libcollectdclient_la_CPPFLAGS)
 endif
 
 # network_parse_test.c includes network_parse.c, so no need to link with

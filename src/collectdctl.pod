@@ -36,6 +36,11 @@ The following commands are supported:
 
 =over 4
 
+=item B<ping>
+
+Check that the daemon responds to B<PING>. Prints C<PONG> and exits with
+status zero on success. Takes no arguments and does not flush any data.
+
 =item B<getval> I<E<lt>identifierE<gt>>
 
 Query the latest collected value identified by the specified

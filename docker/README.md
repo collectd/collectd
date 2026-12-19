@@ -51,8 +51,7 @@ the `unixsock` block, or the container will be reported as unhealthy. To run the
 health check manually, use the following command.
 
 ```bash
-docker exec <container> collectdctl -s /run/collectd/collectd.sock \
-  flush identifier=docker/unixsock/healthcheck timeout=2147483647
+docker exec <container> collectdctl -s /run/collectd/collectd.sock ping
 ```
 
 ## Host monitoring
