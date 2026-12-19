@@ -112,4 +112,10 @@ int strbuf_print_escaped(strbuf_t *buf, char const *s, char const *need_escape,
 int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
                             char replace_char);
 
+/* strbuf_print_sanitized adds a copy of "s" to the buffer, in which every
+ * character in "reject" is replaced with "replace_char". "replace_char" must
+ * not be in "reject". */
+int strbuf_print_sanitized(strbuf_t *buf, char const *s, char const *reject,
+                           char replace_char);
+
 #endif

@@ -184,34 +184,94 @@ static int metric_to_string(strbuf_t *buf, metric_t const *m) {
   }
 } /* int metric_to_string */
 
+static char const *const service_name_label = "service.name";
+static char const *const unknown_service = "unknown_service:";
+
+static int label_set_to_filename(strbuf_t *buf, label_set_t labels,
+                                 bool is_resource) {
+  size_t num = 0;
+
+  for (size_t i = 0; i < labels.num; ++i) {
+    label_pair_t const *l = labels.ptr + i;
+    if (is_resource && strcmp(l->name, service_name_label) == 0 &&
+        strncmp(l->value, unknown_service, strlen(unknown_service)) == 0) {
+      continue;
+    }
+
+    size_t len = strlen(l->value);
+    if (len == 0) {
+      continue;
+    }
+
+    int status = 0;
+
+    if (num != 0) {
+      status = status || strbuf_print(buf, "-");
+    }
+
+    char const *value = l->value;
+
+    /* Only the first value is at the start of a path component. Replace a
+     * leading period with an underscore to avoid path traversal issues. */
+    if (num == 0 && value[0] == '.') {
+      status = status || strbuf_print(buf, "_");
+      value++;
+    }
+
+    status = status || strbuf_print_sanitized(buf, value, "/-", '_');
+
+    if (status != 0) {
+      return status;
+    }
+
+    num++;
+  }
+
+  if (num == 0 && is_resource) {
+    return EINVAL;
+  }
+
+  /* Metrics without metric labels, e.g. "system.context_switch", are stored in
+   * "value.rrd". */
+  if (num == 0) {
+    return strbuf_print(buf, "value");
+  }
+
+  return 0;
+}
+
+static int metric_family_to_filename(strbuf_t *buf,
+                                     metric_family_t const *fam) {
+  char const *name = fam->name;
+
+  int status = 0;
+
+  /* Replace a leading period with an underscore to avoid path traversal
+   * issues. */
+  if (name[0] == '.') {
+    status = status || strbuf_print(buf, "_");
+    name++;
+  }
+
+  status = status || strbuf_print_sanitized(buf, name, "/", '_');
+
+  return status;
+}
+
 static int metric_to_filename(strbuf_t *buf, metric_t const *m) {
-  // FIXME: escape label values ("/" -> ?)
+  int status = 0;
 
   if (datadir != NULL) {
-    int status = strbuf_printf(buf, "%s/", datadir);
-    if (status != 0)
-      return status;
+    status = status || strbuf_printf(buf, "%s/", datadir);
   }
 
-  int status = strbuf_print(buf, m->family->name);
-  if (status != 0)
-    return status;
+  status =
+      status || label_set_to_filename(buf, m->family->resource, true) ||
+      strbuf_print(buf, "/") || metric_family_to_filename(buf, m->family) ||
+      strbuf_print(buf, "/") || label_set_to_filename(buf, m->label, false) ||
+      strbuf_print(buf, ".rrd");
 
-  label_set_t const *resource = &m->family->resource;
-  for (size_t i = 0; i < resource->num; ++i) {
-    status = strbuf_printf(buf, "/%s", resource->ptr[i].value);
-    if (status != 0)
-      return status;
-  }
-
-  label_set_t const *label = &m->label;
-  for (size_t i = 0; i < label->num; ++i) {
-    status = strbuf_printf(buf, "/%s", label->ptr[i].value);
-    if (status != 0)
-      return status;
-  }
-
-  return strbuf_print(buf, ".rrd");
+  return status;
 } /* int metric_to_filename */
 
 static void *rrd_queue_thread(void __attribute__((unused)) * data) {
@@ -724,14 +784,11 @@ static int rrd_write(metric_family_t const *fam,
   if (do_shutdown)
     return 0;
 
-  char filename[PATH_MAX];
-  char values[32];
-  struct stat statbuf = {0};
-
   for (size_t i = 0; i < fam->metric.num; ++i) {
     metric_t const *m = &fam->metric.ptr[i];
+
+    char filename[PATH_MAX] = {0};
     strbuf_t filename_buf = STRBUF_CREATE_FIXED(filename, sizeof(filename));
-    strbuf_t values_buf = STRBUF_CREATE_FIXED(values, sizeof(values));
 
     if (metric_to_filename(&filename_buf, m) != 0) {
       ERROR("rrdtool plugin: failed to build filename for \"%s\", "
@@ -740,6 +797,8 @@ static int rrd_write(metric_family_t const *fam,
       continue;
     }
 
+    char values[32] = {0};
+    strbuf_t values_buf = STRBUF_CREATE_FIXED(values, sizeof(values));
     if (metric_to_string(&values_buf, m) != 0) {
       ERROR("rrdtool plugin: failed to build values string for \"%s\", "
             "skipping metric.",
@@ -747,6 +806,7 @@ static int rrd_write(metric_family_t const *fam,
       continue;
     }
 
+    struct stat statbuf = {0};
     if (stat(filename, &statbuf) == -1) {
       if (errno == ENOENT) {
         if (cu_rrd_create_file(filename, m, &rrdcreate_config) != 0) {
