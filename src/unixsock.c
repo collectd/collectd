@@ -244,8 +244,11 @@ static void *us_handle_client(void *arg) {
     if (strcasecmp(fields[0], "ping") == 0) {
       const char *reply =
           fields_num == 1 ? "0 PONG\n" : "-1 PING takes no arguments\n";
-      if (fputs(reply, fhout) == EOF)
+      if (fputs(reply, fhout) == EOF) {
+        WARNING("unixsock plugin: failed to write to socket #%i: %s",
+                fileno(fhout), STRERRNO);
         break;
+      }
     } else if (strcasecmp(fields[0], "getval") == 0) {
       cmd_handle_getval(fhout, buffer);
     } else if (strcasecmp(fields[0], "getthreshold") == 0) {

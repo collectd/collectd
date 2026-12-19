@@ -17,6 +17,7 @@ DEF_TEST(ping) {
       {.reply = "0 OK\n", .error = "Unexpected response to PING: OK"},
       {.reply = "1 PONG\nextra\n",
        .error = "Unexpected response to PING: PONG"},
+      {.reply = "2 PONG\nextra\n", .error = "Server closed the connection"},
       {.reply = "invalid\n", .error = "Invalid response status"},
       {.reply = "", .error = "Server closed the connection"},
       {.reply = NULL},

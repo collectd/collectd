@@ -334,7 +334,10 @@ static int lcc_receive(lcc_connection_t *c, /* {{{ */
   for (i = 0; i < res.lines_num; i++) {
     ptr = fgets(buffer, sizeof(buffer), c->fh);
     if (ptr == NULL) {
-      lcc_set_errno(c, errno);
+      if (feof(c->fh))
+        LCC_SET_ERRSTR(c, "Server closed the connection");
+      else
+        lcc_set_errno(c, errno);
       break;
     }
     lcc_chomp(buffer);
@@ -783,7 +786,7 @@ int lcc_ping(lcc_connection_t *c) {
   if (c == NULL)
     return -1;
 
-  lcc_response_t res;
+  lcc_response_t res = {0};
   int status = lcc_sendreceive(c, "PING", &res);
   if (status != 0)
     return status;
