@@ -111,6 +111,7 @@ static unit_map_t unit_map[] = {
     {"us", "microseconds"},
     {"ns", "nanoseconds"},
     // Bytes
+    {"bit", "bits"},
     {"By", "bytes"},
     {"KiBy", "kibibytes"},
     {"MiBy", "mebibytes"},

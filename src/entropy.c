@@ -106,15 +106,15 @@ static int entropy_read(void) {
 
 #endif /* KERNEL_NETBSD */
 
-static void entropy_submit(gauge_t value) {
+static void entropy_submit(gauge_t v) {
   metric_family_t fam = {
-      .name = "entropy_available_bits",
+      .name = "system.entropy.available",
       .type = METRIC_TYPE_GAUGE,
+      .unit = "bit",
+      .help = "Entropy available to the system's random number generator.",
   };
 
-  metric_family_metric_append(&fam, (metric_t){
-                                        .value.gauge = value,
-                                    });
+  metric_family_metric_append(&fam, (metric_t){.value.gauge = v});
 
   int status = plugin_dispatch_metric_family(&fam);
   if (status != 0) {
