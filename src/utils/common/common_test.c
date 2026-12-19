@@ -671,24 +671,25 @@ DEF_TEST(string_trim_prefix) {
     char const *s;
     char const *prefix;
     char const *want;
+    bool want_ret;
   } cases[] = {
-      {"/sys/fs/cgroup/system.slice", "/sys/fs/cgroup/", "system.slice"},
-      {"/sys/fs/cgroup", "/sys/fs/cgroup", ""},
-      {"/proc/1", "/sys/fs/cgroup", "/proc/1"},
-      {"foo", "foo.bar", "foo"},
-      {"foo", "", "foo"},
-      {"foo", NULL, "foo"},
-      {NULL, "foo", NULL},
+      {"/sys/fs/cgroup/system.slice", "/sys/fs/cgroup/", "system.slice", true},
+      {"/sys/fs/cgroup", "/sys/fs/cgroup", "", true},
+      {"/proc/1", "/sys/fs/cgroup", "/proc/1", false},
+      {"foo", "foo.bar", "foo", false},
+      {"foo", "", "foo", true},
+      {"foo", NULL, "foo", false},
+      {NULL, "foo", NULL, false},
   };
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
-    char const *got = string_trim_prefix(cases[i].s, cases[i].prefix);
-    EXPECT_EQ_STR(cases[i].want, got);
-
-    /* No copy is made: the result points into "s" or is "s" itself. */
+    char *in = NULL;
     if (cases[i].s != NULL) {
-      size_t s_len = strlen(cases[i].s);
-      OK(got >= cases[i].s && got <= cases[i].s + s_len);
+      in = strdup(cases[i].s);
     }
+
+    EXPECT_EQ_INT(cases[i].want_ret, string_trim_prefix(in, cases[i].prefix));
+    EXPECT_EQ_STR(cases[i].want, in);
+    free(in);
   }
 
   return 0;

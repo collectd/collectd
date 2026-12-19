@@ -492,13 +492,12 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
     return ENAMETOOLONG;
   }
 
-  char const *cgroup_path = string_trim_prefix(dir, ctx->path_prefix);
-  if (cgroup_path == dir) {
+  if (!string_trim_prefix(dir, ctx->path_prefix)) {
     /* dir doesn't have the prefix. */
     return 0;
   }
 
-  if (ignorelist_match(il_cgroup, cgroup_path)) {
+  if (ignorelist_match(il_cgroup, dir)) {
     return 0;
   }
 
@@ -526,7 +525,7 @@ static int cgroups_v2_callback(const char *dirname, const char *filename,
   }
 
   cgroups_v2_derive(&values);
-  cgroups_v2_append_metrics(ctx, cgroup_path, &values);
+  cgroups_v2_append_metrics(ctx, dir, &values);
   return ret;
 }
 

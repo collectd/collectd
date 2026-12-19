@@ -435,12 +435,15 @@ bool string_has_prefix(char const *s, char const *prefix) {
   return strncmp(s, prefix, strlen(prefix)) == 0;
 }
 
-char const *string_trim_prefix(char const *s, char const *prefix) {
+bool string_trim_prefix(char *s, char const *prefix) {
   if (!string_has_prefix(s, prefix)) {
-    return s;
+    return false;
   }
 
-  return s + strlen(prefix);
+  char const *src = s + strlen(prefix);
+  memmove(s, src, strlen(src) + 1);
+
+  return true;
 }
 
 bool string_has_suffix(char const *s, char const *suffix) {
