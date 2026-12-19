@@ -40,6 +40,18 @@
 
 int uc_check_timeout(void);
 int uc_update(metric_family_t const *fam);
+/* As uc_update(), but also record each rate while holding the cache lock.
+ * If non-NULL, rates must have room for fam->metric.num entries. */
+int uc_update_with_rates(metric_family_t const *fam, gauge_t *rates);
+
+/* Borrow the rates for one dispatch or write callback on this thread.
+ * Restore the previous context before freeing the family or the rates. */
+typedef struct {
+  metric_list_t metrics;
+  gauge_t const *rates;
+} uc_rate_context_t;
+uc_rate_context_t uc_set_rate_context(uc_rate_context_t ctx);
+gauge_t const *uc_get_rates(metric_family_t const *fam);
 
 /* uc_get_rate_vl returns the rate of change for cumulative types (counters) in
  * `vl`. This is a convenience function for `uc_get_rate`. */
@@ -57,6 +69,9 @@ int uc_get_rate_by_name(const char *name, gauge_t *ret_value);
  * distinguish between the two. You can determine whether a reset/overflow
  * occurred by comparing the time returned by `uc_first_metric()` with the
  * metric time: in an overflow/reset situation, the values are equal.
+ *
+ * For counters in the current write callback, pass the original metric
+ * pointer to get the rate at dispatch time. Other lookups use the cache.
  *
  * For non-cumulative types (gauge), the function takes a short cut and returns
  * `m->value.gauge` in `ret_value`. Since this is a fast operation, plugin
