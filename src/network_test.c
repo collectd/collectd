@@ -288,6 +288,39 @@ DEF_TEST(parse_packet_short_number_part) {
   return 0;
 }
 
+DEF_TEST(parse_packet_absolute_metric) {
+  sockent_t se = {0};
+
+  /* Packet with an ABSOLUTE metric followed by a GAUGE metric */
+  char const *gauge_after_absolute =
+      "0000000e6c6f63616c686f7374000008000c1513676ac3a6e0970009000c00000002800"
+      "0000000020009746573740000040009746573740000050008616273000006000f000103"
+      "000000000000002a0005000a6761756765000006000f00010100000080ff610f42";
+
+  /* Packet with an ABSOLUTE metric followed by a DERIVE metric */
+  char const *derive_after_absolute =
+      "0000000e6c6f63616c686f7374000008000c1513676ac3a6e0970009000c00000002800"
+      "0000000020009746573740000040009746573740000050008616273000006000f000103"
+      "000000000000002a0005000b646572697665000006000f0001020000000000000054";
+
+  char const *cases[] = {
+      gauge_after_absolute,
+      derive_after_absolute,
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    uint8_t buffer[network_config_packet_size];
+    size_t buffer_size = sizeof(buffer);
+    derive_t dispatched_before = stats_values_dispatched;
+
+    EXPECT_EQ_INT(0, decode_string(cases[i], buffer, &buffer_size));
+    EXPECT_EQ_INT(0, parse_packet(&se, buffer, buffer_size, 0, NULL, NULL));
+    EXPECT_EQ_INT((int)dispatched_before + 1, (int)stats_values_dispatched);
+  }
+
+  return 0;
+}
+
 /* Test that sockent_client_connect() falls back to the existing socket when
  * DNS re-resolution fails (ResolveInterval path). Without the fix, this would
  * return -1 and leave next_resolve_reconnect stuck at 0, causing all subsequent
@@ -347,6 +380,7 @@ int main(void) {
   RUN_TEST(parse_packet);
   RUN_TEST(parse_part_number);
   RUN_TEST(parse_packet_short_number_part);
+  RUN_TEST(parse_packet_absolute_metric);
   RUN_TEST(reconnect_dns_failure_with_valid_fd);
   RUN_TEST(reconnect_dns_failure_no_fd);
 

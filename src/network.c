@@ -82,6 +82,14 @@ GCRY_THREAD_OPTION_PTHREAD_IMPL;
 #endif
 #endif /* !IP_ADD_MEMBERSHIP */
 
+/* collectd 5 value type constants */
+enum {
+  V5_TYPE_COUNTER = 0,
+  V5_TYPE_GAUGE = 1,
+  V5_TYPE_DERIVE = 2,
+  V5_TYPE_ABSOLUTE = 3,
+};
+
 /*
  * Maximum size required for encryption / signing:
  *
@@ -301,9 +309,8 @@ static pthread_mutex_t send_buffer_lock = PTHREAD_MUTEX_INITIALIZER;
 /* XXX: These counters are incremented from one place only. The spot in which
  * the values are incremented is either only reachable by one thread (the
  * dispatch thread, for example) or locked by some lock (send_buffer_lock for
- * example). Only if neither is true, the stats_lock is acquired. The counters
- * are always read without holding a lock in the hope that writing 8 bytes to
- * memory is an atomic operation. */
+ * example). The counters are always read without holding a lock in the hope
+ * that writing 8 bytes to memory is an atomic operation. */
 static derive_t stats_octets_rx;
 static derive_t stats_octets_tx;
 static derive_t stats_packets_rx;
@@ -312,27 +319,20 @@ static derive_t stats_values_dispatched;
 static derive_t stats_values_not_dispatched;
 static derive_t stats_values_sent;
 static derive_t stats_values_not_sent;
-static pthread_mutex_t stats_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * Private functions
  */
 static bool check_receive_okay(const value_list_t *vl) /* {{{ */
 {
-  uint64_t time_sent = 0;
-  int status;
-
-  status = uc_meta_data_get_unsigned_int(vl, "network:time_sent", &time_sent);
-
-  /* This is a value we already sent. Don't allow it to be received again in
-   * order to avoid looping. */
-  if ((status == 0) && (time_sent >= ((uint64_t)vl->time)))
-    return 0;
-
-  return 1;
+  /* TODO(#3675): Loop detection relies on the "network:time_sent" meta data
+   * that is added to the cache when sending. Sending is not yet implemented
+   * for collectd 6, so there is nothing to check. */
+  return true;
 } /* }}} bool check_receive_okay */
 
-static bool check_send_okay(const value_list_t *vl) /* {{{ */
+/* TODO(#3675): Call this function from add_to_buffer(). */
+__attribute__((unused)) static bool check_send_okay(metric_t const *m) /* {{{ */
 {
   bool received = 0;
   int status;
@@ -340,10 +340,10 @@ static bool check_send_okay(const value_list_t *vl) /* {{{ */
   if (network_config_forward)
     return 1;
 
-  if (vl->meta == NULL)
+  if (m->meta == NULL)
     return 1;
 
-  status = meta_data_get_boolean(vl->meta, "network:received", &received);
+  status = meta_data_get_boolean(m->meta, "network:received", &received);
   if (status == -ENOENT)
     return 1;
   else if (status != 0) {
@@ -597,8 +597,11 @@ static gcry_cipher_hd_t network_get_aes256_cypher(sockent_t *se, /* {{{ */
 } /* }}} int network_get_aes256_cypher */
 #endif /* HAVE_GCRYPT_H */
 
-static int write_part_values(char **ret_buffer, size_t *ret_buffer_len,
-                             const data_set_t *ds, const value_list_t *vl) {
+/* TODO(#3675): Call this function from add_to_buffer(). */
+__attribute__((unused)) static int write_part_values(char **ret_buffer,
+                                                     size_t *ret_buffer_len,
+                                                     const data_set_t *ds,
+                                                     const value_list_t *vl) {
   char *packet_ptr;
   size_t packet_len;
   int num_values;
@@ -759,6 +762,8 @@ static int write_part_string(char **ret_buffer, size_t *ret_buffer_len,
 
 static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
                              value_t **ret_values, size_t *ret_num_values) {
+  static c_complain_t complain_absolute_value = C_COMPLAIN_INIT_STATIC;
+
   char *buffer = *ret_buffer;
   size_t buffer_len = *ret_buffer_len;
 
@@ -828,17 +833,29 @@ static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
 
   for (size_t i = 0; i < pkg_numval; i++) {
     switch (pkg_types[i]) {
-    case DS_TYPE_COUNTER:
+    case V5_TYPE_COUNTER:
       pkg_values[i].counter = (counter_t)ntohll(pkg_values[i].counter);
       break;
 
-    case DS_TYPE_GAUGE:
+    case V5_TYPE_GAUGE:
       pkg_values[i].gauge = (gauge_t)ntohd(pkg_values[i].gauge);
       break;
 
-    case DS_TYPE_DERIVE:
+    case V5_TYPE_DERIVE:
       pkg_values[i].derive = (derive_t)ntohll(pkg_values[i].derive);
       break;
+
+    case V5_TYPE_ABSOLUTE:
+      c_complain(LOG_WARNING, &complain_absolute_value,
+                 "network plugin: parse_part_values: "
+                 "Received an \"ABSOLUTE\" value, which are not supported. "
+                 "This metric will be ignored.");
+      *ret_buffer = buffer;
+      *ret_buffer_len = buffer_len - pkg_length;
+
+      sfree(pkg_types);
+      sfree(pkg_values);
+      return ENOTSUP;
 
     default:
       NOTICE("network plugin: parse_part_values: "
@@ -1425,10 +1442,16 @@ static int parse_packet(sockent_t *se, /* {{{ */
     }
 #endif /* HAVE_GCRYPT_H */
     else if (pkg_type == TYPE_VALUES) {
-      status =
+      int err =
           parse_part_values(&buffer, &buffer_size, &vl.values, &vl.values_len);
-      if (status != 0)
+      if (err == ENOTSUP) {
+        /* ENOTSUP is returned when the values include an ABSOLUTE value,
+         * which is not supported. Ignore and continue. */
+        continue;
+      } else if (err != 0) {
+        status = err;
         break;
+      }
 
       network_dispatch_values(&vl, username, address);
 
@@ -2604,67 +2627,14 @@ static void network_send_buffer(char *buffer, size_t buffer_len) /* {{{ */
   } /* for (sending_sockets) */
 } /* }}} void network_send_buffer */
 
+/* add_to_buffer appends the metrics in "fam" to "buffer". Returns the number
+ * of bytes added to the buffer on success and a negative error code on
+ * failure. Returns -ENOBUFS if the buffer is too small to hold the metrics.
+ *
+ * TODO(#3675): Serializing metric families is not yet implemented. */
 static int add_to_buffer(char *buffer, size_t buffer_size, /* {{{ */
-                         value_list_t *vl_def, const data_set_t *ds,
-                         const value_list_t *vl) {
-  char *buffer_orig = buffer;
-
-  if (strcmp(vl_def->host, vl->host) != 0) {
-    if (write_part_string(&buffer, &buffer_size, TYPE_HOST, vl->host,
-                          strlen(vl->host)) != 0)
-      return -1;
-    sstrncpy(vl_def->host, vl->host, sizeof(vl_def->host));
-  }
-
-  if (vl_def->time != vl->time) {
-    if (write_part_number(&buffer, &buffer_size, TYPE_TIME_HR,
-                          (uint64_t)vl->time))
-      return -1;
-    vl_def->time = vl->time;
-  }
-
-  if (vl_def->interval != vl->interval) {
-    if (write_part_number(&buffer, &buffer_size, TYPE_INTERVAL_HR,
-                          (uint64_t)vl->interval))
-      return -1;
-    vl_def->interval = vl->interval;
-  }
-
-  if (strcmp(vl_def->plugin, vl->plugin) != 0) {
-    if (write_part_string(&buffer, &buffer_size, TYPE_PLUGIN, vl->plugin,
-                          strlen(vl->plugin)) != 0)
-      return -1;
-    sstrncpy(vl_def->plugin, vl->plugin, sizeof(vl_def->plugin));
-  }
-
-  if (strcmp(vl_def->plugin_instance, vl->plugin_instance) != 0) {
-    if (write_part_string(&buffer, &buffer_size, TYPE_PLUGIN_INSTANCE,
-                          vl->plugin_instance,
-                          strlen(vl->plugin_instance)) != 0)
-      return -1;
-    sstrncpy(vl_def->plugin_instance, vl->plugin_instance,
-             sizeof(vl_def->plugin_instance));
-  }
-
-  if (strcmp(vl_def->type, vl->type) != 0) {
-    if (write_part_string(&buffer, &buffer_size, TYPE_TYPE, vl->type,
-                          strlen(vl->type)) != 0)
-      return -1;
-    sstrncpy(vl_def->type, ds->type, sizeof(vl_def->type));
-  }
-
-  if (strcmp(vl_def->type_instance, vl->type_instance) != 0) {
-    if (write_part_string(&buffer, &buffer_size, TYPE_TYPE_INSTANCE,
-                          vl->type_instance, strlen(vl->type_instance)) != 0)
-      return -1;
-    sstrncpy(vl_def->type_instance, vl->type_instance,
-             sizeof(vl_def->type_instance));
-  }
-
-  if (write_part_values(&buffer, &buffer_size, ds, vl) != 0)
-    return -1;
-
-  return buffer - buffer_orig;
+                         value_list_t *vl_def, metric_family_t const *fam) {
+  return -ENOSYS;
 } /* }}} int add_to_buffer */
 
 static void flush_buffer(void) {
@@ -2679,73 +2649,53 @@ static void flush_buffer(void) {
   network_init_buffer();
 }
 
-static int network_write(const data_set_t *ds, const value_list_t *vl,
+static int network_write(metric_family_t const *fam,
                          user_data_t __attribute__((unused)) * user_data) {
-  int status;
-
   /* listen_loop is set to non-zero in the shutdown callback, which is
    * guaranteed to be called *after* all the write threads have been shut
    * down. */
   assert(listen_loop == 0);
 
-  if (!check_send_okay(vl)) {
-#if COLLECT_DEBUG
-    char name[6 * DATA_MAX_NAME_LEN];
-    FORMAT_VL(name, sizeof(name), vl);
-    name[sizeof(name) - 1] = '\0';
-    DEBUG("network plugin: network_write: "
-          "NOT sending %s.",
-          name);
-#endif
-    /* Counter is not protected by another lock and may be reached by
-     * multiple threads */
-    pthread_mutex_lock(&stats_lock);
-    stats_values_not_sent++;
-    pthread_mutex_unlock(&stats_lock);
-    return 0;
-  }
-
-  uc_meta_data_add_unsigned_int(vl, "network:time_sent", (uint64_t)vl->time);
-
   pthread_mutex_lock(&send_buffer_lock);
 
-  status = add_to_buffer(send_buffer_ptr,
-                         network_config_packet_size -
-                             (send_buffer_fill + BUFF_SIG_SIZE),
-                         &send_buffer_vl, ds, vl);
+  int status = add_to_buffer(send_buffer_ptr,
+                             network_config_packet_size -
+                                 (send_buffer_fill + BUFF_SIG_SIZE),
+                             &send_buffer_vl, fam);
   if (status >= 0) {
     /* status == bytes added to the buffer */
     send_buffer_fill += status;
     send_buffer_ptr += status;
     send_buffer_last_update = cdtime();
 
-    stats_values_sent++;
-  } else {
+    stats_values_sent += (derive_t)fam->metric.num;
+  } else if (status == -ENOBUFS) {
     flush_buffer();
 
     status = add_to_buffer(send_buffer_ptr,
                            network_config_packet_size -
                                (send_buffer_fill + BUFF_SIG_SIZE),
-                           &send_buffer_vl, ds, vl);
+                           &send_buffer_vl, fam);
 
     if (status >= 0) {
       send_buffer_fill += status;
       send_buffer_ptr += status;
 
-      stats_values_sent++;
+      stats_values_sent += (derive_t)fam->metric.num;
     }
   }
 
   if (status < 0) {
-    ERROR("network plugin: Unable to append to the "
-          "buffer for some weird reason");
+    ERROR("network plugin: Adding metric family \"%s\" to the send buffer "
+          "failed: %s",
+          fam->name, STRERROR(-status));
   } else if ((network_config_packet_size - send_buffer_fill) < 15) {
     flush_buffer();
   }
 
   pthread_mutex_unlock(&send_buffer_lock);
 
-  return (status < 0) ? -1 : 0;
+  return (status < 0) ? -status : 0;
 } /* int network_write */
 
 static int network_config_set_ttl(const oconfig_item_t *ci) /* {{{ */
