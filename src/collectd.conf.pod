@@ -8022,17 +8022,25 @@ non-by_table queries above.
 The B<Writer> block defines a PostgreSQL writer backend. It accepts a single
 mandatory argument specifying the name of the writer. This will then be used
 in the B<Database> specification in order to activate the writer instance. The
-names of all writers have to be unique. The following options may be
-specified:
+names of all writers have to be unique. The plugin requires libpq and YAJL 2.
+
+B<Upgrading from collectd 5:> The writer now passes seven SQL parameters
+instead of nine. It writes one metric at a time instead of passing arrays
+of data source names, types and values. The meanings of parameters B<$2>
+through B<$7> have also changed.
+
+An existing B<Statement> may pass configuration checks but fail when
+the writer executes it. Before upgrading, update
+your SQL statements and adjust your database schema as needed. See
+F<contrib/postgresql/collectd_insert_v6.sql> for a sample table and function.
+
+The following options may be specified:
 
 =over 4
 
 =item B<Statement> I<sql statement>
 
-Execute one parameterized SQL statement per metric. The collectd 6 writer
-replaces the nine arguments used in collectd 5. Update existing statements
-and schemas before upgrading. See F<contrib/postgresql/collectd_insert_v6.sql>
-for a sample table and function. The plugin requires libpq and YAJL 2.
+Execute one parameterized SQL statement per metric.
 
 =over 4
 
