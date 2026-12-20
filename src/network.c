@@ -87,6 +87,7 @@ enum {
   V5_TYPE_COUNTER = 0,
   V5_TYPE_GAUGE = 1,
   V5_TYPE_DERIVE = 2,
+  V5_TYPE_ABSOLUTE = 3,
 };
 
 /*
@@ -761,6 +762,8 @@ static int write_part_string(char **ret_buffer, size_t *ret_buffer_len,
 
 static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
                              value_t **ret_values, size_t *ret_num_values) {
+  static c_complain_t complain_absolute_value = C_COMPLAIN_INIT_STATIC;
+
   char *buffer = *ret_buffer;
   size_t buffer_len = *ret_buffer_len;
 
@@ -841,6 +844,18 @@ static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
     case V5_TYPE_DERIVE:
       pkg_values[i].derive = (derive_t)ntohll(pkg_values[i].derive);
       break;
+
+    case V5_TYPE_ABSOLUTE:
+      c_complain(LOG_WARNING, &complain_absolute_value,
+                 "network plugin: parse_part_values: "
+                 "Received an \"ABSOLUTE\" value, which are not supported. "
+                 "This metric will be ignored.");
+      *ret_buffer = buffer;
+      *ret_buffer_len = buffer_len - pkg_length;
+
+      sfree(pkg_types);
+      sfree(pkg_values);
+      return ENOTSUP;
 
     default:
       NOTICE("network plugin: parse_part_values: "
@@ -1427,10 +1442,16 @@ static int parse_packet(sockent_t *se, /* {{{ */
     }
 #endif /* HAVE_GCRYPT_H */
     else if (pkg_type == TYPE_VALUES) {
-      status =
+      int err =
           parse_part_values(&buffer, &buffer_size, &vl.values, &vl.values_len);
-      if (status != 0)
+      if (err == ENOTSUP) {
+        /* ENOTSUP is returned when the values include an ABSOLUTE value,
+         * which is not supported. Ignore and continue. */
+        continue;
+      } else if (err != 0) {
+        status = err;
         break;
+      }
 
       network_dispatch_values(&vl, username, address);
 
