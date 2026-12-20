@@ -26,11 +26,9 @@
 #include "collectd.h"
 
 #include "plugin.h"
-#include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
 #include "utils/strset/strset.h"
-#include "utils_complain.h"
 #include <dirent.h>
 #include <stdbool.h>
 
@@ -50,18 +48,219 @@
 #define SOURCE_ETH "ethtool"
 #define SOURCE_SYSFS "sysfs"
 
-#define INVALID_NAME false
-#define VALID_NAME true
-
-struct value_map_s {
-  char type[DATA_MAX_NAME_LEN];
-  char type_instance[DATA_MAX_NAME_LEN];
+enum {
+  FAM_IO,
+  FAM_PACKETS,
+  FAM_DROPPED,
+  FAM_NETWORK_ERRORS,
+  FAM_HW_ERRORS,
+  FAM_BROADCAST_PACKETS,
+  FAM_MULTICAST_PACKETS,
+  FAM_SMBUS_PACKETS,
+  FAM_SMBUS_DROPPED,
+  FAM_FLOW_CONTROL,
+  FAM_OFFLOAD_CHECKSUM,
+  FAM_OFFLOAD_TCP_SEG,
+  FAM_COLLISIONS,
+  FAM_DEFERRED,
+  FAM_HEADER_SPLIT,
+  FAM_RESTART_QUEUE,
+  FAM_MAX,
 };
-typedef struct value_map_s value_map_t;
 
-static c_avl_tree_t *value_map;
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_IO] =
+        {
+            .name = "system.network.io",
+            .help = "Bytes transmitted and received by the network interface.",
+            .unit = "By",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_PACKETS] =
+        {
+            .name = "system.network.packets",
+            .help =
+                "Packets transmitted and received by the network interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_DROPPED] =
+        {
+            .name = "system.network.dropped",
+            .help = "Packets dropped by the network interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_NETWORK_ERRORS] =
+        {
+            .name = "system.network.errors",
+            .help = "Total transmit and receive errors reported by the network "
+                    "interface.",
+            .unit = "{error}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_HW_ERRORS] =
+        {
+            .name = "hw.errors",
+            .help = "Number of errors encountered by the network interface.",
+            .unit = "{error}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_BROADCAST_PACKETS] =
+        {
+            .name = "hw.network.broadcast.packets",
+            .help = "Broadcast packets transmitted and received by the network "
+                    "interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_MULTICAST_PACKETS] =
+        {
+            .name = "hw.network.multicast.packets",
+            .help = "Multicast packets transmitted and received by the network "
+                    "interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_SMBUS_PACKETS] =
+        {
+            .name = "hw.network.smbus.packets",
+            .help = "Packets transmitted and received over the SMBus "
+                    "management interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_SMBUS_DROPPED] =
+        {
+            .name = "hw.network.smbus.dropped",
+            .help = "Packets dropped on the SMBus management interface.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_FLOW_CONTROL] =
+        {
+            .name = "hw.network.flow_control",
+            .help = "Ethernet flow control (PAUSE) frames transmitted and "
+                    "received.",
+            .unit = "{frame}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_OFFLOAD_CHECKSUM] =
+        {
+            .name = "hw.network.offload.checksum",
+            .help = "Packets processed by hardware checksum offloading.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_OFFLOAD_TCP_SEG] =
+        {
+            .name = "hw.network.offload.tcp_segmentation",
+            .help = "Packets processed by hardware TCP segmentation "
+                    "offloading (TSO).",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_COLLISIONS] =
+        {
+            .name = "hw.network.collisions",
+            .help = "Collisions encountered during packet transmission.",
+            .unit = "{collision}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_DEFERRED] =
+        {
+            .name = "hw.network.deferred",
+            .help = "Packets whose transmission was deferred due to medium "
+                    "contention.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_HEADER_SPLIT] =
+        {
+            .name = "hw.network.header_split",
+            .help = "Received packets where the NIC split headers and payload "
+                    "into separate buffers.",
+            .unit = "{packet}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_RESTART_QUEUE] =
+        {
+            .name = "hw.network.queue.restarts",
+            .help = "Times the transmit queue was restarted after being "
+                    "stopped.",
+            .unit = "{restart}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+};
 
-static bool collect_mapped_only;
+char const *const error_type_label = "error.type";
+
+typedef struct {
+  char const *name; /* without rx_ / tx_ prefix. */
+  int family_index;
+  char const *label_name;
+  char const *label_value;
+  bool disabled;
+} metric_config_t;
+
+static metric_config_t const metrics[] = {
+    {"abort_late_coll", FAM_HW_ERRORS, error_type_label, "late_collision"},
+    {"aborted_errors", FAM_HW_ERRORS, error_type_label, "aborted"},
+    {"align_errors", FAM_HW_ERRORS, error_type_label, "align"},
+    {"alloc_rx_buff_failed", FAM_HW_ERRORS, error_type_label,
+     "buffer_alloc_failed"},
+    {"broadcast", FAM_BROADCAST_PACKETS},
+    {"bytes", FAM_IO},
+    {"carrier_errors", FAM_HW_ERRORS, error_type_label, "carrier"},
+    /* Sum of `tx_single_coll_ok` and `tx_multi_coll_ok`.
+     * Skip to avoid double counting. */
+    {"collisions", FAM_COLLISIONS, "type", "total", .disabled = true},
+    {"corr_ecc_errors", FAM_HW_ERRORS, error_type_label, "ecc_correctable"},
+    {"crc_errors", FAM_HW_ERRORS, error_type_label, "crc"},
+    {"csum_offload_errors", FAM_OFFLOAD_CHECKSUM, "outcome", "failure"},
+    {"csum_offload_good", FAM_OFFLOAD_CHECKSUM, "outcome", "success"},
+    {"deferred_ok", FAM_DEFERRED},
+    {"dma_failed", FAM_HW_ERRORS, error_type_label, "dma_failed"},
+    {"dropped", FAM_DROPPED},
+    {"dropped_smbus", FAM_SMBUS_DROPPED},
+    {"errors", FAM_NETWORK_ERRORS},
+    {"fifo_errors", FAM_HW_ERRORS, error_type_label, "fifo"},
+    {"flow_control_xoff", FAM_FLOW_CONTROL, "type", "xoff"},
+    {"flow_control_xon", FAM_FLOW_CONTROL, "type", "xon"},
+    {"frame_errors", FAM_HW_ERRORS, error_type_label, "frame"},
+    {"header_split", FAM_HEADER_SPLIT},
+    {"heartbeat_errors", FAM_HW_ERRORS, error_type_label, "heartbeat"},
+    {"hwtstamp_cleared", FAM_HW_ERRORS, error_type_label, "hwtstamp_cleared"},
+    {"hwtstamp_skipped", FAM_HW_ERRORS, error_type_label, "hwtstamp_skipped"},
+    {"hwtstamp_timeouts", FAM_HW_ERRORS, error_type_label, "hwtstamp_timeout"},
+    /* Sum of `rx_short_length_errors` and `rx_long_length_errors`.
+     * Skip to avoid double counting. */
+    {"length_errors", FAM_HW_ERRORS, error_type_label, "length",
+     .disabled = true},
+    {"long_length_errors", FAM_HW_ERRORS, error_type_label, "long_length"},
+    {"missed_errors", FAM_HW_ERRORS, error_type_label, "missed"},
+    {"multi_coll_ok", FAM_COLLISIONS, "type", "multiple"},
+    {"multicast", FAM_MULTICAST_PACKETS},
+    {"no_buffer_count", FAM_HW_ERRORS, error_type_label, "no_buffer"},
+    {"over_errors", FAM_HW_ERRORS, error_type_label, "overflow"},
+    {"packets", FAM_PACKETS},
+    {"restart_queue", FAM_RESTART_QUEUE},
+    {"short_length_errors", FAM_HW_ERRORS, error_type_label, "short_length"},
+    {"single_coll_ok", FAM_COLLISIONS, "type", "single"},
+    {"smbus", FAM_SMBUS_PACKETS},
+    {"tcp_seg_failed", FAM_OFFLOAD_TCP_SEG, "outcome", "failure"},
+    {"tcp_seg_good", FAM_OFFLOAD_TCP_SEG, "outcome", "success"},
+    {"timeout_count", FAM_HW_ERRORS, error_type_label, "timeout"},
+    {"uncorr_ecc_errors", FAM_HW_ERRORS, error_type_label, "ecc_uncorrectable"},
+    {"window_errors", FAM_HW_ERRORS, error_type_label, "window"},
+};
+
+static int metric_config_compare(void const *a, void const *b) {
+  metric_config_t const *cfg_a = a;
+  metric_config_t const *cfg_b = b;
+
+  return strcmp(cfg_a->name, cfg_b->name);
+}
 
 /* interface_metrics_t holds the settings of one "Interface" block. Which
  * counters exist is determined on every read, not at configuration time, so
@@ -88,24 +287,19 @@ static bool check_oconfig_type_string(const oconfig_item_t *ci) {
   return true;
 }
 
-static bool check_name(const char *src, size_t size) {
-  if (src == NULL || size == 0) {
-    return INVALID_NAME;
+static bool interface_name_valid(const char *s) {
+  if (s == NULL) {
+    return false;
   }
 
-  while ((*src != '\0' && size > 0)) {
-    if (!isalnum(*src) && !(*src == '-' || *src == '_')) {
-      return INVALID_NAME;
-    };
-    src++;
-    size--;
-  }
+  char const *accept = "0123456789-_"
+                       "abcdefghijklmnopqrstuvwxyz"
+                       "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-  if (*src == '\0') {
-    return VALID_NAME;
-  } else {
-    return INVALID_NAME;
-  }
+  size_t len_total = strlen(s);
+  size_t len_valid = strspn(s, accept);
+
+  return len_total != 0 && len_total == len_valid;
 }
 
 /* statistics_dir builds the path to the statistics directory of the interface.
@@ -178,67 +372,6 @@ static int create_new_interfaces_group(const oconfig_item_t *ci,
   return 0;
 } /* }}} int create_new_interfaces_group */
 
-static int ethstat_add_map(const oconfig_item_t *ci) /* {{{ */
-{
-  value_map_t *map;
-  int status;
-  char *key;
-
-  if ((ci->values_num < 2) || (ci->values_num > 3) ||
-      (ci->values[0].type != OCONFIG_TYPE_STRING) ||
-      (ci->values[1].type != OCONFIG_TYPE_STRING) ||
-      ((ci->values_num == 3) && (ci->values[2].type != OCONFIG_TYPE_STRING))) {
-    ERROR("ethstat plugin: The %s option requires "
-          "two or three string arguments.",
-          ci->key);
-    return -1;
-  }
-
-  key = strdup(ci->values[0].value.string);
-  if (key == NULL) {
-    ERROR("ethstat plugin: strdup(3) failed.");
-    return ENOMEM;
-  }
-
-  map = calloc(1, sizeof(*map));
-  if (map == NULL) {
-    sfree(key);
-    ERROR("ethstat plugin: calloc failed.");
-    return ENOMEM;
-  }
-
-  sstrncpy(map->type, ci->values[1].value.string, sizeof(map->type));
-  if (ci->values_num == 3)
-    sstrncpy(map->type_instance, ci->values[2].value.string,
-             sizeof(map->type_instance));
-
-  if (value_map == NULL) {
-    value_map = c_avl_create((int (*)(const void *, const void *))strcmp);
-    if (value_map == NULL) {
-      sfree(map);
-      sfree(key);
-      ERROR("ethstat plugin: c_avl_create() failed.");
-      return -1;
-    }
-  }
-
-  status = c_avl_insert(value_map,
-                        /* key = */ key,
-                        /* value = */ map);
-  if (status != 0) {
-    if (status > 0)
-      ERROR("ethstat plugin: Multiple mappings for \"%s\".", key);
-    else
-      ERROR("ethstat plugin: c_avl_insert(\"%s\") failed.", key);
-
-    sfree(map);
-    sfree(key);
-    return -1;
-  }
-
-  return 0;
-} /* }}} int ethstat_add_map */
-
 /* add_to_ignorelist adds all string values of "ci" to "il". */
 static int add_to_ignorelist(ignorelist_t *il, const oconfig_item_t *ci) {
   if (!check_oconfig_type_string(ci)) {
@@ -280,14 +413,6 @@ static int ethstat_config(oconfig_item_t *ci) /* {{{ */
         ERROR("ethstat plugin: can't read interface config");
         return ret;
       }
-    } else if (strcasecmp("Map", child->key) == 0) {
-      ethstat_add_map(child);
-    } else if (strcasecmp("MappedOnly", child->key) == 0) {
-      ret = cf_util_get_boolean(child, &collect_mapped_only);
-      if (ret != 0) {
-        ERROR("ethstat plugin: Unable to set MappedOnly");
-        return ret;
-      }
     } else if (strcasecmp("EthtoolExcludeMetrics", child->key) == 0) {
       if (group == NULL) {
         ERROR("ethstat plugin: Interface names must appear before adding "
@@ -313,6 +438,11 @@ static int ethstat_config(oconfig_item_t *ci) /* {{{ */
         return EINVAL;
       }
       add_to_ignorelist(group->ignorelist_sysfs, child);
+    } else if ((strcasecmp("Map", child->key) == 0) ||
+               (strcasecmp("MappedOnly", child->key) == 0)) {
+      WARNING("ethstat plugin: The \"%s\" option has been removed and has no "
+              "effect.",
+              child->key);
     } else {
       WARNING("ethstat plugin: The config option \"%s\" is unknown.",
               child->key);
@@ -322,58 +452,78 @@ static int ethstat_config(oconfig_item_t *ci) /* {{{ */
   return 0;
 } /* }}} */
 
-static void ethstat_submit_value(const char *device, const char *name,
-                                 counter_t value, char *source) {
-  static c_complain_t complain_no_map = C_COMPLAIN_INIT_STATIC;
-  value_map_t *map = NULL;
-  char fam_name[256];
-  if (value_map != NULL)
-    c_avl_get(value_map, name, (void *)&map);
+static int ethstat_submit_value(const char *device, const char *name,
+                                counter_t value, char *source,
+                                metric_family_t *fams) {
+  size_t sz = strlen(name) + 1;
+  char metric_name[sz];
+  memmove(metric_name, name, sz);
 
-  /* If the "MappedOnly" option is specified, ignore unmapped values. */
-  if (collect_mapped_only && (map == NULL)) {
-    if (value_map == NULL)
-      c_complain(
-          LOG_WARNING, &complain_no_map,
-          "ethstat plugin: The \"MappedOnly\" option has been set to true, "
-          "but no mapping has been configured. All values will be ignored!");
-    return;
+  char const *direction = NULL;
+  if (string_trim_prefix(metric_name, "rx_")) {
+    direction = "receive";
+  } else if (string_trim_prefix(metric_name, "tx_")) {
+    direction = "transmit";
   }
 
-  if (map != NULL) {
-    ssnprintf(fam_name, sizeof(fam_name), "%s", map->type);
-  } else {
-    ssnprintf(fam_name, sizeof(fam_name), "%s", name);
-  }
-
-  metric_family_t fam = {
-      .name = fam_name,
-      .type = METRIC_TYPE_COUNTER,
+  metric_config_t key = {
+      .name = metric_name,
   };
 
+  metric_config_t const *cfg =
+      bsearch(&key, metrics, STATIC_ARRAY_SIZE(metrics), sizeof(metrics[0]),
+              metric_config_compare);
+  if (cfg == NULL) {
+    WARNING("ethstat plugin: No mapping exists for the \"%s\" metric.", name);
+    return ENOENT;
+  }
+
+  if (cfg->disabled) {
+    return 0;
+  }
+
+  if (cfg->family_index == FAM_MULTICAST_PACKETS && direction == NULL) {
+    /* Legacy duplicate of rx_multicast */
+    return 0;
+  }
+
+  metric_family_t *fam = fams + cfg->family_index;
+
   metric_t m = {
-      .family = &fam,
       .value = (value_t){.counter = value},
   };
 
-  metric_label_set(&m, "interface", device);
-  metric_label_set(&m, "plugin", "ethstat");
-  metric_label_set(&m, "source", source);
+  /* Metrics in the "hw" namespace use "hw.id" to identify the NIC.
+   * Metrics in the "system.network" namespace use "network.interface.name".
+   * */
+  if (string_has_prefix(fam->name, "hw.")) {
+    metric_label_set(&m, "hw.id", device);
 
-  if (map != NULL) {
-    metric_label_set(&m, "tag", map->type_instance);
+    /* Metrics not in the "hw.network" namespace, notably "hw.errors", get
+     * the "hw.type=network" label. */
+    if (!string_has_prefix(fam->name, "hw.network.")) {
+      metric_label_set(&m, "hw.type", "network");
+    }
+  } else {
+    metric_label_set(&m, "network.interface.name", device);
   }
 
-  metric_family_metric_append(&fam, m);
+  if (direction != NULL) {
+    metric_label_set(&m, "network.io.direction", direction);
+  }
+
+  if (cfg->label_name != NULL) {
+    metric_label_set(&m, cfg->label_name, cfg->label_value);
+  }
+
+  metric_label_set(&m, "collectd.plugin", "ethstat");
+  metric_label_set(&m, "collectd.source", source);
+
+  metric_family_metric_append(fam, m);
+
   metric_reset(&m);
 
-  int status = plugin_dispatch_metric_family(&fam);
-  if (status != 0) {
-    ERROR("ethstat plugin: plugin_dispatch_metric_family failed: %s",
-          STRERROR(status));
-  }
-
-  metric_family_metric_reset(&fam);
+  return 0;
 }
 
 /* read_sysfs_metrics reads all counters in the statistics directory of
@@ -381,9 +531,9 @@ static void ethstat_submit_value(const char *device, const char *name,
  * of the submitted counters are added to "submitted", so that the same counter
  * is not also submitted from ethtool. */
 static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
-                              strset_t *submitted) {
+                              strset_t *submitted, metric_family_t *fams) {
   /* The interface name is used to build a path. */
-  if (check_name(device, strlen(device)) != VALID_NAME) {
+  if (!interface_name_valid(device)) {
     ERROR("ethstat plugin: Invalid interface name %s", device);
     return EINVAL;
   }
@@ -409,15 +559,15 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
     if (de->d_type != DT_REG) {
       continue;
     }
-    if (check_name(de->d_name, strlen(de->d_name)) != VALID_NAME) {
+    if (!interface_name_valid(de->d_name)) {
       continue;
     }
     if (ignorelist_match(ignorelist, de->d_name)) {
       continue;
     }
 
-    char file[PATH_MAX] = {0};
-    status = ssnprintf(file, sizeof(file), "%s/%s", path, de->d_name);
+    char file[PATH_MAX];
+    int status = ssnprintf(file, sizeof(file), "%s/%s", path, de->d_name);
     if ((status < 0) || ((size_t)status >= sizeof(file))) {
       WARNING("ethstat plugin: Building the path to the \"%s\" metric failed.",
               de->d_name);
@@ -437,7 +587,7 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
               STRERROR(status));
     }
 
-    ethstat_submit_value(device, de->d_name, v.counter, SOURCE_SYSFS);
+    ethstat_submit_value(device, de->d_name, v.counter, SOURCE_SYSFS, fams);
   }
 
   closedir(dh);
@@ -448,7 +598,8 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
  * and submits those that are neither excluded by "ignorelist" nor listed in
  * "exclude". */
 static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
-                                strset_t const *exclude) {
+                                strset_t const *exclude,
+                                metric_family_t *fams) {
   int fd = socket(AF_INET, SOCK_DGRAM, /* protocol = */ 0);
   if (fd < 0) {
     int status = errno;
@@ -541,7 +692,7 @@ static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
     }
 
     ethstat_submit_value(device, stat_name, (counter_t)stats->data[i],
-                         SOURCE_ETH);
+                         SOURCE_ETH, fams);
   }
 
   sfree(strings);
@@ -552,7 +703,7 @@ static int read_ethtool_metrics(char const *device, ignorelist_t *ignorelist,
 /* ethstat_read_interface reads the counters of one interface. Counters that are
  * available from both sources are only submitted from sysfs. */
 static void ethstat_read_interface(interface_metrics_t const *group,
-                                   char const *device) {
+                                   char const *device, metric_family_t *fams) {
   strset_t *sysfs_names = strset_create();
   if (sysfs_names == NULL) {
     ERROR("ethstat plugin: strset_create failed.");
@@ -560,10 +711,10 @@ static void ethstat_read_interface(interface_metrics_t const *group,
   }
 
   if (group->use_sys_class_net) {
-    read_sysfs_metrics(device, group->ignorelist_sysfs, sysfs_names);
+    read_sysfs_metrics(device, group->ignorelist_sysfs, sysfs_names, fams);
   }
 
-  read_ethtool_metrics(device, group->ignorelist_ethtool, sysfs_names);
+  read_ethtool_metrics(device, group->ignorelist_ethtool, sysfs_names, fams);
 
   strset_destroy(sysfs_names);
 } /* void ethstat_read_interface */
@@ -574,28 +725,33 @@ static int ethstat_read(void) {
     return 0;
   }
 
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
   for (size_t i = 0; i < interfaces_group_num; i++) {
     interface_metrics_t const *group = &interface_metrics[i];
     for (size_t j = 0; j < group->interfaces_num; j++) {
-      ethstat_read_interface(group, group->interfaces[j]);
+      ethstat_read_interface(group, group->interfaces[j], fams);
     }
   }
-  return 0;
+
+  int ret = 0;
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR("ethstat plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+      if (ret == 0)
+        ret = status;
+    }
+
+    metric_family_metric_reset(&fams[i]);
+  }
+
+  return ret;
 } /* int ethstat_read */
 
 static int ethstat_shutdown(void) {
-  void *key = NULL;
-  void *value = NULL;
-
-  if (value_map != NULL) {
-    while (c_avl_pick(value_map, &key, &value) == 0) {
-      sfree(key);
-      sfree(value);
-    }
-    c_avl_destroy(value_map);
-    value_map = NULL;
-  }
-
   for (size_t i = 0; i < interfaces_group_num; i++) {
     free_interfaces_group(&interface_metrics[i]);
   }

@@ -3420,8 +3420,6 @@ B<Synopsis:>
    EthtoolExcludeMetrics "tx_packets"
    UseSysClassNet true
    SysClassNetExcludeMetrics "rx_packets"
-   Map "rx_csum_offload_errors" "if_rx_errors" "checksum_offload"
-   Map "multicast" "if_multicast"
  </Plugin>
 
 B<Options:>
@@ -3432,7 +3430,7 @@ B<Options:>
 
 Collect statistical information about interfaces I<Name>. All configuration
 options below, up to the next interface tag, will apply to all interfaces
-mentioned in this tag outside of mapping
+mentioned in this tag.
 
 The available metrics are determined each time the plugin reads, so the
 interfaces don't need to exist when collectd starts, and metrics that appear
@@ -3468,18 +3466,6 @@ both exclude lsits   | not collected          | metric not collected   | metric 
 
 List of metrics passed by sysfs that will not be collected by the plugin
 for the interface.
-
-=item B<Map> I<Name> I<Type> [I<TypeInstance>]
-
-By default, the plugin will submit values as type C<derive> and I<type
-instance> set to I<Name>, the name of the metric as reported by the driver. If
-an appropriate B<Map> option exists, the given I<Type> and, optionally,
-I<TypeInstance> will be used.
-
-=item B<MappedOnly> B<true>|B<false>
-
-When set to B<true>, only metrics that can be mapped to a I<type> will be
-collected, all other metrics will be ignored. Defaults to B<false>.
 
 =back
 

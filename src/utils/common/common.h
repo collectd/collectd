@@ -190,10 +190,9 @@ int strjoin(char *dst, size_t dst_len, char **fields, size_t fields_num,
  * are NULL, false is returned. */
 bool string_has_prefix(char const *s, char const *prefix);
 
-/* string_trim_prefix trims "prefix" from "s", by returning a pointer into the
- * string pointed to by "s". No new memory is allocated and "s" is unmodified.
- * If "s" doesn't have the prefix, "s" is returned. */
-char const *string_trim_prefix(char const *s, char const *prefix);
+/* string_trim_prefix trims "prefix" from "s". Returns true if the prefix was
+ * cut and false otherwise. Modifies "s". */
+bool string_trim_prefix(char *s, char const *prefix);
 
 /* string_has_suffix returns true if s ends with suffix. If either s or suffix
  * are NULL, false is returned. */
