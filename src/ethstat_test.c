@@ -161,22 +161,14 @@ static void teardown_sysfs(void) {
 }
 /* END mock */
 
-DEF_TEST(check_name) {
-  bool b_ret;
-  b_ret = check_name("rx_bytes", 8); // size ok
-  OK1(b_ret == VALID_NAME, "expect true (VALID_NAME)");
+DEF_TEST(interface_name_valid) {
+  OK(interface_name_valid("eth0"));
+  OK(interface_name_valid("br-56a023056025"));
+  OK(interface_name_valid("EN1"));
+  OK(!interface_name_valid("../foo/rx_bytes"));
+  OK(!interface_name_valid(""));
+  OK(!interface_name_valid(NULL));
 
-  b_ret = check_name("rx_bytes", 9); // size too big
-  OK1(b_ret == VALID_NAME, "expect true (VALID_NAME)");
-
-  b_ret = check_name("rx_bytes", 7); // size too small
-  OK1(b_ret == INVALID_NAME, "expect false (INVALID_NAME)");
-
-  b_ret = check_name("../foo/rx_bytes", 15);
-  OK1(b_ret == INVALID_NAME, "expect false (INVALID_NAME)");
-
-  b_ret = check_name(NULL, 11);
-  OK1(b_ret == INVALID_NAME, "expect false (INVALID_NAME)");
   return 0;
 }
 
@@ -415,7 +407,7 @@ int main(void) {
     return 1;
   }
 
-  RUN_TEST(check_name);
+  RUN_TEST(interface_name_valid);
   RUN_TEST(create_new_interfaces_group);
   RUN_TEST(ethstat_submit_value);
   RUN_TEST(read_sysfs_metrics);

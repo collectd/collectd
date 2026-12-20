@@ -48,9 +48,6 @@
 #define SOURCE_ETH "ethtool"
 #define SOURCE_SYSFS "sysfs"
 
-#define INVALID_NAME false
-#define VALID_NAME true
-
 enum {
   FAM_IO,
   FAM_PACKETS,
@@ -290,24 +287,19 @@ static bool check_oconfig_type_string(const oconfig_item_t *ci) {
   return true;
 }
 
-static bool check_name(const char *src, size_t size) {
-  if (src == NULL || size == 0) {
-    return INVALID_NAME;
+static bool interface_name_valid(const char *s) {
+  if (s == NULL) {
+    return false;
   }
 
-  while ((*src != '\0' && size > 0)) {
-    if (!isalnum(*src) && !(*src == '-' || *src == '_')) {
-      return INVALID_NAME;
-    };
-    src++;
-    size--;
-  }
+  char const *accept = "0123456789-_"
+                       "abcdefghijklmnopqrstuvwxyz"
+                       "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-  if (*src == '\0') {
-    return VALID_NAME;
-  } else {
-    return INVALID_NAME;
-  }
+  size_t len_total = strlen(s);
+  size_t len_valid = strspn(s, accept);
+
+  return len_total != 0 && len_total == len_valid;
 }
 
 /* statistics_dir builds the path to the statistics directory of the interface.
@@ -541,7 +533,7 @@ static int ethstat_submit_value(const char *device, const char *name,
 static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
                               strset_t *submitted, metric_family_t *fams) {
   /* The interface name is used to build a path. */
-  if (check_name(device, strlen(device)) != VALID_NAME) {
+  if (!interface_name_valid(device)) {
     ERROR("ethstat plugin: Invalid interface name %s", device);
     return EINVAL;
   }
@@ -567,7 +559,7 @@ static int read_sysfs_metrics(char const *device, ignorelist_t *ignorelist,
     if (de->d_type != DT_REG) {
       continue;
     }
-    if (check_name(de->d_name, strlen(de->d_name)) != VALID_NAME) {
+    if (!interface_name_valid(de->d_name)) {
       continue;
     }
     if (ignorelist_match(ignorelist, de->d_name)) {
