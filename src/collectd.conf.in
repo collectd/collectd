@@ -175,7 +175,7 @@
 #@BUILD_PLUGIN_MYSQL_TRUE@LoadPlugin mysql
 #@BUILD_PLUGIN_NETAPP_TRUE@LoadPlugin netapp
 #@BUILD_PLUGIN_NETLINK_TRUE@LoadPlugin netlink
-@LOAD_PLUGIN_NETWORK@LoadPlugin network
+#@BUILD_PLUGIN_NETWORK_TRUE@LoadPlugin network
 #@BUILD_PLUGIN_NFS_TRUE@LoadPlugin nfs
 #@BUILD_PLUGIN_NGINX_TRUE@LoadPlugin nginx
 #@BUILD_PLUGIN_NOTIFY_DESKTOP_TRUE@LoadPlugin notify_desktop
@@ -187,7 +187,7 @@
 #@BUILD_PLUGIN_OLSRD_TRUE@LoadPlugin olsrd
 #@BUILD_PLUGIN_ONEWIRE_TRUE@LoadPlugin onewire
 #@BUILD_PLUGIN_OPENLDAP_TRUE@LoadPlugin openldap
-#@BUILD_PLUGIN_OPEN_TELEMETRY_TRUE@LoadPlugin open_telemetry
+@LOAD_PLUGIN_OPEN_TELEMETRY@LoadPlugin open_telemetry
 #@BUILD_PLUGIN_OPENVPN_TRUE@LoadPlugin openvpn
 #@BUILD_PLUGIN_ORACLE_TRUE@LoadPlugin oracle
 #@BUILD_PLUGIN_OVS_EVENTS_TRUE@LoadPlugin ovs_events
@@ -1215,16 +1215,16 @@
 #	CollectVFStats false
 #</Plugin>
 
-@LOAD_PLUGIN_NETWORK@<Plugin network>
+#<Plugin network>
 #	# client setup:
-@LOAD_PLUGIN_NETWORK@	Server "ff18::efc0:4a42" "25826"
-@LOAD_PLUGIN_NETWORK@	<Server "239.192.74.66" "25826">
+#	Server "ff18::efc0:4a42" "25826"
+#	<Server "239.192.74.66" "25826">
 #		SecurityLevel Encrypt
 #		Username "user"
 #		Password "secret"
 #		Interface "eth0"
 #		ResolveInterval 14400
-@LOAD_PLUGIN_NETWORK@	</Server>
+#	</Server>
 #	TimeToLive 128
 #
 #	# server setup:
@@ -1244,7 +1244,7 @@
 #
 #	# "garbage collection"
 #	CacheFlush 1800
-@LOAD_PLUGIN_NETWORK@</Plugin>
+#</Plugin>
 
 #<Plugin nfs>
 #	ReportV2 false
@@ -1329,7 +1329,7 @@
 #	CollectUserCount false
 #</Plugin>
 
-#<Plugin open_telemetry>
+@LOAD_PLUGIN_OPEN_TELEMETRY@<Plugin open_telemetry>
 #  <Receiver "0.0.0.0" "4317">
 #    EnableSSL false
 #    SSLCACertificateFile "/path/to/root.pem"
@@ -1337,14 +1337,14 @@
 #    SSLCertificateKeyFile "/path/to/client.key"
 #    VerifyPeer true
 #  </Receiver>
-#  <Exporter "localhost" "4317">
+@LOAD_PLUGIN_OPEN_TELEMETRY@  <Exporter "localhost" "4317">
 #    EnableSSL false
 #    Timeout 1.0
 #    SSLCACertificateFile "/path/to/root.pem"
 #    SSLCertificateFile "/path/to/client.pem"
 #    SSLCertificateKeyFile "/path/to/client.key"
-#  </Exporter>
-#</Plugin>
+@LOAD_PLUGIN_OPEN_TELEMETRY@  </Exporter>
+@LOAD_PLUGIN_OPEN_TELEMETRY@</Plugin>
 
 #<Plugin oracle>
 #  <Query "out_of_stock">

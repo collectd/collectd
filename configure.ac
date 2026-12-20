@@ -7668,30 +7668,33 @@ AC_SUBST([DEFAULT_LOG_LEVEL])
 
 # Load only one of rrdtool, network, csv in the default config.
 LOAD_PLUGIN_RRDTOOL=""
-LOAD_PLUGIN_NETWORK=""
+LOAD_PLUGIN_OPEN_TELEMETRY=""
 LOAD_PLUGIN_CSV=""
 
 AC_MSG_CHECKING([which default write plugin to load])
 default_write_plugin="none"
 if test "x$enable_rrdtool" = "xyes"; then
   default_write_plugin="rrdtool"
+  LOAD_PLUGIN_RRDTOOL=""
 else
   LOAD_PLUGIN_RRDTOOL="##"
 fi
 
-if test "x$enable_network" = "xyes"; then
+if test "x$enable_open_telemetry" = "xyes"; then
   if test "x$default_write_plugin" = "xnone"; then
-    default_write_plugin="network"
+    default_write_plugin="open_telemetry"
+    LOAD_PLUGIN_OPEN_TELEMETRY=""
   else
-    LOAD_PLUGIN_NETWORK="#"
+    LOAD_PLUGIN_OPEN_TELEMETRY="#"
   fi
 else
-  LOAD_PLUGIN_NETWORK="##"
+  LOAD_PLUGIN_OPEN_TELEMETRY="##"
 fi
 
 if test "x$enable_csv" = "xyes"; then
   if test "x$default_write_plugin" = "xnone"; then
     default_write_plugin="csv"
+    LOAD_PLUGIN_CSV=""
   else
     LOAD_PLUGIN_CSV="#"
   fi
@@ -7701,7 +7704,7 @@ fi
 AC_MSG_RESULT([$default_write_plugin])
 
 AC_SUBST([LOAD_PLUGIN_RRDTOOL])
-AC_SUBST([LOAD_PLUGIN_NETWORK])
+AC_SUBST([LOAD_PLUGIN_OPEN_TELEMETRY])
 AC_SUBST([LOAD_PLUGIN_CSV])
 
 dnl Perl bindings
