@@ -41,6 +41,8 @@ static int set_option(metric_t *m, char const *key, char const *value,
   if ((m == NULL) || (key == NULL) || (value == NULL))
     return -1;
 
+  char const *const label_prefix = "label:";
+
   if (strcasecmp("type", key) == 0) {
     if (strcasecmp("GAUGE", value) == 0) {
       m->family->type = METRIC_TYPE_GAUGE;
@@ -73,8 +75,8 @@ static int set_option(metric_t *m, char const *key, char const *value,
       return CMD_ERROR;
     }
     m->time = DOUBLE_TO_CDTIME_T(d);
-  } else if (strncasecmp("label:", key, 5) == 0) {
-    char const *name = key + strlen("label:");
+  } else if (strncasecmp(label_prefix, key, strlen(label_prefix)) == 0) {
+    char const *name = key + strlen(label_prefix);
     return metric_label_set(m, name, value) ? CMD_ERROR : CMD_OK;
   } else {
     return CMD_ERROR;
