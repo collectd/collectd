@@ -55,7 +55,65 @@
 #include <sys/protosw.h>
 #endif /* HAVE_PERFSTAT */
 
-static bool report_relative_load;
+enum {
+  FAM_1MIN,
+  FAM_5MIN,
+  FAM_15MIN,
+  FAM_MAX,
+};
+
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_1MIN] =
+        {
+            .name = "system.cpu.load_average.1m",
+            .help = "System load average over a 1 minute window",
+            .unit = "{thread}",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_5MIN] =
+        {
+            .name = "system.cpu.load_average.5m",
+            .help = "System load average over a 5 minute window",
+            .unit = "{thread}",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_15MIN] =
+        {
+            .name = "system.cpu.load_average.15m",
+            .help = "System load average over a 15 minute window",
+            .unit = "{thread}",
+            .type = METRIC_TYPE_GAUGE,
+        },
+};
+
+static metric_family_t const fams_relative_template[FAM_MAX] = {
+    [FAM_1MIN] =
+        {
+            .name = "system.cpu.load_average.normalized.1m",
+            .help = "System load average over a 1 minute window, normalized "
+                    "by the number of online processors.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_5MIN] =
+        {
+            .name = "system.cpu.load_average.normalized.5m",
+            .help = "System load average over a 5 minute window, normalized "
+                    "by the number of online processors.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_15MIN] =
+        {
+            .name = "system.cpu.load_average.normalized.15m",
+            .help = "System load average over a 15 minute window, normalized "
+                    "by the number of online processors.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+};
+
+static bool report_relative_load = false;
 
 static const char *config_keys[] = {"ReportRelative"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
@@ -64,49 +122,48 @@ static int load_config(const char *key, const char *value) {
   if (strcasecmp(key, "ReportRelative") == 0) {
 #ifdef _SC_NPROCESSORS_ONLN
     report_relative_load = IS_TRUE(value);
-#else
-    WARNING("load plugin: The \"ReportRelative\" configuration "
-            "is not available, because I can't determine the "
-            "number of CPUS on this system. Sorry.");
-#endif
     return 0;
+#else
+    ERROR("load plugin: The \"ReportRelative\" configuration is not available, "
+          "because I can't determine the number of CPUS on this system.");
+    return ENOTSUP;
+#endif
   }
-  return -1;
+  return ENOENT;
 }
 
 static void load_submit(gauge_t l1, gauge_t l5, gauge_t l15) {
-  int cores = 0;
-
 #ifdef _SC_NPROCESSORS_ONLN
   if (report_relative_load) {
-    if ((cores = sysconf(_SC_NPROCESSORS_ONLN)) < 1) {
-      WARNING("load: sysconf failed : %s", STRERRNO);
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores < 1) {
+      ERROR("load plugin: Normalized load values were configured, but reading "
+            "the number of online processors failed: %s",
+            STRERRNO);
+      return;
     }
+
+    l1 = l1 / (gauge_t)cores;
+    l5 = l5 / (gauge_t)cores;
+    l15 = l15 / (gauge_t)cores;
   }
 #endif
 
-  metric_family_t fam = {
-      .name = "system.load",
-      .help = "System load average over a given duration",
-      .type = METRIC_TYPE_GAUGE,
-  };
-
-  if (cores > 0) {
-    fam.name = "system.load.scaled";
-    fam.help = "System load average over a given duration divided the by "
-               "number of CPU cores";
-
-    l1 /= cores;
-    l5 /= cores;
-    l15 /= cores;
+  metric_family_t fams[FAM_MAX];
+  if (report_relative_load) {
+    memcpy(fams, fams_relative_template, sizeof(fams));
+  } else {
+    memcpy(fams, fams_template, sizeof(fams));
   }
 
-  metric_family_append(&fam, "duration", "1m", (value_t){.gauge = l1}, NULL);
-  metric_family_append(&fam, "duration", "5m", (value_t){.gauge = l5}, NULL);
-  metric_family_append(&fam, "duration", "15m", (value_t){.gauge = l15}, NULL);
+  metric_family_metric_append(&fams[FAM_1MIN], (metric_t){.value.gauge = l1});
+  metric_family_metric_append(&fams[FAM_5MIN], (metric_t){.value.gauge = l5});
+  metric_family_metric_append(&fams[FAM_15MIN], (metric_t){.value.gauge = l15});
 
-  plugin_dispatch_metric_family(&fam);
-  metric_family_metric_reset(&fam);
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    plugin_dispatch_metric_family(&fams[i]);
+    metric_family_metric_reset(&fams[i]);
+  }
 }
 
 static int load_read(void) {
