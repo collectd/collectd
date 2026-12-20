@@ -82,6 +82,13 @@ GCRY_THREAD_OPTION_PTHREAD_IMPL;
 #endif
 #endif /* !IP_ADD_MEMBERSHIP */
 
+/* collectd 5 value type constants */
+enum {
+  V5_TYPE_COUNTER = 0,
+  V5_TYPE_GAUGE = 1,
+  V5_TYPE_DERIVE = 2,
+};
+
 /*
  * Maximum size required for encryption / signing:
  *
@@ -823,15 +830,15 @@ static int parse_part_values(void **ret_buffer, size_t *ret_buffer_len,
 
   for (size_t i = 0; i < pkg_numval; i++) {
     switch (pkg_types[i]) {
-    case DS_TYPE_COUNTER:
+    case V5_TYPE_COUNTER:
       pkg_values[i].counter = (counter_t)ntohll(pkg_values[i].counter);
       break;
 
-    case DS_TYPE_GAUGE:
+    case V5_TYPE_GAUGE:
       pkg_values[i].gauge = (gauge_t)ntohd(pkg_values[i].gauge);
       break;
 
-    case DS_TYPE_DERIVE:
+    case V5_TYPE_DERIVE:
       pkg_values[i].derive = (derive_t)ntohll(pkg_values[i].derive);
       break;
 
