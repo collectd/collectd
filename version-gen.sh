@@ -1,6 +1,6 @@
 #!/bin/sh
 
-DEFAULT_VERSION="6.3.0"
+DEFAULT_VERSION="6.4.0"
 
 if [ -d .git ]; then
 	VERSION="`git describe --tags --dirty=+ --abbrev=7 2> /dev/null | sed -e '/^collectd-/!d' -e 's///' -e 'y/-/./'`"

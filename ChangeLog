@@ -1,4 +1,31 @@
 ## What's Changed
+* fix(lua): Fix crash and leaks when passing metadata to Lua. by @octo in https://github.com/collectd/collectd/pull/4560
+* feat(df): Add the `HostRoot` option for reporting the host's file systems. by @octo in https://github.com/collectd/collectd/pull/4553
+* fix(metadata): Propagate allocation failures when cloning metadata. by @ashie in https://github.com/collectd/collectd/pull/4562
+* feat(open_telemetry): Add an export `Timeout` and fix a leak on failed exports. by @octo in https://github.com/collectd/collectd/pull/4566
+* feat(interface): Read PID 1's network namespace under a custom `ProcDir`. by @octo in https://github.com/collectd/collectd/pull/4567
+* fix(daemon): Unlock the write queue when no write plugin is loaded. by @octo in https://github.com/collectd/collectd/pull/4568
+* feat(docker): Add Debian and distroless container images. by @octo in https://github.com/collectd/collectd/pull/4552
+* fix(daemon): Preserve metric metadata when cloning metric families. by @ashie in https://github.com/collectd/collectd/pull/4559
+* fix(amqp): Prevent stack overflow from broker-supplied body size. by @octo in https://github.com/collectd/collectd/pull/4572
+* fix(libcollectdclient): Don't print debug messages when parsing packets. by @octo in https://github.com/collectd/collectd/pull/4573
+* feat(docker): Publish images to Docker Hub. by @octo in https://github.com/collectd/collectd/pull/4569
+* fix(contextswitch): Align metric name with OpenTelemetry SemConv. by @octo in https://github.com/collectd/collectd/pull/4574
+* fix(rrdtool): Create RRD files for all metric types and long metric n… by @octo in https://github.com/collectd/collectd/pull/4575
+* fix(cpusleep): Align metric name with OpenTelemetry SemConv. by @octo in https://github.com/collectd/collectd/pull/4577
+* fix(daemon): Report failed FLUSH requests. by @ashie in https://github.com/collectd/collectd/pull/4578
+* fix(curl_json): Prevent stack exhaustion from long JSON keys and values. by @octo in https://github.com/collectd/collectd/pull/4583
+* feat(unixsock): Add PING for daemon health checks. by @ashie in https://github.com/collectd/collectd/pull/4580
+* fix(entropy): Align metric with OpenTelemetry Semantic Conventions. by @octo in https://github.com/collectd/collectd/pull/4584
+* feat(ethstat): Align metrics with OpenTelemetry SemConv. by @octo in https://github.com/collectd/collectd/pull/4585
+* feat(load): Align metrics with OpenTelemetry SemConv. by @octo in https://github.com/collectd/collectd/pull/4586
+* fix(putmetric): Fix off-by-one prefix length check for label options. by @octo in https://github.com/collectd/collectd/pull/4588
+* feat(network): Re-enable the plugin in compatibility mode. by @octo in https://github.com/collectd/collectd/pull/4587
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-6.3.0...collectd-6.4.0
+
+## What's Changed
 * ci(release): Release maintenance branches from the scheduled run. by @octo in https://github.com/collectd/collectd/pull/4544
 * refactor(utils_cache): Remove declarations of non-existent functions. by @octo in https://github.com/collectd/collectd/pull/4549
 * docs: Convert the `README` file to Markdown. by @octo in https://github.com/collectd/collectd/pull/4548

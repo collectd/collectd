@@ -272,7 +272,7 @@
 
 Summary:	Statistics collection and monitoring daemon
 Name:		collectd
-Version:	6.3.0
+Version:	6.4.0
 Release:	1%{?dist}
 URL:		https://collectd.org
 Source:		https://collectd.org/files/%{name}-%{version}.tar.bz2
