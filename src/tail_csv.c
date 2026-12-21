@@ -82,15 +82,11 @@ static int tcsv_submit(instance_definition_t *id, metric_definition_t *md,
 }
 
 static cdtime_t parse_time(char const *tbuf) {
-  double t;
-  char *endptr = NULL;
-
-  errno = 0;
-  t = strtod(tbuf, &endptr);
-  if ((errno != 0) || (endptr == NULL) || (endptr[0] != 0))
+  cdtime_t t = 0;
+  if (parse_seconds(tbuf, &t) != 0)
     return cdtime();
 
-  return DOUBLE_TO_CDTIME_T(t);
+  return t;
 }
 
 static int tcsv_read_metric(instance_definition_t *id, metric_definition_t *md,
