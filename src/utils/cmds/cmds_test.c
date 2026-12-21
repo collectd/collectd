@@ -354,6 +354,12 @@ static struct {
         CMD_PUTMETRIC,
     },
     {
+        "PUTMETRIC fp_counter type=COUNTER_FP 4.5",
+        NULL,
+        CMD_OK,
+        CMD_PUTMETRIC,
+    },
+    {
         "PUTMETRIC untyped type=untyped 42",
         NULL,
         CMD_ERROR,

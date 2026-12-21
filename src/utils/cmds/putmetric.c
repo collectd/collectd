@@ -48,7 +48,9 @@ static int set_option(metric_t *m, char const *key, char const *value,
       m->family->type = METRIC_TYPE_GAUGE;
     } else if (strcasecmp("COUNTER", value) == 0) {
       m->family->type = METRIC_TYPE_COUNTER;
-    } else if (strcasecmp("FPCOUNTER", value) == 0) {
+    } else if (strcasecmp("COUNTER_FP", value) == 0 ||
+               /* FPCOUNTER: old name, kept for the exec plugin. */
+               strcasecmp("FPCOUNTER", value) == 0) {
       m->family->type = METRIC_TYPE_COUNTER_FP;
     } else if (strcasecmp("UP_DOWN_COUNTER", value) == 0) {
       m->family->type = METRIC_TYPE_UP_DOWN;
@@ -244,7 +246,7 @@ int cmd_format_putmetric(strbuf_t *buf, metric_t const *m) { /* {{{ */
     strbuf_print(buf, " type=COUNTER");
     break;
   case METRIC_TYPE_COUNTER_FP:
-    strbuf_print(buf, " type=FPCOUNTER");
+    strbuf_print(buf, " type=COUNTER_FP");
     break;
   case METRIC_TYPE_GAUGE:
     strbuf_print(buf, " type=GAUGE");

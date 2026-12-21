@@ -145,7 +145,7 @@ Example:
 
 Submits a single metric called I<Name> to the daemon which will dispatch it to
 all its write-plugins. I<Value> is a number and is interpreted according to the
-B<type> option. Options may be given before or after the value; values that
+B<type> option. Options may be given before or after the value; options that
 contain spaces must be quoted with double quotes.
 
 The currently defined B<Options> are:
@@ -154,7 +154,7 @@ The currently defined B<Options> are:
 
 =item B<type=>I<Type>
 
-The type of the metric. One of B<GAUGE>, B<COUNTER>, B<FPCOUNTER>,
+The type of the metric. One of B<GAUGE>, B<COUNTER>, B<COUNTER_FP>,
 B<UP_DOWN_COUNTER> or B<UP_DOWN_COUNTER_FP>.
 
 =item B<time=>I<seconds>
