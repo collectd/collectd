@@ -50,26 +50,19 @@ static cmd_status_t cmd_split(char *buffer, size_t *ret_len, char ***ret_fields,
   char *field;
   bool in_field, in_quotes;
 
-  size_t estimate, len;
-  char **fields;
+  size_t len;
 
-  estimate = 0;
-  in_field = false;
+  size_t estimate = 1;
   for (char *string = buffer; *string != '\0'; ++string) {
     /* Make a quick worst-case estimate of the number of fields by
-     * counting spaces and ignoring quotation marks. */
-    if (!isspace((int)*string)) {
-      if (!in_field) {
-        estimate++;
-        in_field = true;
-      }
-    } else {
-      in_field = false;
+     * counting spaces and quotation marks. */
+    if (isspace((int)string[0]) || string[0] == '"') {
+      estimate++;
     }
   }
 
   /* fields will be NULL-terminated */
-  fields = malloc((estimate + 1) * sizeof(*fields));
+  char **fields = malloc((estimate + 1) * sizeof(*fields));
   if (fields == NULL) {
     cmd_error(CMD_ERROR, err, "malloc failed.");
     return CMD_ERROR;

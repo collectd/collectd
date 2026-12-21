@@ -150,6 +150,13 @@ static struct {
         CMD_PARSE_ERROR,
         CMD_UNKNOWN,
     },
+    {
+        /* Two adjacent quoted strings are two fields. */
+        "GETVAL \"a\"\"b\"",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
 
     /* Valid LISTVAL commands. */
     {
