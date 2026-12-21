@@ -110,6 +110,12 @@ extern cdtime_t cdtime_mock;
 
 cdtime_t cdtime(void);
 
+/* parse_seconds parses a string holding a (fractional) number of seconds, such
+ * as an epoch time, into a cdtime_t. The number may be followed by white
+ * space. Returns EINVAL if the string is not a number and ERANGE if the result
+ * does not fit into a cdtime_t. */
+int parse_seconds(char const *s, cdtime_t *t);
+
 #define RFC3339_SIZE 26     /* 2006-01-02T15:04:05+00:00 */
 #define RFC3339NANO_SIZE 36 /* 2006-01-02T15:04:05.999999999+00:00 */
 
