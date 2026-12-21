@@ -248,6 +248,13 @@ static struct {
         CMD_UNKNOWN,
     },
     {
+        /* Time does not fit into cdtime_t. */
+        "PUTVAL myhost/magic/MAGIC 1e20:42",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
         "PUTVAL",
         NULL,
         CMD_PARSE_ERROR,
@@ -359,6 +366,22 @@ static struct {
         NULL,
         CMD_OK,
         CMD_PUTMETRIC,
+    },
+
+    /* Invalid PUTMETRIC commands. */
+    {
+        /* Time does not fit into cdtime_t. */
+        "PUTMETRIC with_time time=1e20 42",
+        NULL,
+        CMD_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
+        /* Interval does not fit into cdtime_t. */
+        "PUTMETRIC with_interval interval=1e20 42",
+        NULL,
+        CMD_ERROR,
+        CMD_UNKNOWN,
     },
 
     /* Invalid commands. */

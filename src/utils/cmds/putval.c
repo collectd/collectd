@@ -42,15 +42,9 @@ static int set_option(value_list_t *vl, char const *key, char const *value,
   }
 
   if (strcasecmp("interval", key) == 0) {
-    double tmp;
-    char *endptr;
-
-    endptr = NULL;
-    errno = 0;
-    tmp = strtod(value, &endptr);
-
-    if ((errno == 0) && (endptr != NULL) && (endptr != value) && (tmp > 0.0))
-      vl->interval = DOUBLE_TO_CDTIME_T(tmp);
+    cdtime_t interval = 0;
+    if ((parse_seconds(value, &interval) == 0) && (interval > 0))
+      vl->interval = interval;
   } else if (strncasecmp("meta:", key, 5) == 0) {
     char const *meta_key = key + 5;
 
