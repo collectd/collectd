@@ -131,6 +131,8 @@ cmd_status_t cmd_parse_putval(size_t argc, char **argv,
 
       assert(key != NULL);
       assert(value != NULL);
+
+      /* set_option may allocate `vl.meta`. */
       option_err = set_option(&vl, key, value, errhndl);
       if (option_err != CMD_OK && option_err != CMD_NO_OPTION) {
         result = option_err;
@@ -163,6 +165,15 @@ cmd_status_t cmd_parse_putval(size_t argc, char **argv,
       break;
     }
 
+    meta_data_t *cloned_meta = meta_data_clone(vl.meta);
+    if (cloned_meta == NULL && vl.meta != NULL) {
+      cmd_error(CMD_ERROR, errhndl, "meta_data_clone failed.");
+      result = CMD_ERROR;
+      vl.values_len = 0;
+      sfree(vl.values);
+      break;
+    }
+
     tmp = realloc(ret_putval->vl,
                   (ret_putval->vl_num + 1) * sizeof(*ret_putval->vl));
     if (tmp == NULL) {
@@ -171,18 +182,24 @@ cmd_status_t cmd_parse_putval(size_t argc, char **argv,
       result = CMD_ERROR;
       vl.values_len = 0;
       sfree(vl.values);
+      meta_data_destroy(cloned_meta);
       break;
     }
 
     ret_putval->vl = tmp;
     ret_putval->vl_num++;
     memcpy(&ret_putval->vl[ret_putval->vl_num - 1], &vl, sizeof(vl));
+    ret_putval->vl[ret_putval->vl_num - 1].meta = cloned_meta;
 
     /* pointer is now owned by ret_putval->vl[] */
     vl.values_len = 0;
     vl.values = NULL;
   } /* while (*buffer != 0) */
   /* Done parsing the options. */
+
+  /* vl.meta is allocated inside `set_options`. */
+  meta_data_destroy(vl.meta);
+  vl.meta = NULL;
 
   if (result != CMD_OK) {
     cmd_destroy_putval(ret_putval);
