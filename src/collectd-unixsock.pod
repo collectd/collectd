@@ -141,6 +141,41 @@ Example:
   -> | PUTVAL testhost/interface/if_octets-test0 interval=10 1179574444:123:456
   <- | 0 Success
 
+=item B<PUTMETRIC> I<Name> [I<OptionList>] I<Value>
+
+Submits a single metric called I<Name> to the daemon which will dispatch it to
+all its write-plugins. I<Value> is a number and is interpreted according to the
+B<type> option. Options may be given before or after the value; options that
+contain spaces must be quoted with double quotes.
+
+The currently defined B<Options> are:
+
+=over 4
+
+=item B<type=>I<Type>
+
+The type of the metric. One of B<GAUGE>, B<COUNTER>, B<COUNTER_FP>,
+B<UP_DOWN_COUNTER> or B<UP_DOWN_COUNTER_FP>.
+
+=item B<time=>I<seconds>
+
+The time at which the value was measured, as epoch in seconds. Fractional
+seconds are allowed.
+
+=item B<interval=>I<seconds>
+
+The interval in which the metric is being collected.
+
+=item B<label:>I<name>=I<value>
+
+Attaches the label I<name> with the value I<value> to the metric.
+
+=back
+
+Example:
+  -> | PUTMETRIC system.load type=GAUGE label:window="1m" 0.42
+  <- | 0 Success
+
 =item B<PUTNOTIF> [I<OptionList>] B<message=>I<Message>
 
 Submits a notification to the daemon which will then dispatch it to all plugins
