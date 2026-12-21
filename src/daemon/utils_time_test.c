@@ -161,9 +161,46 @@ DEF_TEST(ns_to_cdtime) {
   return 0;
 }
 
+DEF_TEST(parse_seconds) {
+  struct {
+    char const *s;
+    int want_err;
+    cdtime_t want;
+  } cases[] = {
+      {"0", 0, 0},
+      {"10", 0, 10737418240ULL},
+      {"1.5", 0, 1610612736ULL},
+      {"1436945549", 0, 1542908534771941376ULL},
+      {"10 trailing", 0, 10737418240ULL},
+      {"", EINVAL, 0},
+      {"invalid", EINVAL, 0},
+      {"10trailing", EINVAL, 0},
+      {"nan", EINVAL, 0},
+      {"-1", ERANGE, 0},
+      {"1e20", ERANGE, 0},
+      {"1e999", ERANGE, 0},
+      {"inf", ERANGE, 0},
+      /* 2^34 seconds is the first value that does not fit into cdtime_t. */
+      {"17179869184", ERANGE, 0},
+  };
+
+  for (size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++) {
+    printf("## Case %zu: \"%s\"\n", i, cases[i].s);
+
+    cdtime_t got = 0;
+    EXPECT_EQ_INT(cases[i].want_err, parse_seconds(cases[i].s, &got));
+    if (cases[i].want_err == 0) {
+      EXPECT_EQ_UINT64(cases[i].want, got);
+    }
+  }
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(conversion);
   RUN_TEST(ns_to_cdtime);
+  RUN_TEST(parse_seconds);
 
   END_TEST;
 }

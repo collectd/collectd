@@ -231,6 +231,13 @@ static struct {
         CMD_UNKNOWN,
     },
     {
+        /* Time does not fit into cdtime_t. */
+        "PUTVAL myhost/magic/MAGIC 1e20:42",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
         "PUTVAL",
         NULL,
         CMD_PARSE_ERROR,
