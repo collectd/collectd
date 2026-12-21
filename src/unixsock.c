@@ -33,6 +33,7 @@
 #include "utils/cmds/getthreshold.h"
 #include "utils/cmds/getval.h"
 #include "utils/cmds/listval.h"
+#include "utils/cmds/putmetric.h"
 #include "utils/cmds/putnotif.h"
 #include "utils/cmds/putval.h"
 
@@ -255,6 +256,8 @@ static void *us_handle_client(void *arg) {
       handle_getthreshold(fhout, buffer);
     } else if (strcasecmp(fields[0], "putval") == 0) {
       cmd_handle_putval(fhout, buffer);
+    } else if (strcasecmp(fields[0], "putmetric") == 0) {
+      cmd_handle_putmetric(fhout, buffer);
     } else if (strcasecmp(fields[0], "listval") == 0) {
       cmd_handle_listval(fhout, buffer);
     } else if (strcasecmp(fields[0], "putnotif") == 0) {
