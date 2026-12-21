@@ -350,7 +350,53 @@ DEF_TEST(parse) {
   return test_result;
 }
 
+typedef struct {
+  char message[256];
+} error_capture_t;
+
+static void error_capture_cb(void *ud,
+                             __attribute__((unused)) cmd_status_t status,
+                             const char *format, va_list ap) {
+  error_capture_t *capture = ud;
+  vsnprintf(capture->message, sizeof(capture->message), format, ap);
+}
+
+/* empty_quoted_string checks the contents of fields, which the status codes
+ * returned by cmd_parse() don't reveal. */
+DEF_TEST(empty_quoted_string) {
+  struct {
+    char *input;
+    char *want_error;
+  } cases[] = {
+      {
+          .input = "GETVAL \"\"",
+          .want_error = "Cannot parse identifier `'.",
+      },
+      {
+          .input = "GETVAL \"\" myhost/magic/MAGIC",
+          .want_error = "Garbage after identifier: `myhost/magic/MAGIC'.",
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].input);
+
+    char input[strlen(cases[i].input) + 1];
+    sstrncpy(input, cases[i].input, sizeof(input));
+
+    error_capture_t capture = {0};
+    cmd_error_handler_t err = {error_capture_cb, &capture};
+    cmd_t cmd = {0};
+    EXPECT_EQ_INT(CMD_PARSE_ERROR, cmd_parse(input, &cmd, NULL, &err));
+    EXPECT_EQ_STR(cases[i].want_error, capture.message);
+    cmd_destroy(&cmd);
+  }
+
+  return 0;
+}
+
 int main(int argc, char **argv) {
   RUN_TEST(parse);
+  RUN_TEST(empty_quoted_string);
   END_TEST;
 }
