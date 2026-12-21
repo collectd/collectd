@@ -86,6 +86,12 @@ static label_pair_t *label_set_lookup(label_set_t const *labels,
     return NULL;
   }
 
+  /* bsearch() must not be called with a NULL array, even if it is empty. */
+  if (labels->ptr == NULL) {
+    errno = ENOENT;
+    return NULL;
+  }
+
   struct {
     char const *name;
     char const *value;
