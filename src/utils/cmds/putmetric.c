@@ -58,23 +58,13 @@ static int set_option(metric_t *m, char const *key, char const *value,
       return CMD_ERROR;
     }
   } else if (strcasecmp("interval", key) == 0) {
-    errno = 0;
-    char *endptr = NULL;
-    double d = strtod(value, &endptr);
-
-    if ((errno != 0) || (endptr == NULL) || (*endptr != 0) || (d < 0)) {
+    if (parse_seconds(value, &m->interval) != 0) {
       return CMD_ERROR;
     }
-    m->interval = DOUBLE_TO_CDTIME_T(d);
   } else if (strcasecmp("time", key) == 0) {
-    errno = 0;
-    char *endptr = NULL;
-    double d = strtod(value, &endptr);
-
-    if ((errno != 0) || (endptr == NULL) || (*endptr != 0) || (d < 0)) {
+    if (parse_seconds(value, &m->time) != 0) {
       return CMD_ERROR;
     }
-    m->time = DOUBLE_TO_CDTIME_T(d);
   } else if (strncasecmp(label_prefix, key, strlen(label_prefix)) == 0) {
     char const *name = key + strlen(label_prefix);
     return metric_label_set(m, name, value) ? CMD_ERROR : CMD_OK;

@@ -473,20 +473,8 @@ int parse_values(char *buffer, value_list_t *vl, const data_set_t *ds) {
     if (vl->time == 0) {
       if (strcmp("N", ptr) == 0)
         vl->time = cdtime();
-      else {
-        char *endptr = NULL;
-        double tmp;
-
-        errno = 0;
-        tmp = strtod(ptr, &endptr);
-        if ((errno != 0)        /* Overflow */
-            || (endptr == ptr)  /* Invalid string */
-            || (endptr == NULL) /* This should not happen */
-            || (*endptr != 0))  /* Trailing chars */
-          return -1;
-
-        vl->time = DOUBLE_TO_CDTIME_T(tmp);
-      }
+      else if (parse_seconds(ptr, &vl->time) != 0)
+        return -1;
 
       continue;
     }

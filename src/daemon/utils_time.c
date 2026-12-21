@@ -201,6 +201,29 @@ int format_rfc3339_local(char *buffer, size_t buffer_size, cdtime_t t,
  Public functions
 ***********************************************************************/
 
+int parse_seconds(char const *s, cdtime_t *t) {
+  errno = 0;
+  char *endptr = NULL;
+  double d = strtod(s, &endptr);
+  if ((endptr == s) || ((*endptr != 0) && !isspace((int)*endptr))) {
+    return EINVAL;
+  }
+  if (errno != 0) {
+    return errno;
+  }
+  if (isnan(d)) {
+    return EINVAL;
+  }
+
+  /* Out-of-range values are undefined behavior when converted. */
+  if ((d < 0.0) || (d >= CDTIME_T_TO_DOUBLE(UINT64_MAX))) {
+    return ERANGE;
+  }
+
+  *t = DOUBLE_TO_CDTIME_T(d);
+  return 0;
+}
+
 int rfc3339(char *buffer, size_t buffer_size, cdtime_t t) /* {{{ */
 {
   if (buffer_size < RFC3339_SIZE)

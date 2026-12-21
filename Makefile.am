@@ -410,6 +410,7 @@ test_utils_message_parser_LDADD = libplugin_mock.la -lm
 test_utils_time_SOURCES = \
 	src/daemon/utils_time_test.c \
 	src/testing.h
+test_utils_time_LDADD = libplugin_mock.la
 
 test_utils_subst_SOURCES = \
 	src/daemon/utils_subst_test.c \
