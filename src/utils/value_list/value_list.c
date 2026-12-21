@@ -298,6 +298,7 @@ metric_t *parse_legacy_identifier(char const *s) {
 
   data_set_t const *ds = plugin_get_ds(vl.type);
   if (ds == NULL) {
+    free(data_source);
     errno = ENOENT;
     return NULL;
   }
