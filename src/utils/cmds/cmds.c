@@ -117,8 +117,13 @@ static cmd_status_t cmd_split(char *buffer, size_t *ret_len, char ***ret_fields,
         }
 
         /* end of quoted field */
-        if (!in_field) /* empty quoted string */
+        if (!in_field) {
+          /* Empty quoted string: NEW_FIELD() takes the current character as
+           * the field's first character, but there is none. End the field at
+           * the closing quotation mark instead of after it. */
           NEW_FIELD();
+          field = string;
+        }
         END_FIELD();
         in_quotes = false;
         continue;

@@ -593,8 +593,45 @@ DEF_TEST(flush_error) {
   return 0;
 }
 
+/* empty_quoted_string checks the contents of fields, which the status codes
+ * returned by cmd_parse() don't reveal. */
+DEF_TEST(empty_quoted_string) {
+  struct {
+    char *input;
+    char *want_error;
+  } cases[] = {
+      {
+          .input = "FLUSH \"\"",
+          .want_error = "ERROR[-2]: Invalid option string `'.",
+      },
+      {
+          .input = "GETVAL \"\" myhost/magic/MAGIC",
+          .want_error =
+              "ERROR[-2]: Garbage after identifier: `myhost/magic/MAGIC'.",
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].input);
+
+    char input[strlen(cases[i].input) + 1];
+    sstrncpy(input, cases[i].input, sizeof(input));
+
+    strbuf_t errbuf = STRBUF_CREATE;
+    cmd_error_handler_t err = {error_cb, &errbuf};
+    cmd_t cmd = {0};
+    EXPECT_EQ_INT(CMD_PARSE_ERROR, cmd_parse(input, &cmd, NULL, &err));
+    EXPECT_EQ_STR(cases[i].want_error, errbuf.ptr);
+    cmd_destroy(&cmd);
+    STRBUF_DESTROY(errbuf);
+  }
+
+  return 0;
+}
+
 int main(int argc, char **argv) {
   RUN_TEST(parse);
+  RUN_TEST(empty_quoted_string);
   RUN_TEST(flush_error);
   RUN_TEST(format_putmetric);
   END_TEST;
