@@ -96,6 +96,13 @@ static struct {
     },
     /* Invalid FLUSH commands. */
     {
+        /* A closing quotation mark must be followed by a space. */
+        "FLUSH plugin=\"a\"plugin=b",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
         /* Missing hostname; no default. */
         "FLUSH identifier=magic/MAGIC",
         NULL,
@@ -163,6 +170,27 @@ static struct {
     },
     {
         "GETVAL invalid",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
+        /* Unknown type with a data source. */
+        "GETVAL myhost/magic/unknown/value",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
+        /* A closing quotation mark must be followed by a space. */
+        "GETVAL \"\"\"\"",
+        NULL,
+        CMD_PARSE_ERROR,
+        CMD_UNKNOWN,
+    },
+    {
+        /* A closing quotation mark must be followed by a space. */
+        "GETVAL \"a\"\"b\"",
         NULL,
         CMD_PARSE_ERROR,
         CMD_UNKNOWN,

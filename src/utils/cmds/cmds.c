@@ -106,11 +106,16 @@ static cmd_status_t cmd_split(char *buffer, size_t *ret_len, char ***ret_fields,
         continue;
       }
     } else if (string[0] == '"') {
-      /* Note: Two consecutive quoted fields not separated by space are
-       * treated as different fields. This is the collectd 5.x behavior
-       * around splitting fields. */
-
       if (in_quotes) {
+        /* A closing quotation mark must end the field. Without this check,
+         * `""""` would be two fields, more than estimated above. */
+        if ((string[1] != '\0') && !isspace((int)string[1])) {
+          free(fields);
+          cmd_error(CMD_PARSE_ERROR, err,
+                    "Unexpected character after closing quotation mark.");
+          return CMD_PARSE_ERROR;
+        }
+
         /* end of quoted field */
         if (!in_field) /* empty quoted string */
           NEW_FIELD();
