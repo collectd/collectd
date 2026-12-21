@@ -1,4 +1,11 @@
 ## What's Changed
+* fix(amqp): Prevent stack overflow from broker-supplied body size. by @octo in https://github.com/collectd/collectd/pull/4571
+* fix(curl_json): Prevent stack exhaustion from long JSON keys and values. by @octo in https://github.com/collectd/collectd/pull/4582
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.13.2...collectd-5.13.3
+
+## What's Changed
 * ci(release): Configure `v5/main` as a maintenance branch. by @octo in https://github.com/collectd/collectd/pull/4545
 * fix: Reject path traversal in the csv plugin. by @octo in https://github.com/collectd/collectd/pull/4554
 * [v5.13] fix(curl_json): Prevent stack buffer overflow when building type instance. by @octo in https://github.com/collectd/collectd/pull/4556
