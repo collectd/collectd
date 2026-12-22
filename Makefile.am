@@ -1198,6 +1198,12 @@ if BUILD_PLUGIN_FILECOUNT
 pkglib_LTLIBRARIES += filecount.la
 filecount_la_SOURCES = src/filecount.c
 filecount_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_filecount_SOURCES = src/filecount_test.c
+test_plugin_filecount_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_filecount_LDADD = libplugin_mock.la
+check_PROGRAMS += test_plugin_filecount
+TESTS += test_plugin_filecount
 endif
 
 if BUILD_PLUGIN_FSCACHE
