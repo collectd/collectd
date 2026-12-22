@@ -40,6 +40,10 @@
 #define IOTDB_NONQUERY_PATH "/rest/table/v1/nonQuery"
 #define IOTDB_RESPONSE_MAX_BYTES ((size_t)1024 * 1024)
 #define IOTDB_TABLE_NAME_LEN 64
+#define IOTDB_CALLBACK_NAME_LEN (DATA_MAX_NAME_LEN + 16)
+
+static char **iotdb_configured_nodes;
+static size_t iotdb_configured_nodes_num;
 
 typedef enum {
   IOTDB_FIELD_DOUBLE,
@@ -70,6 +74,7 @@ typedef struct {
   iotdb_field_type_t field_type;
   bool created;
   bool warned_counter_clip;
+  uint64_t dropped_metrics;
   iotdb_row_t *rows;
   size_t rows_num;
   size_t rows_cap;
@@ -690,6 +695,34 @@ static int iotdb_build_insert_body(strbuf_t *body, iotdb_node_t *node,
   return strbuf_print(body, "]}");
 }
 
+static int iotdb_flush_table_locked(iotdb_node_t *node, iotdb_table_t *table) {
+  if (table->rows_num == 0)
+    return 0;
+
+  strbuf_t body = STRBUF_CREATE;
+  int status = iotdb_build_insert_body(&body, node, table);
+  if (status == 0) {
+    char errbuf[512] = {0};
+    status =
+        node->post(node, IOTDB_INSERT_PATH, body.ptr, errbuf, sizeof(errbuf));
+    if (status != 0)
+      ERROR("write_iotdb plugin: Writing %zu row(s) to table \"%s\" failed: %s",
+            table->rows_num, table->name, errbuf);
+  } else {
+    ERROR("write_iotdb plugin: Building request for table \"%s\" failed: %s",
+          table->name, STRERROR(status));
+  }
+
+  if (status == 0) {
+    size_t sent = table->rows_num;
+    iotdb_table_clear_rows(table);
+    node->buffered_rows -= sent;
+  }
+
+  STRBUF_DESTROY(body);
+  return status;
+}
+
 static int iotdb_flush_locked(iotdb_node_t *node, cdtime_t timeout) {
   if (node->buffered_rows == 0)
     return 0;
@@ -698,35 +731,14 @@ static int iotdb_flush_locked(iotdb_node_t *node, cdtime_t timeout) {
     return 0;
 
   int overall_status = 0;
-
   for (size_t i = 0; i < node->tables_num; i++) {
     iotdb_table_t *table = node->tables + i;
     if (table->rows_num == 0)
       continue;
 
-    strbuf_t body = STRBUF_CREATE;
-    int status = iotdb_build_insert_body(&body, node, table);
-    if (status == 0) {
-      char errbuf[512] = {0};
-      status =
-          node->post(node, IOTDB_INSERT_PATH, body.ptr, errbuf, sizeof(errbuf));
-      if (status != 0)
-        ERROR("write_iotdb plugin: Writing %zu row(s) to table \"%s\" failed: "
-              "%s",
-              table->rows_num, table->name, errbuf);
-    } else {
-      ERROR("write_iotdb plugin: Building request for table \"%s\" failed: %s",
-            table->name, STRERROR(status));
-    }
-
+    int status = iotdb_flush_table_locked(node, table);
     if (status != 0 && overall_status == 0)
       overall_status = status;
-
-    size_t dropped = table->rows_num;
-    iotdb_table_clear_rows(table);
-    node->buffered_rows -= dropped;
-
-    STRBUF_DESTROY(body);
   }
 
   node->buffer_init_time = cdtime();
@@ -770,8 +782,19 @@ static int iotdb_write_locked(iotdb_node_t *node, metric_family_t const *fam) {
   if (host == NULL)
     host = "";
 
+  bool blocked = false;
+  size_t dropped = 0;
+  int last_status = 0;
+
+  if (table->rows_num >= node->batch_size) {
+    last_status = iotdb_flush_table_locked(node, table);
+    if (last_status != 0)
+      blocked = true;
+  }
+
   for (size_t i = 0; i < fam->metric.num; i++) {
     metric_t const *m = fam->metric.ptr + i;
+
     iotdb_row_t row = {
         .timestamp = iotdb_timestamp(m->time, node->time_precision),
     };
@@ -812,6 +835,11 @@ static int iotdb_write_locked(iotdb_node_t *node, metric_family_t const *fam) {
       continue;
     }
 
+    if (blocked) {
+      dropped++;
+      continue;
+    }
+
     strbuf_t labels = STRBUF_CREATE;
     status = iotdb_format_labels(&labels, m->label, NULL);
     if (status != 0) {
@@ -843,16 +871,22 @@ static int iotdb_write_locked(iotdb_node_t *node, metric_family_t const *fam) {
     node->buffered_rows++;
 
     if (table->rows_num >= node->batch_size) {
-      status = iotdb_flush_locked(node, 0);
-      if (status != 0) {
-        STRBUF_DESTROY(resource);
-        return status;
-      }
+      last_status = iotdb_flush_table_locked(node, table);
+      if (last_status != 0)
+        blocked = true;
     }
   }
 
+  if (dropped > 0) {
+    table->dropped_metrics += dropped;
+    WARNING("write_iotdb plugin: Dropped %zu new metric(s) for table \"%s\" "
+            "because its buffered batch of %zu row(s) is awaiting a successful "
+            "retry; %" PRIu64 " metric(s) dropped in total.",
+            dropped, table->name, table->rows_num, table->dropped_metrics);
+  }
+
   STRBUF_DESTROY(resource);
-  return 0;
+  return last_status;
 }
 
 static int iotdb_write(metric_family_t const *fam, user_data_t *user_data) {
@@ -927,7 +961,110 @@ static void iotdb_node_free(void *data) {
   iotdb_node_destroy(node);
 }
 
-static int iotdb_config_node(oconfig_item_t *ci) {
+static int iotdb_callback_name(char *buffer, size_t buffer_size,
+                               char const *node_name) {
+  int written = ssnprintf(buffer, buffer_size, "write_iotdb/%s", node_name);
+  if (written < 0 || (size_t)written >= buffer_size)
+    return ENOBUFS;
+  return 0;
+}
+
+static void iotdb_unregister_callbacks(char const *callback_name) {
+  int status = plugin_unregister_flush(callback_name);
+  if (status != 0) {
+    DEBUG("write_iotdb plugin: plugin_unregister_flush(\"%s\") returned %d.",
+          callback_name, status);
+  }
+
+  status = plugin_unregister_write(callback_name);
+  if (status != 0) {
+    DEBUG("write_iotdb plugin: plugin_unregister_write(\"%s\") returned %d.",
+          callback_name, status);
+  }
+}
+
+static bool iotdb_registry_contains(char const *name) {
+  for (size_t i = 0; i < iotdb_configured_nodes_num; i++) {
+    if (strcasecmp(iotdb_configured_nodes[i], name) == 0)
+      return true;
+  }
+
+  return false;
+}
+
+static int iotdb_registry_add(char const *name) {
+  if (iotdb_registry_contains(name))
+    return EEXIST;
+
+  char **tmp = realloc(iotdb_configured_nodes,
+                       sizeof(*tmp) * (iotdb_configured_nodes_num + 1));
+  if (tmp == NULL)
+    return ENOMEM;
+  iotdb_configured_nodes = tmp;
+
+  iotdb_configured_nodes[iotdb_configured_nodes_num] = sstrdup(name);
+  if (iotdb_configured_nodes[iotdb_configured_nodes_num] == NULL)
+    return ENOMEM;
+  iotdb_configured_nodes_num++;
+  return 0;
+}
+
+static void iotdb_registry_clear(void) {
+  for (size_t i = 0; i < iotdb_configured_nodes_num; i++)
+    sfree(iotdb_configured_nodes[i]);
+  sfree(iotdb_configured_nodes);
+  iotdb_configured_nodes_num = 0;
+}
+
+static void iotdb_unregister_all_nodes(void) {
+  for (size_t i = 0; i < iotdb_configured_nodes_num; i++) {
+    char callback_name[IOTDB_CALLBACK_NAME_LEN];
+    int status = iotdb_callback_name(callback_name, sizeof(callback_name),
+                                     iotdb_configured_nodes[i]);
+    if (status != 0) {
+      ERROR("write_iotdb plugin: Building callback name for Node \"%s\" "
+            "failed: %s",
+            iotdb_configured_nodes[i], STRERROR(status));
+      continue;
+    }
+    iotdb_unregister_callbacks(callback_name);
+  }
+
+  iotdb_registry_clear();
+}
+
+static int iotdb_register_node(iotdb_node_t *node, char const *callback_name) {
+  node->reference_count = 1; /* Reference held by the config callback. */
+  user_data_t user_data = {
+      .data = node,
+      .free_func = iotdb_node_free,
+  };
+
+  node->reference_count++;
+  int status = plugin_register_write(callback_name, iotdb_write, &user_data);
+  if (status != 0) {
+    ERROR("write_iotdb plugin: plugin_register_write failed: %s",
+          STRERROR(status));
+    iotdb_node_free(node);
+    return status;
+  }
+
+  node->reference_count++;
+  status = plugin_register_flush(callback_name, iotdb_flush, &user_data);
+  if (status != 0) {
+    ERROR("write_iotdb plugin: plugin_register_flush failed: %s",
+          STRERROR(status));
+    iotdb_unregister_callbacks(callback_name);
+    iotdb_node_free(node);
+    return status;
+  }
+
+  /* The registrations now hold all remaining references. */
+  iotdb_node_free(node);
+  return 0;
+}
+
+static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
   iotdb_node_t *node = calloc(1, sizeof(*node));
   if (node == NULL)
     return ENOMEM;
@@ -936,19 +1073,19 @@ static int iotdb_config_node(oconfig_item_t *ci) {
   node->verify_host = true;
   node->create_tables = true;
   node->batch_size = IOTDB_DEFAULT_BATCH_SIZE;
-  node->reference_count = 1;
   if (pthread_mutex_init(&node->lock, NULL) != 0) {
     sfree(node);
     return ENOMEM;
   }
 
-  int status = cf_util_get_string_buffer(ci, node->name, sizeof(node->name));
-  if (status != 0 || node->name[0] == '\0') {
-    if (status == 0)
-      ERROR("write_iotdb plugin: Node name must not be empty.");
+  sstrncpy(node->name, name, sizeof(node->name));
+  if (node->name[0] == '\0') {
+    ERROR("write_iotdb plugin: Node name must not be empty.");
     iotdb_node_destroy(node);
-    return (status != 0) ? status : EINVAL;
+    return EINVAL;
   }
+
+  int status = 0;
 
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
@@ -1055,44 +1192,64 @@ static int iotdb_config_node(oconfig_item_t *ci) {
   ctx.flush_interval = plugin_get_interval();
   plugin_set_ctx(ctx);
 
-  strbuf_t callback_name = STRBUF_CREATE;
-  if (strbuf_printf(&callback_name, "write_iotdb/%s", node->name) != 0) {
-    STRBUF_DESTROY(callback_name);
+  char callback_name[IOTDB_CALLBACK_NAME_LEN];
+  status =
+      iotdb_callback_name(callback_name, sizeof(callback_name), node->name);
+  if (status != 0) {
     iotdb_node_destroy(node);
-    return ENOMEM;
+    return status;
   }
 
-  node->reference_count = 2;
-  user_data_t user_data = {
-      .data = node,
-      .free_func = iotdb_node_free,
-  };
-
-  status = plugin_register_write(callback_name.ptr, iotdb_write, &user_data);
-  if (status != 0)
-    WARNING("write_iotdb plugin: plugin_register_write failed: %s",
-            STRERROR(status));
-
-  status = plugin_register_flush(callback_name.ptr, iotdb_flush, &user_data);
-  if (status != 0)
-    WARNING("write_iotdb plugin: plugin_register_flush failed: %s",
-            STRERROR(status));
-
-  STRBUF_DESTROY(callback_name);
-  return 0;
+  return iotdb_register_node(node, callback_name);
 }
 
 static int iotdb_config(oconfig_item_t *ci) {
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
 
-    if (strcasecmp("Node", child->key) == 0)
-      (void)iotdb_config_node(child);
-    else
+    if (strcasecmp("Node", child->key) == 0) {
+      char node_name[DATA_MAX_NAME_LEN];
+      int status =
+          cf_util_get_string_buffer(child, node_name, sizeof(node_name));
+      if (status != 0 || node_name[0] == '\0') {
+        if (status == 0)
+          ERROR("write_iotdb plugin: Node name must not be empty.");
+        iotdb_unregister_all_nodes();
+        return (status != 0) ? status : EINVAL;
+      }
+
+      if (iotdb_registry_contains(node_name)) {
+        ERROR("write_iotdb plugin: Duplicate Node name \"%s\".", node_name);
+        iotdb_unregister_all_nodes();
+        return EEXIST;
+      }
+
+      status = iotdb_config_node(child, node_name);
+      if (status != 0) {
+        iotdb_unregister_all_nodes();
+        return status;
+      }
+
+      status = iotdb_registry_add(node_name);
+      if (status != 0) {
+        char callback_name[IOTDB_CALLBACK_NAME_LEN];
+        if (iotdb_callback_name(callback_name, sizeof(callback_name),
+                                node_name) == 0)
+          iotdb_unregister_callbacks(callback_name);
+        iotdb_unregister_all_nodes();
+        return status;
+      }
+    } else {
       WARNING("write_iotdb plugin: Ignoring unknown config option \"%s\".",
               child->key);
+    }
   }
 
+  return 0;
+}
+
+static int iotdb_shutdown(void) {
+  iotdb_registry_clear();
   return 0;
 }
 
@@ -1110,4 +1267,5 @@ static int iotdb_init(void) {
 void module_register(void) {
   plugin_register_complex_config("write_iotdb", iotdb_config);
   plugin_register_init("write_iotdb", iotdb_init);
+  plugin_register_shutdown("write_iotdb", iotdb_shutdown);
 }

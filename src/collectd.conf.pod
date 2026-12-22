@@ -11698,17 +11698,21 @@ resource attributes.
 =item C<labels> (C<STRING TAG>): A JSON object containing the metric labels.
 
 =item C<value> (C<DOUBLE FIELD> or C<INT64 FIELD>): The metric value.
-C<COUNTER> and C<UP_DOWN> metrics use C<INT64>; all other metric types use
-C<DOUBLE>.
+C<COUNTER> and C<UP_DOWN> metrics use C<INT64>; C<GAUGE>, C<COUNTER_FP>, and
+C<UP_DOWN_FP> use C<DOUBLE>. C<UNTYPED> metrics are rejected. Counter values
+above the C<INT64> range are clamped to C<INT64_MAX> and logged once per table.
 
 =back
 
 The values are written using the REST API's batch write interface. Data is
 buffered per table and sent when the buffer reaches B<BatchSize> rows or on
-the next flush. The flush interval is the collectd interval.
+the next flush. If a request fails, its rows stay buffered and are retried by
+the next flush. While a table's buffer is full and its retry keeps failing,
+new metrics for that table are dropped until a retry succeeds. Such drops are
+counted per table and logged. The flush interval is the collectd interval.
 
 Multiple B<Node> blocks may be configured to send the same metrics to more
-than one IoTDB instance.
+than one IoTDB instance. Each B<Node> name must be unique.
 
 Within each B<Node> block, the following options are available:
 
@@ -11764,8 +11768,9 @@ exist and the account has no DDL permission.
 
 =item B<BatchSize> I<Rows>
 
-Maximum number of rows buffered per table before writing them to IoTDB.
-Defaults to C<1024>.
+Maximum number of rows buffered per table before writing them to IoTDB and
+the maximum number of rows kept while a failed write is being retried. Defaults
+to C<1024>.
 
 =item B<TimestampPrecision> B<ms>|B<us>|B<ns>
 

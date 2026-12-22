@@ -26,24 +26,132 @@
 
 #include "testing.h"
 
+#include "daemon/plugin.h"
+#include "utils/common/common.h"
+
+static int fake_plugin_register_write(char const *name, plugin_write_cb cb,
+                                      user_data_t const *user_data);
+static int fake_plugin_register_flush(char const *name, plugin_flush_cb cb,
+                                      user_data_t const *user_data);
+static int fake_plugin_unregister_write(char const *name);
+static int fake_plugin_unregister_flush(char const *name);
+
+#define plugin_register_write fake_plugin_register_write
+#define plugin_register_flush fake_plugin_register_flush
+#define plugin_unregister_write fake_plugin_unregister_write
+#define plugin_unregister_flush fake_plugin_unregister_flush
+
 #include "write_iotdb.c" /* sic */
 
-#define MAX_REQUESTS 16
+#define MAX_REQUESTS 32
+#define MAX_FAKE_CALLBACKS 8
 
 typedef struct {
   char path[128];
   char *body;
 } captured_request_t;
 
+typedef struct {
+  bool used;
+  char name[IOTDB_CALLBACK_NAME_LEN];
+  user_data_t user_data;
+} fake_callback_t;
+
 static captured_request_t captured_requests[MAX_REQUESTS];
 static size_t captured_requests_num;
 static int fake_post_status;
+static char fake_fail_table[IOTDB_CALLBACK_NAME_LEN];
+static fake_callback_t fake_write_callbacks[MAX_FAKE_CALLBACKS];
+static fake_callback_t fake_flush_callbacks[MAX_FAKE_CALLBACKS];
+static int fake_register_write_status;
+static int fake_register_flush_status;
 
 static void reset_requests(void) {
   for (size_t i = 0; i < captured_requests_num; i++)
     sfree(captured_requests[i].body);
   captured_requests_num = 0;
   fake_post_status = 0;
+  memset(fake_fail_table, 0, sizeof(fake_fail_table));
+}
+
+static size_t active_fake_callbacks(fake_callback_t const *callbacks) {
+  size_t active = 0;
+  for (size_t i = 0; i < MAX_FAKE_CALLBACKS; i++) {
+    if (callbacks[i].used)
+      active++;
+  }
+  return active;
+}
+
+static int store_fake_callback(fake_callback_t *callbacks, char const *name,
+                               user_data_t const *user_data) {
+  for (size_t i = 0; i < MAX_FAKE_CALLBACKS; i++) {
+    if (callbacks[i].used)
+      continue;
+    sstrncpy(callbacks[i].name, name, sizeof(callbacks[i].name));
+    callbacks[i].user_data = *user_data;
+    callbacks[i].used = true;
+    return 0;
+  }
+  return ENOSPC;
+}
+
+static int remove_fake_callback(fake_callback_t *callbacks, char const *name) {
+  for (size_t i = 0; i < MAX_FAKE_CALLBACKS; i++) {
+    if (!callbacks[i].used || strcmp(callbacks[i].name, name) != 0)
+      continue;
+
+    user_data_t user_data = callbacks[i].user_data;
+    memset(callbacks + i, 0, sizeof(callbacks[i]));
+    if (user_data.free_func != NULL)
+      user_data.free_func(user_data.data);
+    return 0;
+  }
+  return ENOENT;
+}
+
+static int fake_plugin_register_write(char const *name, plugin_write_cb cb,
+                                      user_data_t const *user_data) {
+  (void)cb;
+  if (fake_register_write_status != 0) {
+    if (user_data != NULL && user_data->free_func != NULL)
+      user_data->free_func(user_data->data);
+    return fake_register_write_status;
+  }
+  return store_fake_callback(fake_write_callbacks, name, user_data);
+}
+
+static int fake_plugin_register_flush(char const *name, plugin_flush_cb cb,
+                                      user_data_t const *user_data) {
+  (void)cb;
+  int status = store_fake_callback(fake_flush_callbacks, name, user_data);
+  if (status != 0)
+    return status;
+
+  /* Simulate a failure after the callback has been registered, e.g. when
+   * creating the periodic flush reader fails. */
+  return fake_register_flush_status;
+}
+
+static int fake_plugin_unregister_write(char const *name) {
+  return remove_fake_callback(fake_write_callbacks, name);
+}
+
+static int fake_plugin_unregister_flush(char const *name) {
+  return remove_fake_callback(fake_flush_callbacks, name);
+}
+
+static void reset_fake_registrations(void) {
+  memset(fake_write_callbacks, 0, sizeof(fake_write_callbacks));
+  memset(fake_flush_callbacks, 0, sizeof(fake_flush_callbacks));
+  fake_register_write_status = 0;
+  fake_register_flush_status = 0;
+}
+
+static void reset_config_test_state(void) {
+  iotdb_unregister_all_nodes();
+  reset_fake_registrations();
+  reset_requests();
 }
 
 static int fake_post(iotdb_node_t *node, char const *path, char const *body,
@@ -63,10 +171,15 @@ static int fake_post(iotdb_node_t *node, char const *path, char const *body,
     return ENOMEM;
   captured_requests_num++;
 
-  if (fake_post_status != 0) {
+  int status = fake_post_status;
+  if (status == 0 && fake_fail_table[0] != '\0' &&
+      strstr(body, fake_fail_table) != NULL)
+    status = EIO;
+
+  if (status != 0) {
     if (errbuf_size > 0)
       ssnprintf(errbuf, errbuf_size, "fake post error");
-    return fake_post_status;
+    return status;
   }
 
   return 0;
@@ -101,6 +214,47 @@ static iotdb_node_t *make_node(bool create_tables, size_t batch_size) {
   }
 
   return node;
+}
+
+static int config_single_node(char const *name) {
+  oconfig_value_t name_value = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = (char *)name,
+  };
+  oconfig_value_t url_value = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "http://127.0.0.1:18080",
+  };
+  oconfig_value_t database_value = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "collectd",
+  };
+  oconfig_value_t precision_value = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "ms",
+  };
+  oconfig_item_t children[] = {
+      {.key = "URL", .values = &url_value, .values_num = 1},
+      {.key = "Database", .values = &database_value, .values_num = 1},
+      {.key = "TimestampPrecision",
+       .values = &precision_value,
+       .values_num = 1},
+  };
+  oconfig_item_t node = {
+      .key = "Node",
+      .values = &name_value,
+      .values_num = 1,
+      .children = children,
+      .children_num = STATIC_ARRAY_SIZE(children),
+  };
+  oconfig_item_t root_children[] = {node};
+  oconfig_item_t root = {
+      .key = "Plugin",
+      .children = root_children,
+      .children_num = STATIC_ARRAY_SIZE(root_children),
+  };
+
+  return iotdb_config(&root);
 }
 
 DEF_TEST(format_table_name) {
@@ -413,6 +567,249 @@ DEF_TEST(batch_flush_and_counter_clip) {
   return 0;
 }
 
+DEF_TEST(retry_failed_batch) {
+  iotdb_node_t *node =
+      make_node(/* create_tables = */ false, /* batch_size = */ 1);
+  CHECK_NOT_NULL(node);
+
+  metric_t metric = {
+      .value = {.gauge = 12.5},
+      .time = TIME_T_TO_CDTIME_T(100),
+  };
+  metric_family_t family = {
+      .name = "unit.retry",
+      .type = METRIC_TYPE_GAUGE,
+      .metric =
+          {
+              .ptr = &metric,
+              .num = 1,
+          },
+  };
+  metric.family = &family;
+
+  user_data_t user_data = {
+      .data = node,
+  };
+
+  fake_post_status = EIO;
+  EXPECT_EQ_INT(EIO, iotdb_write(&family, &user_data));
+  EXPECT_EQ_UINT64(1, captured_requests_num);
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+  EXPECT_EQ_UINT64(1, node->tables[0].rows_num);
+
+  /* A failed retry must not append another copy of the metric or grow the
+   * buffer past BatchSize; the new metric is dropped and counted. */
+  EXPECT_EQ_INT(EIO, iotdb_write(&family, &user_data));
+  EXPECT_EQ_UINT64(2, captured_requests_num);
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+  EXPECT_EQ_UINT64(1, node->tables[0].rows_num);
+  EXPECT_EQ_UINT64(1, node->tables[0].dropped_metrics);
+
+  fake_post_status = 0;
+  CHECK_ZERO(iotdb_flush(0, NULL, &user_data));
+  EXPECT_EQ_UINT64(3, captured_requests_num);
+  EXPECT_EQ_UINT64(0, node->buffered_rows);
+  EXPECT_EQ_UINT64(0, node->tables[0].rows_num);
+  EXPECT_EQ_UINT64(1, node->tables[0].dropped_metrics);
+
+  iotdb_node_free(node);
+  reset_requests();
+
+  return 0;
+}
+
+DEF_TEST(config_duplicate_node_name) {
+  reset_config_test_state();
+
+  CHECK_ZERO(config_single_node("node-a"));
+  EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_write_callbacks));
+  EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_flush_callbacks));
+
+  EXPECT_EQ_INT(EEXIST, config_single_node("NODE-A"));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(config_flush_registration_failure) {
+  reset_config_test_state();
+
+  fake_register_flush_status = EIO;
+  EXPECT_EQ_INT(EIO, config_single_node("node-flush"));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(config_rollback_on_node_error) {
+  reset_config_test_state();
+
+  oconfig_value_t first_name = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "node-one",
+  };
+  oconfig_value_t first_url = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "http://127.0.0.1:18080",
+  };
+  oconfig_value_t first_database = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "collectd",
+  };
+  oconfig_value_t first_precision = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "ms",
+  };
+  oconfig_item_t first_children[] = {
+      {.key = "URL", .values = &first_url, .values_num = 1},
+      {.key = "Database", .values = &first_database, .values_num = 1},
+      {.key = "TimestampPrecision",
+       .values = &first_precision,
+       .values_num = 1},
+  };
+  oconfig_item_t first_node = {
+      .key = "Node",
+      .values = &first_name,
+      .values_num = 1,
+      .children = first_children,
+      .children_num = STATIC_ARRAY_SIZE(first_children),
+  };
+
+  oconfig_value_t second_name = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "node-two",
+  };
+  oconfig_value_t second_database = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "collectd",
+  };
+  oconfig_value_t second_precision = {
+      .type = OCONFIG_TYPE_STRING,
+      .value.string = "ms",
+  };
+  oconfig_item_t second_children[] = {
+      {.key = "Database", .values = &second_database, .values_num = 1},
+      {.key = "TimestampPrecision",
+       .values = &second_precision,
+       .values_num = 1},
+  };
+  oconfig_item_t second_node = {
+      .key = "Node",
+      .values = &second_name,
+      .values_num = 1,
+      .children = second_children,
+      .children_num = STATIC_ARRAY_SIZE(second_children),
+  };
+
+  oconfig_item_t root_children[] = {first_node, second_node};
+  oconfig_item_t root = {
+      .key = "Plugin",
+      .children = root_children,
+      .children_num = STATIC_ARRAY_SIZE(root_children),
+  };
+
+  EXPECT_EQ_INT(EINVAL, iotdb_config(&root));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(flush_only_current_table) {
+  reset_config_test_state();
+
+  iotdb_node_t *node =
+      make_node(/* create_tables = */ false, /* batch_size = */ 1);
+  CHECK_NOT_NULL(node);
+
+  strbuf_t table_a = STRBUF_CREATE;
+  strbuf_t table_b = STRBUF_CREATE;
+  CHECK_ZERO(iotdb_format_table_name(&table_a, "collectd_", "unit.a"));
+  CHECK_ZERO(iotdb_format_table_name(&table_b, "collectd_", "unit.b"));
+
+  metric_t metric_a = {
+      .value = {.gauge = 1.5},
+      .time = TIME_T_TO_CDTIME_T(100),
+  };
+  metric_family_t family_a = {
+      .name = "unit.a",
+      .type = METRIC_TYPE_GAUGE,
+      .metric =
+          {
+              .ptr = &metric_a,
+              .num = 1,
+          },
+  };
+  metric_a.family = &family_a;
+
+  metric_t metric_b = {
+      .value = {.gauge = 10.5},
+      .time = TIME_T_TO_CDTIME_T(102),
+  };
+  metric_family_t family_b = {
+      .name = "unit.b",
+      .type = METRIC_TYPE_GAUGE,
+      .metric =
+          {
+              .ptr = &metric_b,
+              .num = 1,
+          },
+  };
+  metric_b.family = &family_b;
+
+  user_data_t user_data = {
+      .data = node,
+  };
+
+  sstrncpy(fake_fail_table, table_a.ptr, sizeof(fake_fail_table));
+  EXPECT_EQ_INT(EIO, iotdb_write(&family_a, &user_data));
+  EXPECT_EQ_UINT64(1, captured_requests_num);
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+
+  sstrncpy(fake_fail_table, table_b.ptr, sizeof(fake_fail_table));
+  EXPECT_EQ_INT(EIO, iotdb_write(&family_b, &user_data));
+  EXPECT_EQ_UINT64(2, captured_requests_num);
+  EXPECT_EQ_UINT64(2, node->buffered_rows);
+
+  /* Table A succeeds while table B still has a failed batch. The write for
+   * table A must not be blocked by table B's retry. */
+  metric_a.value.gauge = 2.5;
+  metric_a.time = TIME_T_TO_CDTIME_T(101);
+  CHECK_ZERO(iotdb_write(&family_a, &user_data));
+
+  EXPECT_EQ_UINT64(4, captured_requests_num);
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+  iotdb_table_t *table = iotdb_find_table(node, table_a.ptr);
+  CHECK_NOT_NULL(table);
+  EXPECT_EQ_UINT64(0, table->rows_num);
+  table = iotdb_find_table(node, table_b.ptr);
+  CHECK_NOT_NULL(table);
+  EXPECT_EQ_UINT64(1, table->rows_num);
+  CHECK_NOT_NULL(captured_requests[3].body);
+  OK1(strstr(captured_requests[3].body, table_a.ptr) != NULL,
+      "last request targets table A");
+  OK1(strstr(captured_requests[3].body, "2.5") != NULL,
+      "current metric was retained");
+
+  fake_fail_table[0] = '\0';
+  CHECK_ZERO(iotdb_flush(0, NULL, &user_data));
+  EXPECT_EQ_UINT64(0, node->buffered_rows);
+
+  iotdb_node_free(node);
+  reset_config_test_state();
+  STRBUF_DESTROY(table_a);
+  STRBUF_DESTROY(table_b);
+  return 0;
+}
+
 DEF_TEST(skip_non_finite_values) {
   iotdb_node_t *node = make_node(/* create_tables = */ false, 1024);
   CHECK_NOT_NULL(node);
@@ -447,7 +844,7 @@ DEF_TEST(skip_non_finite_values) {
 }
 
 int main(void) {
-  reset_requests();
+  reset_config_test_state();
 
   RUN_TEST(format_table_name);
   RUN_TEST(json_string);
@@ -457,6 +854,11 @@ int main(void) {
   RUN_TEST(response_code);
   RUN_TEST(write_and_flush);
   RUN_TEST(batch_flush_and_counter_clip);
+  RUN_TEST(retry_failed_batch);
+  RUN_TEST(config_duplicate_node_name);
+  RUN_TEST(config_flush_registration_failure);
+  RUN_TEST(config_rollback_on_node_error);
+  RUN_TEST(flush_only_current_table);
   RUN_TEST(skip_non_finite_values);
 
   END_TEST;
