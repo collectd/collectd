@@ -858,8 +858,7 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
 
   /* Use the path as it is if it exists. wordexp() would split it at white space
    * and fail if it contains special characters, such as parentheses. */
-  struct stat path_stat;
-  bool path_exists = (stat(path, &path_stat) == 0);
+  bool path_exists = (stat(path, &(struct stat){0}) == 0);
 
   if (!path_exists) {
     status = wordexp(path, &we, WRDE_NOCMD);
