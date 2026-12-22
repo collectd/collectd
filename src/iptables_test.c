@@ -248,10 +248,37 @@ DEF_TEST(config) {
   return 0;
 }
 
+DEF_TEST(invalid_comment) {
+  union {
+    struct ipt_entry entry;
+    char buffer[sizeof(struct ipt_entry) + MATCH_SIZE];
+  } rule = {0};
+  rule.entry.target_offset = sizeof(rule);
+  struct xt_entry_match *match = (void *)rule.entry.elems;
+  init_match(match, "latin1 \xe4");
+
+  ip_chain_t chain = {
+      .ip_version = IPV4,
+      .table = "filter",
+      .chain = "INPUT",
+      .rule_type = RTYPE_COMMENT_ALL,
+  };
+
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  EXPECT_EQ_INT(0, submit_match(match, &rule.entry, &chain, 1, fams));
+  EXPECT_EQ_INT(0, fams[FAM_IO].metric.num);
+  EXPECT_EQ_INT(0, fams[FAM_PACKETS].metric.num);
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(config);
   RUN_TEST(submit_match);
   RUN_TEST(submit6_match);
+  RUN_TEST(invalid_comment);
 
   END_TEST;
 }

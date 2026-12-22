@@ -292,7 +292,8 @@ static int iptables_config(oconfig_item_t *ci) {
 
 /* append_rule adds the counters of one rule to fams. The rule is identified by
  * its number if the chain is configured with one, and by its comment otherwise.
- * A configured name is added as an additional label. */
+ * A configured name is added as an additional label. A rule whose comment is
+ * not a valid label value is logged and skipped. */
 static void append_rule(metric_family_t *fams, ip_chain_t const *chain,
                         char const *comment, uint64_t bytes, uint64_t packets) {
   metric_t m = {0};
@@ -306,7 +307,14 @@ static void append_rule(metric_family_t *fams, ip_chain_t const *chain,
     ssnprintf(num, sizeof(num), "%d", chain->rule.num);
     metric_label_set(&m, "iptables.rule.number", num);
   } else {
-    metric_label_set(&m, "iptables.rule.comment", comment);
+    int status = metric_label_set(&m, "iptables.rule.comment", comment);
+    if (status != 0) {
+      ERROR("iptables plugin: Invalid rule comment in table \"%s\", chain "
+            "\"%s\": %s",
+            chain->table, chain->chain, STRERROR(status));
+      metric_reset(&m);
+      return;
+    }
   }
 
   if (chain->name != NULL) {
