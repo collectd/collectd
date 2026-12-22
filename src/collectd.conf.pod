@@ -191,6 +191,9 @@ use statements like the following:
 
   Include "/etc/collectd.d/*.conf"
 
+If a file or directory named exactly I<Path> exists, it is used without any
+expansion, so white space in its name does not need to be escaped.
+
 Starting with version 5.3, this may also be a block in which further options
 affecting the behavior of B<Include> may be specified. The following option is
 currently allowed:
