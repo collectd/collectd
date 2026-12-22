@@ -157,17 +157,17 @@ struct nlreq {
 #endif
 
 static const char *tcp_state[] = {"", /* 0 */
-                                  "ESTABLISHED",
-                                  "SYN_SENT",
-                                  "SYN_RECV",
-                                  "FIN_WAIT1",
-                                  "FIN_WAIT2",
-                                  "TIME_WAIT",
-                                  "CLOSED",
-                                  "CLOSE_WAIT",
-                                  "LAST_ACK",
-                                  "LISTEN", /* 10 */
-                                  "CLOSING"};
+                                  "established",
+                                  "syn_sent",
+                                  "syn_received",
+                                  "fin_wait_1",
+                                  "fin_wait_2",
+                                  "time_wait",
+                                  "closed",
+                                  "close_wait",
+                                  "last_ack",
+                                  "listen", /* 10 */
+                                  "closing"};
 
 #define TCP_STATE_LISTEN 10
 #define TCP_STATE_MIN 1
@@ -175,10 +175,10 @@ static const char *tcp_state[] = {"", /* 0 */
 /* #endif KERNEL_LINUX */
 
 #elif HAVE_SYSCTLBYNAME
-static const char *tcp_state[] = {"CLOSED",    "LISTEN",      "SYN_SENT",
-                                  "SYN_RECV",  "ESTABLISHED", "CLOSE_WAIT",
-                                  "FIN_WAIT1", "CLOSING",     "LAST_ACK",
-                                  "FIN_WAIT2", "TIME_WAIT"};
+static const char *tcp_state[] = {"closed",       "listen",      "syn_sent",
+                                  "syn_received", "established", "close_wait",
+                                  "fin_wait_1",   "closing",     "last_ack",
+                                  "fin_wait_2",   "time_wait"};
 
 #define TCP_STATE_LISTEN 1
 #define TCP_STATE_MIN 0
@@ -186,10 +186,10 @@ static const char *tcp_state[] = {"CLOSED",    "LISTEN",      "SYN_SENT",
 /* #endif HAVE_SYSCTLBYNAME */
 
 #elif HAVE_KVM_GETFILES
-static const char *tcp_state[] = {"CLOSED",    "LISTEN",      "SYN_SENT",
-                                  "SYN_RECV",  "ESTABLISHED", "CLOSE_WAIT",
-                                  "FIN_WAIT1", "CLOSING",     "LAST_ACK",
-                                  "FIN_WAIT2", "TIME_WAIT"};
+static const char *tcp_state[] = {"closed",       "listen",      "syn_sent",
+                                  "syn_received", "established", "close_wait",
+                                  "fin_wait_1",   "closing",     "last_ack",
+                                  "fin_wait_2",   "time_wait"};
 
 #define TCP_STATE_LISTEN 1
 #define TCP_STATE_MIN 0
@@ -199,10 +199,10 @@ static kvm_t *kvmd;
 /* #endif HAVE_KVM_GETFILES */
 
 #elif HAVE_LIBKVM_NLIST
-static const char *tcp_state[] = {"CLOSED",    "LISTEN",      "SYN_SENT",
-                                  "SYN_RECV",  "ESTABLISHED", "CLOSE_WAIT",
-                                  "FIN_WAIT1", "CLOSING",     "LAST_ACK",
-                                  "FIN_WAIT2", "TIME_WAIT"};
+static const char *tcp_state[] = {"closed",       "listen",      "syn_sent",
+                                  "syn_received", "established", "close_wait",
+                                  "fin_wait_1",   "closing",     "last_ack",
+                                  "fin_wait_2",   "time_wait"};
 
 static kvm_t *kvmd;
 static u_long inpcbtable_off;
@@ -214,10 +214,10 @@ struct inpcbtable *inpcbtable_ptr = NULL;
 /* #endif HAVE_LIBKVM_NLIST */
 
 #elif KERNEL_AIX
-static const char *tcp_state[] = {"CLOSED",    "LISTEN",      "SYN_SENT",
-                                  "SYN_RECV",  "ESTABLISHED", "CLOSE_WAIT",
-                                  "FIN_WAIT1", "CLOSING",     "LAST_ACK",
-                                  "FIN_WAIT2", "TIME_WAIT"};
+static const char *tcp_state[] = {"closed",       "listen",      "syn_sent",
+                                  "syn_received", "established", "close_wait",
+                                  "fin_wait_1",   "closing",     "last_ack",
+                                  "fin_wait_2",   "time_wait"};
 
 #define TCP_STATE_LISTEN 1
 #define TCP_STATE_MIN 0
@@ -277,70 +277,56 @@ static uint32_t sequence_number;
 static enum { SRC_DUNNO, SRC_NETLINK, SRC_PROC } linux_source = SRC_DUNNO;
 #endif
 
-static void conn_prepare_vl(value_list_t *vl, value_t *values) {
-  vl->values = values;
-  vl->values_len = 1;
-  sstrncpy(vl->plugin, "tcpconns", sizeof(vl->plugin));
-  sstrncpy(vl->type, "tcp_connections", sizeof(vl->type));
-}
+static void conn_append_states(metric_family_t *fam, uint32_t const *count,
+                               char const *port_label, uint16_t port) {
+  metric_t m = {0};
+  metric_label_set(&m, "network.transport", "tcp");
 
-static void conn_submit_port_entry(port_entry_t *pe) {
-  value_t values[1];
-  value_list_t vl = VALUE_LIST_INIT;
-
-  conn_prepare_vl(&vl, values);
-
-  if (((port_collect_listening != 0) && (pe->flags & PORT_IS_LISTENING)) ||
-      (pe->flags & PORT_COLLECT_LOCAL)) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance),
-             "%" PRIu16 "-local", pe->port);
-
-    for (int i = 1; i <= TCP_STATE_MAX; i++) {
-      vl.values[0].gauge = pe->count_local[i];
-
-      sstrncpy(vl.type_instance, tcp_state[i], sizeof(vl.type_instance));
-
-      plugin_dispatch_values(&vl);
-    }
+  if (port_label != NULL) {
+    char buffer[8];
+    ssnprintf(buffer, sizeof(buffer), "%" PRIu16, port);
+    metric_label_set(&m, port_label, buffer);
   }
-
-  if (pe->flags & PORT_COLLECT_REMOTE) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance),
-             "%" PRIu16 "-remote", pe->port);
-
-    for (int i = 1; i <= TCP_STATE_MAX; i++) {
-      vl.values[0].gauge = pe->count_remote[i];
-
-      sstrncpy(vl.type_instance, tcp_state[i], sizeof(vl.type_instance));
-
-      plugin_dispatch_values(&vl);
-    }
-  }
-} /* void conn_submit */
-
-static void conn_submit_port_total(void) {
-  value_t values[1];
-  value_list_t vl = VALUE_LIST_INIT;
-
-  conn_prepare_vl(&vl, values);
-
-  sstrncpy(vl.plugin_instance, "all", sizeof(vl.plugin_instance));
 
   for (int i = 1; i <= TCP_STATE_MAX; i++) {
-    vl.values[0].gauge = count_total[i];
-
-    sstrncpy(vl.type_instance, tcp_state[i], sizeof(vl.type_instance));
-
-    plugin_dispatch_values(&vl);
+    metric_family_append(fam, "network.connection.state", tcp_state[i],
+                         (value_t){.up_down = count[i]}, &m);
   }
-}
+
+  metric_reset(&m);
+} /* void conn_append_states */
+
+static void conn_append_all(metric_family_t *fam) {
+  if (port_collect_total)
+    conn_append_states(fam, count_total, NULL, 0);
+
+  for (port_entry_t *pe = port_list_head; pe != NULL; pe = pe->next) {
+    if (((port_collect_listening != 0) && (pe->flags & PORT_IS_LISTENING)) ||
+        (pe->flags & PORT_COLLECT_LOCAL))
+      conn_append_states(fam, pe->count_local, "network.local.port", pe->port);
+
+    if (pe->flags & PORT_COLLECT_REMOTE)
+      conn_append_states(fam, pe->count_remote, "network.peer.port", pe->port);
+  }
+} /* void conn_append_all */
 
 static void conn_submit_all(void) {
-  if (port_collect_total)
-    conn_submit_port_total();
+  metric_family_t fam = {
+      .name = "system.network.connection.count",
+      .help = "The number of connections.",
+      .unit = "{connection}",
+      .type = METRIC_TYPE_UP_DOWN,
+  };
 
-  for (port_entry_t *pe = port_list_head; pe != NULL; pe = pe->next)
-    conn_submit_port_entry(pe);
+  conn_append_all(&fam);
+
+  int status = plugin_dispatch_metric_family(&fam);
+  if (status != 0) {
+    ERROR("tcpconns plugin: plugin_dispatch_metric_family failed: %s",
+          STRERROR(status));
+  }
+
+  metric_family_metric_reset(&fam);
 } /* void conn_submit_all */
 
 static port_entry_t *conn_get_port_entry(uint16_t port, int create) {

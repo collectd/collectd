@@ -7426,7 +7426,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_table="no (requires v5 compatibility mode)"
 	plugin_tail_csv="no (requires v5 compatibility mode)"
 	plugin_tape="no (requires v5 compatibility mode)"
-	plugin_tcpconns="no (requires v5 compatibility mode)"
 	plugin_teamspeak2="no (requires v5 compatibility mode)"
 	plugin_ted="no (requires v5 compatibility mode)"
 	plugin_thermal="no (requires v5 compatibility mode)"

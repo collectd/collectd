@@ -10133,6 +10133,14 @@ a lot of connections the default if to count all connections with a local port,
 for which a listening socket is opened. You can use the following options to
 fine-tune the ports you are interested in:
 
+The plugin reports the metric C<system.network.connection.count> with the
+labels C<network.transport> (always C<tcp>) and C<network.connection.state>,
+e.g. C<established> or C<time_wait>. Counts for a local port additionally have
+the label C<network.local.port>, counts for a remote port the label
+C<network.peer.port>. The summary of all connections has neither of these two
+labels. A connection may be included in several of these counts, so don't sum
+across them.
+
 =over 4
 
 =item B<ListeningPorts> I<true>|I<false>
