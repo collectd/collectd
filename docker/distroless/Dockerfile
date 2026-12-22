@@ -45,6 +45,7 @@ RUN if [ -x build.sh ]; then ./build.sh; fi \
       --enable-disk \
       --enable-entropy \
       --enable-ethstat \
+      --enable-fhcount \
       --enable-infiniband \
       --enable-interface \
       --enable-ipc \

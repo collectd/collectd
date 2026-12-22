@@ -22,6 +22,39 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 
+enum {
+  FAM_USAGE,
+  FAM_LIMIT,
+  FAM_UTILIZATION,
+  FAM_MAX,
+};
+
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_USAGE] =
+        {
+            .name = "system.file_handle.usage",
+            .help = "Number of allocated file handles.",
+            .unit = "{file_handle}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_LIMIT] =
+        {
+            .name = "system.file_handle.limit",
+            .help = "Maximum number of file handles the kernel can allocate.",
+            .unit = "{file_handle}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_UTILIZATION] =
+        {
+            .name = "system.file_handle.utilization",
+            .help = "Allocated file handles as a fraction of the limit.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+};
+
+static char const *const state_label = "system.file_handle.state";
+
 static const char *config_keys[] = {"ValuesAbsolute", "ValuesPercentage"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
@@ -52,75 +85,77 @@ static int fhcount_config(const char *key, const char *value) {
   return ret;
 }
 
-static void fhcount_submit(const char *type, const char *type_instance,
-                           gauge_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
-
-  // Compose the metric
-  sstrncpy(vl.plugin, "fhcount", sizeof(vl.plugin));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-  sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-
-  // Dispatch the metric
-  plugin_dispatch_values(&vl);
-}
-
-static int fhcount_read(void) {
-  int numfields = 0;
-  int buffer_len = 60;
-  gauge_t used, unused, max;
-  int prc_used, prc_unused;
-  char *fields[3];
-  char buffer[buffer_len];
-  FILE *fp;
-
-  char proc_sys_fs_file_nr[PATH_MAX] = {0};
-  ssnprintf(proc_sys_fs_file_nr, sizeof(proc_sys_fs_file_nr),
-            "%s/sys/fs/file-nr", proc_dir());
-
-  // Open file
-  fp = fopen(proc_sys_fs_file_nr, "r");
-  if (fp == NULL) {
-    ERROR("fhcount: fopen(\"%s\") failed: %s", proc_sys_fs_file_nr, STRERRNO);
-    return EXIT_FAILURE;
-  }
-  if (fgets(buffer, buffer_len, fp) == NULL) {
-    ERROR("fhcount: fgets: %s", STRERRNO);
-    fclose(fp);
-    return EXIT_FAILURE;
-  }
-  fclose(fp);
-
-  // Tokenize string
-  numfields = strsplit(buffer, fields, STATIC_ARRAY_SIZE(fields));
-
+/* fhcount_parse parses the contents of /proc/sys/fs/file-nr and appends
+ * metrics to "fams". "absolute" enables the usage and limit families,
+ * "percentage" enables the utilization family. "line" is modified. */
+static int fhcount_parse(char *line, bool absolute, bool percentage,
+                         metric_family_t *fams) {
+  /* Expected format: "<allocated> <unused> <maximum>" */
+  char *fields[4] = {0};
+  int numfields = strsplit(line, fields, STATIC_ARRAY_SIZE(fields));
   if (numfields != 3) {
-    ERROR("fhcount: Line doesn't contain 3 fields");
-    return EXIT_FAILURE;
+    ERROR("fhcount plugin: Line doesn't contain 3 fields");
+    return EINVAL;
   }
 
-  // Define the values
-  strtogauge(fields[0], &used);
-  strtogauge(fields[1], &unused);
-  strtogauge(fields[2], &max);
-  prc_used = (gauge_t)used / max * 100;
-  prc_unused = (gauge_t)unused / max * 100;
-
-  // Submit values
-  if (values_absolute) {
-    fhcount_submit("file_handles", "used", (gauge_t)used);
-    fhcount_submit("file_handles", "unused", (gauge_t)unused);
-    fhcount_submit("file_handles", "max", (gauge_t)max);
+  value_t used = {0};
+  value_t unused = {0};
+  value_t limit = {0};
+  if ((parse_value(fields[0], &used, METRIC_TYPE_UP_DOWN) != 0) ||
+      (parse_value(fields[1], &unused, METRIC_TYPE_UP_DOWN) != 0) ||
+      (parse_value(fields[2], &limit, METRIC_TYPE_UP_DOWN) != 0)) {
+    return EINVAL;
   }
-  if (values_percentage) {
-    fhcount_submit("percent", "used", (gauge_t)prc_used);
-    fhcount_submit("percent", "unused", (gauge_t)prc_unused);
+
+  if (absolute) {
+    metric_family_append(&fams[FAM_USAGE], state_label, "used", used, NULL);
+    metric_family_append(&fams[FAM_USAGE], state_label, "unused", unused, NULL);
+    metric_family_metric_append(&fams[FAM_LIMIT], (metric_t){
+                                                      .value = limit,
+                                                  });
+  }
+
+  if (percentage) {
+    double max = (double)limit.up_down;
+    metric_family_append(&fams[FAM_UTILIZATION], state_label, "used",
+                         (value_t){.gauge = (double)used.up_down / max}, NULL);
+    metric_family_append(&fams[FAM_UTILIZATION], state_label, "unused",
+                         (value_t){.gauge = (double)unused.up_down / max},
+                         NULL);
   }
 
   return 0;
+}
+
+static int fhcount_read(void) {
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/sys/fs/file-nr", proc_dir());
+
+  char buffer[64] = {0};
+  ssize_t status = read_text_file_contents(path, buffer, sizeof(buffer));
+  if (status < 0) {
+    ERROR("fhcount plugin: read_text_file_contents(\"%s\") failed: %s", path,
+          STRERRNO);
+    return -1;
+  }
+
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  int ret = fhcount_parse(buffer, values_absolute, values_percentage, fams);
+
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR("fhcount plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+      ret = ret != 0 ? ret : status;
+    }
+
+    metric_family_metric_reset(&fams[i]);
+  }
+
+  return ret;
 }
 
 void module_register(void) {
