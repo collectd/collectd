@@ -4554,24 +4554,68 @@ following configuration:
 
 =head2 Plugin C<iptables>
 
+The I<iptables plugin> reports the byte and packet counters of selected
+B<iptables> and B<ip6tables> rules as the metrics C<iptables.rule.io> and
+C<iptables.rule.packets>. Each metric has the labels C<network.type> (C<ipv4>
+or C<ipv6>), C<iptables.table> and C<iptables.chain>, plus:
+
 =over 4
 
-=item B<Chain> I<Table> I<Chain> [I<Comment|Number> [I<Name>]]
+=item C<iptables.rule.comment>
 
-=item B<Chain6> I<Table> I<Chain> [I<Comment|Number> [I<Name>]]
+The comment of the rule. Set when rules are selected by their comment.
 
-Select the iptables/ip6tables filter rules to count packets and bytes from.
+=item C<iptables.rule.number>
 
-If only I<Table> and I<Chain> are given, this plugin will collect the counters
-of all rules which have a comment-match. The comment is then used as
-type-instance.
+The position of the rule in the chain, starting at one. Set when a rule is
+selected by its number.
 
-If I<Comment> or I<Number> is given, only the rule with the matching comment or
-the I<n>th rule will be collected. Again, the comment (or the number) will be
-used as the type-instance.
+=item C<iptables.rule.name>
 
-If I<Name> is supplied, it will be used as the type-instance instead of the
-comment or the number.
+The configured I<Name>. Only set if a I<Name> is configured.
+
+=back
+
+=over 4
+
+=item B<Chain> I<Table> I<Chain>
+
+=item B<Chain6> I<Table> I<Chain>
+
+Select the iptables (B<Chain>) or ip6tables (B<Chain6>) rules to count packets
+and bytes from. Without a block, this plugin collects the counters of all rules
+of the chain which have a comment-match.
+
+To collect only specific rules, use a block with one B<Rule> block per rule:
+
+  <Chain "filter" "INPUT">
+    <Rule "named.rule">
+      Number 3
+    </Rule>
+    <Rule>
+      Comment "my.comment"
+    </Rule>
+  </Chain>
+
+=item E<lt>B<Rule> [I<Name>]E<gt>
+
+Only valid inside a B<Chain> or B<Chain6> block. If I<Name> is supplied, it is
+reported in the C<iptables.rule.name> label, in addition to the comment or the
+number. Exactly one of the following options is required:
+
+=over 4
+
+=item B<Number> I<Number>
+
+Collect the I<n>th rule of the chain, starting at one. Note that inserting or
+deleting a rule changes the numbers of the rules that follow it, so that a
+I<Number> may then select a different rule.
+
+=item B<Comment> I<Comment>
+
+Collect the rules with a matching comment.
+
+=back
 
 =back
 
