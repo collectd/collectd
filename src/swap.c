@@ -398,6 +398,12 @@ static int swap_read_vmstat(metric_family_t *fams) /* {{{ */
     return -1;
   }
 
+  /* "pgfault" counts both minor and major faults. */
+  counter_t faults_total = 0;
+  counter_t faults_major = 0;
+  bool have_total = false;
+  bool have_major = false;
+
   char buffer[1024];
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
     char *fields[8];
@@ -418,15 +424,23 @@ static int swap_read_vmstat(metric_family_t *fams) /* {{{ */
     } else if (strcasecmp("pswpout", fields[0]) == 0) {
       swap_append_io(fams, direction_out, v.counter, pagesize);
     } else if (strcasecmp("pgfault", fields[0]) == 0) {
-      metric_family_append(&fams[FAM_SWAP_FAULTS], "system.paging.type",
-                           "minor", v, NULL);
+      faults_total = v.counter;
+      have_total = true;
     } else if (strcasecmp("pgmajfault", fields[0]) == 0) {
-      metric_family_append(&fams[FAM_SWAP_FAULTS], "system.paging.type",
-                           "major", v, NULL);
+      faults_major = v.counter;
+      have_major = true;
     }
   } /* while (fgets) */
 
   fclose(fh);
+
+  if (have_total && have_major) {
+    metric_family_append(
+        &fams[FAM_SWAP_FAULTS], "system.paging.fault.type", "minor",
+        (value_t){.counter = faults_total - faults_major}, NULL);
+    metric_family_append(&fams[FAM_SWAP_FAULTS], "system.paging.fault.type",
+                         "major", (value_t){.counter = faults_major}, NULL);
+  }
 
   return 0;
 } /* }}} int swap_read_vmstat */
