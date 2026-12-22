@@ -1277,6 +1277,11 @@ if BUILD_PLUGIN_HUGEPAGES
 pkglib_LTLIBRARIES += hugepages.la
 hugepages_la_SOURCES = src/hugepages.c
 hugepages_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_hugepages_SOURCES = src/hugepages_test.c
+test_plugin_hugepages_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_hugepages_LDADD = libplugin_mock.la
+check_PROGRAMS += test_plugin_hugepages
 endif
 
 if BUILD_PLUGIN_INFINIBAND
