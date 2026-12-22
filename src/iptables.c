@@ -59,12 +59,6 @@ typedef struct ip6tc_handle ip6tc_handle_t;
  * (Module-)Global variables
  */
 
-/*
- * Config format should be `Chain table chainname',
- * e. g. `Chain mangle incoming'
- */
-static const char *config_keys[] = {"Chain", "Chain6"};
-static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 enum protocol_version_e { IPV4, IPV6 };
 typedef enum protocol_version_e protocol_version_t;
 
@@ -149,95 +143,151 @@ static int iptables_chain_add(ip_chain_t const *cfg) {
   return 0;
 }
 
-static int iptables_chain_set_comment(ip_chain_t *cfg, const char *comment) {
-  errno = 0;
-  char *endptr = NULL;
-  int rule_num = (int)strtol(comment, &endptr, 10);
-
-  bool is_rule_num = errno == 0 && endptr != comment && *endptr == 0;
-  if (is_rule_num) {
-    cfg->rule.num = rule_num;
-    cfg->rule_type = RTYPE_NUM;
-    return 0;
+/* iptables_config_rule reads a <Rule ["name"]> block into rule. */
+static int iptables_config_rule(oconfig_item_t const *ci, ip_chain_t *rule) {
+  if (ci->values_num != 0) {
+    int status = cf_util_get_string(ci, &rule->name);
+    if (status != 0)
+      return status;
   }
 
-  cfg->rule_type = RTYPE_COMMENT;
-  cfg->rule.comment = strdup(comment);
-  if (cfg->rule.comment == NULL) {
-    return ENOMEM;
+  int rule_num = 0;
+  char *comment = NULL;
+
+  for (int i = 0; i < ci->children_num; i++) {
+    oconfig_item_t const *child = ci->children + i;
+
+    if (strcasecmp(child->key, "Number") == 0) {
+      int n = 0;
+      int status = cf_util_get_int(child, &n);
+      if (status != 0) {
+        sfree(comment);
+        return status;
+      }
+
+      if (n < 1) {
+        ERROR("iptables plugin: \"Number\" must be at least 1.");
+        sfree(comment);
+        return EINVAL;
+      }
+
+      rule_num = n;
+    } else if (strcasecmp(child->key, "Comment") == 0) {
+      int status = cf_util_get_string(child, &comment);
+      if (status != 0) {
+        sfree(comment);
+        return status;
+      }
+    } else {
+      ERROR("iptables plugin: Unknown option in <Rule> block: \"%s\"",
+            child->key);
+      sfree(comment);
+      return EINVAL;
+    }
+  }
+
+  if (rule_num != 0 && comment != NULL) {
+    ERROR("iptables plugin: A <Rule> block accepts only one \"Number\" or "
+          "\"Comment\" option.");
+    sfree(comment);
+    return EINVAL;
+  }
+
+  if (rule_num == 0 && comment == NULL) {
+    ERROR("iptables plugin: A <Rule> block requires a \"Number\" or a "
+          "\"Comment\" option.");
+    return EINVAL;
+  }
+
+  if (rule_num != 0) {
+    rule->rule_type = RTYPE_NUM;
+    rule->rule.num = rule_num;
+  } else {
+    rule->rule_type = RTYPE_COMMENT;
+    rule->rule.comment = comment;
   }
 
   return 0;
-}
+} /* int iptables_config_rule */
 
-static int iptables_config(const char *key, const char *value) {
-  /*
-   *  Time to fill the cfg element
-   *  Examine value string, it should look like:
-   *  Chain[6] <table> <chain> [<comment|num> [name]]
-   */
-
-  ip_chain_t cfg = {0};
-
-  if (strcasecmp(key, "Chain") == 0)
-    cfg.ip_version = IPV4;
-  else if (strcasecmp(key, "Chain6") == 0)
-    cfg.ip_version = IPV6;
-  else
-    return EINVAL;
-
-  char *value_copy = strdup(value);
-  if (value_copy == NULL) {
-    ERROR("iptables plugin: strdup failed: %s", STRERRNO);
-    return ENOMEM;
-  }
-
-  /* Chain <table> <chain> [<comment|num> [name]] */
-  char *fields[5] = {0};
-  int fields_num = strsplit(value_copy, fields, STATIC_ARRAY_SIZE(fields));
-  if (fields_num < 2 || fields_num > 4) {
-    ERROR("iptables plugin: Invalid config line: \"%s\"", value);
-    free(value_copy);
-    return EINVAL;
-  }
-
-  cfg.table = strdup(fields[0]);
-  cfg.chain = strdup(fields[1]);
+/* iptables_config_add adds one selection to chain_list. If rule is NULL, all
+ * rules with a comment are selected. */
+static int iptables_config_add(protocol_version_t ip_version, char const *table,
+                               char const *chain, oconfig_item_t const *rule) {
+  ip_chain_t cfg = {
+      .ip_version = ip_version,
+      .table = strdup(table),
+      .chain = strdup(chain),
+      .rule_type = RTYPE_COMMENT_ALL,
+  };
   if ((cfg.table == NULL) || (cfg.chain == NULL)) {
     ERROR("iptables plugin: strdup failed: %s", STRERRNO);
     iptables_chain_reset(&cfg);
-    free(value_copy);
     return ENOMEM;
   }
 
-  cfg.rule_type = RTYPE_COMMENT_ALL;
-  if (fields_num >= 3) {
-    int status = iptables_chain_set_comment(&cfg, fields[2]);
-    if (status != 0) {
-      ERROR("iptables plugin: strdup failed: %s", STRERRNO);
-      iptables_chain_reset(&cfg);
-      free(value_copy);
-      return status;
-    }
-  }
+  int status = (rule != NULL) ? iptables_config_rule(rule, &cfg) : 0;
+  if (status == 0)
+    status = iptables_chain_add(&cfg);
 
-  if (fields_num >= 4) {
-    cfg.name = strdup(fields[3]);
-    if (cfg.name == NULL) {
-      ERROR("iptables plugin: strdup failed: %s", STRERRNO);
-      iptables_chain_reset(&cfg);
-      free(value_copy);
-      return ENOMEM;
-    }
-  }
-
-  int status = iptables_chain_add(&cfg);
-  if (status != 0) {
+  if (status != 0)
     iptables_chain_reset(&cfg);
+
+  return status;
+} /* int iptables_config_add */
+
+/* iptables_config_chain handles `Chain "table" "chain"', with or without a
+ * block of <Rule> children, and its IPv6 equivalent `Chain6'. */
+static int iptables_config_chain(protocol_version_t ip_version,
+                                 oconfig_item_t const *ci) {
+  if ((ci->values_num != 2) || (ci->values[0].type != OCONFIG_TYPE_STRING) ||
+      (ci->values[1].type != OCONFIG_TYPE_STRING)) {
+    ERROR("iptables plugin: The \"%s\" option requires exactly two string "
+          "arguments: a table and a chain.",
+          ci->key);
+    return EINVAL;
+  }
+  char const *table = ci->values[0].value.string;
+  char const *chain = ci->values[1].value.string;
+
+  if (ci->children_num == 0)
+    return iptables_config_add(ip_version, table, chain, NULL);
+
+  for (int i = 0; i < ci->children_num; i++) {
+    oconfig_item_t const *child = ci->children + i;
+    if (strcasecmp(child->key, "Rule") != 0) {
+      ERROR("iptables plugin: Unknown option in <%s> block: \"%s\"", ci->key,
+            child->key);
+      return EINVAL;
+    }
+
+    int status = iptables_config_add(ip_version, table, chain, child);
+    if (status != 0)
+      return status;
   }
 
-  free(value_copy);
-  return status;
+  return 0;
+} /* int iptables_config_chain */
+
+static int iptables_config(oconfig_item_t *ci) {
+  for (int i = 0; i < ci->children_num; i++) {
+    oconfig_item_t const *child = ci->children + i;
+
+    int status = EINVAL;
+    if (strcasecmp(child->key, "Chain") == 0)
+      status = iptables_config_chain(IPV4, child);
+    else if (strcasecmp(child->key, "Chain6") == 0)
+      status = iptables_config_chain(IPV6, child);
+    else {
+      ERROR("iptables plugin: Unknown option: \"%s\"", child->key);
+      return EINVAL;
+    }
+
+    if (status != 0)
+      return status;
+  }
+
+  return 0;
 } /* int iptables_config */
 
 /* append_rule adds the counters of one rule to fams. The rule is identified by
@@ -486,8 +536,7 @@ static int iptables_init(void) {
 } /* int iptables_init */
 
 void module_register(void) {
-  plugin_register_config("iptables", iptables_config, config_keys,
-                         config_keys_num);
+  plugin_register_complex_config("iptables", iptables_config);
   plugin_register_init("iptables", iptables_init);
   plugin_register_read("iptables", iptables_read);
   plugin_register_shutdown("iptables", iptables_shutdown);

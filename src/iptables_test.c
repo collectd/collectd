@@ -156,7 +156,100 @@ DEF_TEST(submit6_match) {
   return 0;
 }
 
+#define STRING_VALUE(s)                                                        \
+  { .value.string = (s), .type = OCONFIG_TYPE_STRING }
+#define NUMBER_VALUE(n)                                                        \
+  { .value.number = (n), .type = OCONFIG_TYPE_NUMBER }
+
+DEF_TEST(config) {
+  oconfig_value_t chain_args[] = {STRING_VALUE("filter"),
+                                  STRING_VALUE("INPUT")};
+  oconfig_value_t name = STRING_VALUE("named.rule");
+  oconfig_value_t three = NUMBER_VALUE(3);
+  oconfig_value_t zero = NUMBER_VALUE(0);
+  /* A comment which looks like a number stays a comment. */
+  oconfig_value_t comment = STRING_VALUE("0");
+
+  oconfig_item_t number_opt = {
+      .key = "Number", .values = &three, .values_num = 1};
+  oconfig_item_t comment_opt = {
+      .key = "Comment", .values = &comment, .values_num = 1};
+
+  oconfig_item_t rules[] = {
+      {.key = "Rule",
+       .values = &name,
+       .values_num = 1,
+       .children = &number_opt,
+       .children_num = 1},
+      {.key = "Rule", .children = &comment_opt, .children_num = 1},
+  };
+  oconfig_item_t chains[] = {
+      {.key = "Chain",
+       .values = chain_args,
+       .values_num = 2,
+       .children = rules,
+       .children_num = STATIC_ARRAY_SIZE(rules)},
+      {.key = "Chain6", .values = chain_args, .values_num = 2},
+  };
+  oconfig_item_t root = {.children = chains,
+                         .children_num = STATIC_ARRAY_SIZE(chains)};
+
+  CHECK_ZERO(iptables_config(&root));
+  EXPECT_EQ_INT(3, chain_num);
+
+  EXPECT_EQ_INT(IPV4, chain_list[0]->ip_version);
+  EXPECT_EQ_STR("filter", chain_list[0]->table);
+  EXPECT_EQ_STR("INPUT", chain_list[0]->chain);
+  EXPECT_EQ_INT(RTYPE_NUM, chain_list[0]->rule_type);
+  EXPECT_EQ_INT(3, chain_list[0]->rule.num);
+  EXPECT_EQ_STR("named.rule", chain_list[0]->name);
+
+  EXPECT_EQ_INT(RTYPE_COMMENT, chain_list[1]->rule_type);
+  EXPECT_EQ_STR("0", chain_list[1]->rule.comment);
+  EXPECT_EQ_PTR(NULL, chain_list[1]->name);
+
+  EXPECT_EQ_INT(IPV6, chain_list[2]->ip_version);
+  EXPECT_EQ_INT(RTYPE_COMMENT_ALL, chain_list[2]->rule_type);
+
+  CHECK_ZERO(iptables_shutdown());
+  chain_num = 0;
+
+  /* Invalid <Rule> blocks */
+  oconfig_item_t both[] = {number_opt, comment_opt};
+  oconfig_item_t zero_opt = {.key = "Number", .values = &zero, .values_num = 1};
+  oconfig_item_t string_number = {
+      .key = "Number", .values = &comment, .values_num = 1};
+  oconfig_item_t unknown = {
+      .key = "Position", .values = &three, .values_num = 1};
+  struct {
+    oconfig_item_t *children;
+    int children_num;
+  } invalid[] = {
+      {NULL, 0}, {both, 2}, {&zero_opt, 1}, {&string_number, 1}, {&unknown, 1},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(invalid); i++) {
+    printf("## Invalid rule %zu\n", i);
+    oconfig_item_t rule = {.key = "Rule",
+                           .children = invalid[i].children,
+                           .children_num = invalid[i].children_num};
+    ip_chain_t cfg = {0};
+    EXPECT_EQ_INT(1, iptables_config_rule(&rule, &cfg) != 0);
+    iptables_chain_reset(&cfg);
+  }
+
+  /* The old one-line syntax is rejected. */
+  oconfig_value_t old_args[] = {STRING_VALUE("filter"), STRING_VALUE("INPUT"),
+                                NUMBER_VALUE(3)};
+  oconfig_item_t old = {.key = "Chain", .values = old_args, .values_num = 3};
+  EXPECT_EQ_INT(EINVAL, iptables_config_chain(IPV4, &old));
+  EXPECT_EQ_INT(0, chain_num);
+
+  return 0;
+}
+
 int main(void) {
+  RUN_TEST(config);
   RUN_TEST(submit_match);
   RUN_TEST(submit6_match);
 

@@ -4575,22 +4575,44 @@ The configured I<Name>. Only set if a I<Name> is configured.
 
 =over 4
 
-=item B<Chain> I<Table> I<Chain> [I<Comment|Number> [I<Name>]]
+=item B<Chain> I<Table> I<Chain>
 
-=item B<Chain6> I<Table> I<Chain> [I<Comment|Number> [I<Name>]]
+=item B<Chain6> I<Table> I<Chain>
 
-Select the iptables/ip6tables filter rules to count packets and bytes from.
+Select the iptables (B<Chain>) or ip6tables (B<Chain6>) rules to count packets
+and bytes from. Without a block, this plugin collects the counters of all rules
+of the chain which have a comment-match.
 
-If only I<Table> and I<Chain> are given, this plugin will collect the counters
-of all rules which have a comment-match.
+To collect only specific rules, use a block with one B<Rule> block per rule:
 
-If I<Comment> or I<Number> is given, only the rules with a matching comment or
-the I<n>th rule will be collected. Note that inserting or deleting a rule
-changes the numbers of the rules that follow it, so that a I<Number> may then
-select a different rule.
+  <Chain "filter" "INPUT">
+    <Rule "named.rule">
+      Number 3
+    </Rule>
+    <Rule>
+      Comment "my.comment"
+    </Rule>
+  </Chain>
 
-If I<Name> is supplied, it will be reported in the C<iptables.rule.name> label,
-in addition to the comment or the number.
+=item E<lt>B<Rule> [I<Name>]E<gt>
+
+Only valid inside a B<Chain> or B<Chain6> block. If I<Name> is supplied, it is
+reported in the C<iptables.rule.name> label, in addition to the comment or the
+number. Exactly one of the following options is required:
+
+=over 4
+
+=item B<Number> I<Number>
+
+Collect the I<n>th rule of the chain, starting at one. Note that inserting or
+deleting a rule changes the numbers of the rules that follow it, so that a
+I<Number> may then select a different rule.
+
+=item B<Comment> I<Comment>
+
+Collect the rules with a matching comment.
+
+=back
 
 =back
 

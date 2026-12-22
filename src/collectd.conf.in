@@ -901,8 +901,16 @@
 #</Plugin>
 
 #<Plugin iptables>
-#	Chain table chain
-#	Chain6 table chain
+#	Chain "filter" "INPUT"
+#	<Chain "filter" "OUTPUT">
+#		<Rule "name">
+#			Number 3
+#		</Rule>
+#		<Rule>
+#			Comment "comment"
+#		</Rule>
+#	</Chain>
+#	Chain6 "filter" "INPUT"
 #</Plugin>
 
 #<Plugin irq>
