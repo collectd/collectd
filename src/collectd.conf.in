@@ -239,6 +239,7 @@
 #@BUILD_PLUGIN_WRITE_GRAPHITE_TRUE@LoadPlugin write_graphite
 #@BUILD_PLUGIN_WRITE_HTTP_TRUE@LoadPlugin write_http
 #@BUILD_PLUGIN_WRITE_INFLUXDB_UDP_TRUE@LoadPlugin write_influxdb_udp
+#@BUILD_PLUGIN_WRITE_IOTDB_TRUE@LoadPlugin write_iotdb
 #@BUILD_PLUGIN_WRITE_KAFKA_TRUE@LoadPlugin write_kafka
 #@BUILD_PLUGIN_WRITE_LOG_TRUE@LoadPlugin write_log
 #@BUILD_PLUGIN_WRITE_MONGODB_TRUE@LoadPlugin write_mongodb
@@ -2060,6 +2061,24 @@
 #  StoreRates true
 #  MaxPacketSize 32768
 #  TimeToLive 128
+#</Plugin>
+
+#<Plugin write_iotdb>
+#  <Node "example">
+#    URL "http://127.0.0.1:18080"
+#    Database "collectd"
+#    User "root"
+#    Password "root"
+#    VerifyPeer true
+#    VerifyHost true
+#    #CACert "/etc/ssl/ca.crt"
+#    #CAPath "/etc/ssl/certs/"
+#    #Timeout 5000
+#    TablePrefix "collectd_"
+#    CreateTables true
+#    BatchSize 1024
+#    TimestampPrecision "ms"
+#  </Node>
 #</Plugin>
 
 #<Plugin write_kafka>

@@ -11662,6 +11662,119 @@ to B<false> (the default) absolute, counter and derive values are sent as is.
 
 =back
 
+=head2 Plugin C<write_iotdb>
+
+The I<write_iotdb> plugin sends metrics to an Apache IoTDB 2.0 instance using
+the Table model REST API. The REST service must be enabled in IoTDB
+(C<enable_rest_service=true> in C<iotdb-system.properties>).
+
+Synopsis:
+
+ <Plugin "write_iotdb">
+   <Node "example">
+     URL "http://127.0.0.1:18080"
+     Database "collectd"
+     User "root"
+     Password "root"
+     TimestampPrecision "ms"
+   </Node>
+ </Plugin>
+
+Each metric family is written to its own table. The table name is generated
+from the metric family name and the configured B<TablePrefix>: characters
+other than letters, digits, and underscore are replaced with underscores, the
+result is converted to lower case, and a stable eight-character hash suffix is
+appended. The columns are:
+
+=over 4
+
+=item C<time> (C<TIMESTAMP TIME>): The metric timestamp.
+
+=item C<host> (C<STRING TAG>): The C<host.name> resource attribute.
+
+=item C<resource> (C<STRING TAG>): A JSON object containing the remaining
+resource attributes.
+
+=item C<labels> (C<STRING TAG>): A JSON object containing the metric labels.
+
+=item C<value> (C<DOUBLE FIELD> or C<INT64 FIELD>): The metric value.
+C<COUNTER> and C<UP_DOWN> metrics use C<INT64>; all other metric types use
+C<DOUBLE>.
+
+=back
+
+The values are written using the REST API's batch write interface. Data is
+buffered per table and sent when the buffer reaches B<BatchSize> rows or on
+the next flush. The flush interval is the collectd interval.
+
+Multiple B<Node> blocks may be configured to send the same metrics to more
+than one IoTDB instance.
+
+Within each B<Node> block, the following options are available:
+
+=over 4
+
+=item B<URL> I<URL>
+
+Base URL of the IoTDB REST service, for example
+C<http://127.0.0.1:18080>. Mandatory.
+
+=item B<Database> I<Database>
+
+IoTDB database to write to. The database must already exist. Mandatory.
+
+=item B<User> I<Username>
+
+Optional user name for Basic authentication.
+
+=item B<Password> I<Password>
+
+Optional password for Basic authentication.
+
+=item B<VerifyPeer> B<true>|B<false>
+
+Enable or disable peer SSL certificate verification. Enabled by default.
+
+=item B<VerifyHost> B<true>|B<false>
+
+Enable or disable peer host name verification. Enabled by default.
+
+=item B<CACert> I<File>
+
+File holding one or more CA certificates for HTTPS connections.
+
+=item B<CAPath> I<Directory>
+
+Directory holding CA certificate files for HTTPS connections.
+
+=item B<Timeout> I<Milliseconds>
+
+Maximum time in milliseconds for an HTTP request to complete. Defaults to
+C<0>, which means no timeout.
+
+=item B<TablePrefix> I<Prefix>
+
+Prefix used for generated table names. Defaults to C<collectd_>.
+
+=item B<CreateTables> B<true>|B<false>
+
+If set to B<true> (the default), the plugin creates missing tables with
+C<CREATE TABLE IF NOT EXISTS>. Set this to B<false> when the tables already
+exist and the account has no DDL permission.
+
+=item B<BatchSize> I<Rows>
+
+Maximum number of rows buffered per table before writing them to IoTDB.
+Defaults to C<1024>.
+
+=item B<TimestampPrecision> B<ms>|B<us>|B<ns>
+
+Timestamp precision used for the C<timestamps> in write requests. This must
+match the C<timestamp_precision> setting of the IoTDB server; the server's
+value can be read with C<SHOW VARIABLES>. Mandatory.
+
+=back
+
 =head2 Plugin C<write_kafka>
 
 The I<write_kafka plugin> will send values to a I<Kafka> topic, a distributed

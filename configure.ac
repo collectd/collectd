@@ -6907,6 +6907,7 @@ plugin_wireless="no"
 plugin_write_graphite="yes"
 plugin_write_http="yes"
 plugin_write_influxdb_udp="yes"
+plugin_write_iotdb="yes"
 plugin_write_kafka="$with_librdkafka"
 plugin_write_log="no"
 plugin_write_mongodb="$with_libmongoc"
@@ -7097,6 +7098,7 @@ fi
 
 if test "x$with_libcurl" != "xyes"; then
   plugin_write_http="no (libcurl not found)"
+  plugin_write_iotdb="no (libcurl not found)"
   plugin_bind="no (libcurl not found)"
 fi
 if test "x$with_libyajl2" != "xyes"; then
@@ -7607,6 +7609,7 @@ AC_PLUGIN([wireless],            [$plugin_wireless],          [Wireless statisti
 AC_PLUGIN([write_graphite],      [$plugin_write_graphite],    [Graphite / Carbon output plugin])
 AC_PLUGIN([write_http],          [$plugin_write_http],        [HTTP output plugin])
 AC_PLUGIN([write_influxdb_udp],  [$plugin_write_influxdb_udp],[Influxdb udp output plugin])
+AC_PLUGIN([write_iotdb],         [$plugin_write_iotdb],      [IoTDB output plugin])
 AC_PLUGIN([write_kafka],         [$plugin_write_kafka],       [Kafka output plugin])
 AC_PLUGIN([write_log],           [$plugin_write_log],         [Log output plugin])
 AC_PLUGIN([write_mongodb],       [$plugin_write_mongodb],     [MongoDB output plugin])
@@ -8057,6 +8060,7 @@ AC_MSG_RESULT([    wireless  . . . . . . $enable_wireless])
 AC_MSG_RESULT([    write_graphite  . . . $enable_write_graphite])
 AC_MSG_RESULT([    write_http  . . . . . $enable_write_http])
 AC_MSG_RESULT([    write_influxdb_udp. . $enable_write_influxdb_udp])
+AC_MSG_RESULT([    write_iotdb . . . . . $enable_write_iotdb])
 AC_MSG_RESULT([    write_kafka . . . . . $enable_write_kafka])
 AC_MSG_RESULT([    write_log . . . . . . $enable_write_log])
 AC_MSG_RESULT([    write_mongodb . . . . $enable_write_mongodb])

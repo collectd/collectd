@@ -2384,6 +2384,21 @@ write_influxdb_udp_la_LIBADD += -lsocket
 endif
 endif
 
+if BUILD_PLUGIN_WRITE_IOTDB
+pkglib_LTLIBRARIES += write_iotdb.la
+write_iotdb_la_SOURCES = src/write_iotdb.c
+write_iotdb_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+write_iotdb_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+write_iotdb_la_LIBADD = libstrbuf.la $(BUILD_WITH_LIBCURL_LIBS)
+
+test_plugin_write_iotdb_SOURCES = src/write_iotdb_test.c
+test_plugin_write_iotdb_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+test_plugin_write_iotdb_LDADD = libplugin_mock.la libstrbuf.la \
+				$(BUILD_WITH_LIBCURL_LIBS)
+check_PROGRAMS += test_plugin_write_iotdb
+TESTS += test_plugin_write_iotdb
+endif
+
 if BUILD_PLUGIN_WRITE_KAFKA
 pkglib_LTLIBRARIES += write_kafka.la
 write_kafka_la_SOURCES = src/write_kafka.c
