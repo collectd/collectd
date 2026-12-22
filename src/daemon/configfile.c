@@ -836,9 +836,10 @@ static oconfig_item_t *cf_read_dir(const char *dir, const char *pattern,
  * accordingly.
  *
  * There are two versions of this function: If `wordexp' exists shell wildcards
- * will be expanded and the function will include all matches found. If
- * `wordexp' (or, more precisely, its header file) is not available the
- * simpler function is used which does not do any such expansion.
+ * will be expanded and the function will include all matches found, unless
+ * there is a file or directory with exactly the given name. If `wordexp' (or,
+ * more precisely, its header file) is not available the simpler function is
+ * used which does not do any such expansion.
  */
 #if HAVE_WORDEXP_H
 static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
@@ -846,7 +847,7 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
   oconfig_item_t *root = NULL;
   int status;
   const char *path_ptr;
-  wordexp_t we;
+  wordexp_t we = {0};
 
   if (depth >= CF_MAX_DEPTH) {
     ERROR("configfile: Not including `%s' because the maximum "
@@ -855,10 +856,22 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
     return NULL;
   }
 
-  status = wordexp(path, &we, WRDE_NOCMD);
-  if (status != 0) {
-    ERROR("configfile: wordexp (%s) failed.", path);
-    return NULL;
+  /* Use the path as it is if it exists. wordexp() would split it at white space
+   * and fail if it contains special characters, such as parentheses. */
+  struct stat path_stat;
+  bool path_exists = (stat(path, &path_stat) == 0);
+
+  if (!path_exists) {
+    status = wordexp(path, &we, WRDE_NOCMD);
+    if (status != 0) {
+      ERROR("configfile: wordexp (%s) failed.", path);
+      return NULL;
+    }
+
+    /* wordexp() might return a sorted list already. That's not
+     * documented though, so let's make sure we get what we want. */
+    qsort((void *)we.we_wordv, we.we_wordc, sizeof(*we.we_wordv),
+          cf_compare_string);
   }
 
   root = calloc(1, sizeof(*root));
@@ -867,16 +880,12 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
     return NULL;
   }
 
-  /* wordexp() might return a sorted list already. That's not
-   * documented though, so let's make sure we get what we want. */
-  qsort((void *)we.we_wordv, we.we_wordc, sizeof(*we.we_wordv),
-        cf_compare_string);
-
-  for (size_t i = 0; i < we.we_wordc; i++) {
+  size_t paths_num = path_exists ? 1 : we.we_wordc;
+  for (size_t i = 0; i < paths_num; i++) {
     oconfig_item_t *temp;
     struct stat statbuf;
 
-    path_ptr = we.we_wordv[i];
+    path_ptr = path_exists ? path : we.we_wordv[i];
 
     status = stat(path_ptr, &statbuf);
     if (status != 0) {
@@ -905,7 +914,8 @@ static oconfig_item_t *cf_read_generic(const char *path, const char *pattern,
     sfree(temp);
   }
 
-  wordfree(&we);
+  if (!path_exists)
+    wordfree(&we);
 
   return root;
 } /* oconfig_item_t *cf_read_generic */

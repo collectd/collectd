@@ -93,8 +93,83 @@ DEF_TEST(resource_attribute) {
   return 0;
 }
 
+/* Creates the file dir/name with one global option in it. */
+static int write_option(char const *dir, char const *name, char const *option,
+                        char const *value) {
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/%s", dir, name);
+
+  FILE *fh = fopen(path, "w");
+  if (fh == NULL) {
+    return errno;
+  }
+  fprintf(fh, "TypesDB \"/dev/null\"\n%s \"%s\"\n", option, value);
+  return (fclose(fh) == 0) ? 0 : errno;
+}
+
+static void remove_file(char const *dir, char const *name) {
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/%s", dir, name);
+  unlink(path);
+}
+
+DEF_TEST(path_with_white_space) {
+  char dir[] = "/tmp/collectd_configfile_test.XXXXXX";
+  CHECK_NOT_NULL(mkdtemp(dir));
+  CHECK_ZERO(write_option(dir, "my collectd.conf", "Hostname", "white-space"));
+
+  char path[PATH_MAX];
+  ssnprintf(path, sizeof(path), "%s/my collectd.conf", dir);
+  int status = cf_read(path);
+
+  /* Paths with escaped white space continue to work. */
+  char escaped[PATH_MAX];
+  ssnprintf(escaped, sizeof(escaped), "%s/my\\ collectd.conf", dir);
+  int status_escaped = cf_read(escaped);
+
+  remove_file(dir, "my collectd.conf");
+  rmdir(dir);
+
+  EXPECT_EQ_INT(0, status);
+  EXPECT_EQ_INT(0, status_escaped);
+  EXPECT_EQ_STR("white-space", global_option_get("Hostname"));
+
+  return 0;
+}
+
+/* Reads the same two files by directory and by wildcard. */
+DEF_TEST(directory_and_wildcard) {
+  char const *suffixes[] = {"", "/*.conf"};
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(suffixes); i++) {
+    CHECK_ZERO(global_option_set("Hostname", "unset", false));
+    CHECK_ZERO(global_option_set("PIDFile", "unset", false));
+
+    char dir[] = "/tmp/collectd_configfile_test.XXXXXX";
+    CHECK_NOT_NULL(mkdtemp(dir));
+    CHECK_ZERO(write_option(dir, "10 host.conf", "Hostname", "included"));
+    CHECK_ZERO(write_option(dir, "20-(pid).conf", "PIDFile", "/included.pid"));
+
+    char path[PATH_MAX];
+    ssnprintf(path, sizeof(path), "%s%s", dir, suffixes[i]);
+    int status = cf_read(path);
+
+    remove_file(dir, "10 host.conf");
+    remove_file(dir, "20-(pid).conf");
+    rmdir(dir);
+
+    EXPECT_EQ_INT(0, status);
+    EXPECT_EQ_STR("included", global_option_get("Hostname"));
+    EXPECT_EQ_STR("/included.pid", global_option_get("PIDFile"));
+  }
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(resource_attribute);
+  RUN_TEST(path_with_white_space);
+  RUN_TEST(directory_and_wildcard);
 
   END_TEST;
 }
