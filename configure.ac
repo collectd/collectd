@@ -7395,7 +7395,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_hugepages="no (requires v5 compatibility mode)"
 	plugin_intel_rdt="no (requires v5 compatibility mode)"
 	plugin_ipmi="no (requires v5 compatibility mode)"
-	plugin_iptables="no (requires v5 compatibility mode)"
 	plugin_ipvs="no (requires v5 compatibility mode)"
 	plugin_madwifi="no (requires v5 compatibility mode)"
 	plugin_mbmon="no (requires v5 compatibility mode)"

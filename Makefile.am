@@ -1349,6 +1349,13 @@ iptables_la_SOURCES = src/iptables.c
 iptables_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBIPTC_CPPFLAGS)
 iptables_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 iptables_la_LIBADD = $(BUILD_WITH_LIBIPTC_LDFLAGS)
+
+test_plugin_iptables_SOURCES = src/iptables_test.c
+test_plugin_iptables_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBIPTC_CPPFLAGS)
+test_plugin_iptables_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_iptables_LDADD = libplugin_mock.la $(BUILD_WITH_LIBIPTC_LDFLAGS)
+check_PROGRAMS += test_plugin_iptables
+TESTS += test_plugin_iptables
 endif
 
 if BUILD_PLUGIN_IPMI

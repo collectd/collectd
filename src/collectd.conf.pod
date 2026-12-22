@@ -4551,6 +4551,28 @@ following configuration:
 
 =head2 Plugin C<iptables>
 
+The I<iptables plugin> reports the byte and packet counters of selected
+B<iptables> and B<ip6tables> rules as the metrics C<iptables.rule.io> and
+C<iptables.rule.packets>. Each metric has the labels C<network.type> (C<ipv4>
+or C<ipv6>), C<iptables.table> and C<iptables.chain>, plus:
+
+=over 4
+
+=item C<iptables.rule.comment>
+
+The comment of the rule. Set when rules are selected by their comment.
+
+=item C<iptables.rule.number>
+
+The position of the rule in the chain, starting at one. Set when a rule is
+selected by its number.
+
+=item C<iptables.rule.name>
+
+The configured I<Name>. Only set if a I<Name> is configured.
+
+=back
+
 =over 4
 
 =item B<Chain> I<Table> I<Chain> [I<Comment|Number> [I<Name>]]
@@ -4560,15 +4582,15 @@ following configuration:
 Select the iptables/ip6tables filter rules to count packets and bytes from.
 
 If only I<Table> and I<Chain> are given, this plugin will collect the counters
-of all rules which have a comment-match. The comment is then used as
-type-instance.
+of all rules which have a comment-match.
 
-If I<Comment> or I<Number> is given, only the rule with the matching comment or
-the I<n>th rule will be collected. Again, the comment (or the number) will be
-used as the type-instance.
+If I<Comment> or I<Number> is given, only the rules with a matching comment or
+the I<n>th rule will be collected. Note that inserting or deleting a rule
+changes the numbers of the rules that follow it, so that a I<Number> may then
+select a different rule.
 
-If I<Name> is supplied, it will be used as the type-instance instead of the
-comment or the number.
+If I<Name> is supplied, it will be reported in the C<iptables.rule.name> label,
+in addition to the comment or the number.
 
 =back
 
