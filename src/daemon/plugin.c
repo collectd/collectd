@@ -2191,28 +2191,13 @@ EXPORT int plugin_dispatch_notification(const notification_t *notif) {
   return 0;
 } /* int plugin_dispatch_notification */
 
-EXPORT void plugin_log(int level, const char *format, ...) {
-  char msg[1024];
-  va_list ap;
-  llentry_t *le;
-
-#if !COLLECT_DEBUG
-  if (level >= LOG_DEBUG)
-    return;
-#endif
-
-  va_start(ap, format);
-  vsnprintf(msg, sizeof(msg), format, ap);
-  msg[sizeof(msg) - 1] = '\0';
-  va_end(ap);
-
+static void plugin_log_string(int level, char const *msg) {
   if (list_log == NULL) {
     fprintf(stderr, "%s\n", msg);
     return;
   }
 
-  le = llist_head(list_log);
-  while (le != NULL) {
+  for (llentry_t *le = llist_head(list_log); le != NULL; le = le->next) {
     callback_func_t *cf = le->value;
     plugin_log_cb callback = cf->cf_callback.log;
 
@@ -2220,9 +2205,68 @@ EXPORT void plugin_log(int level, const char *format, ...) {
      * (interval) information of the calling plugin */
 
     (*callback)(level, msg, &cf->cf_udata);
-
-    le = le->next;
   }
+}
+
+EXPORT void plugin_log(int level, const char *format, ...) {
+#if !COLLECT_DEBUG
+  if (level >= LOG_DEBUG)
+    return;
+#endif
+
+  /* First, try and fit the log message into a page. This will work for >99% of
+   * log messages. */
+  long buffer_size = sysconf(_SC_PAGESIZE);
+  if (buffer_size <= 0) {
+    buffer_size = 4096;
+  }
+
+  char buffer[buffer_size];
+
+  va_list ap;
+  va_start(ap, format);
+  int len = vsnprintf(buffer, sizeof(buffer), format, ap);
+  va_end(ap);
+
+  if (len < 0) {
+    fprintf(stderr,
+            "plugin_log: formatting log message failed: format=\"%s\"\n",
+            format);
+    return;
+  }
+
+  /* If the message fit into the buffer, print it and return.
+   * The vast majority of log messages take this path. */
+  if ((size_t)len < sizeof(buffer)) {
+    plugin_log_string(level, buffer);
+    return;
+  }
+
+  /* For truly large log messages, allocate space on the heap.
+   * Clamp at 1 MByte. */
+  size_t sz = (size_t)len + 1;
+  if (sz > 1024 * 1024) {
+    sz = 1024 * 1024;
+  }
+
+  char *heap = malloc(sz);
+  if (heap == NULL) {
+    fprintf(stderr, "plugin_log: malloc failed: %s\n", STRERRNO);
+
+    /* Print the truncated message. */
+    plugin_log_string(level, buffer);
+    return;
+  }
+
+  va_start(ap, format);
+  (void)vsnprintf(heap, sz, format, ap);
+  va_end(ap);
+
+  heap[sz - 1] = 0;
+
+  plugin_log_string(level, heap);
+
+  free(heap);
 } /* void plugin_log */
 
 void daemon_log(int level, const char *format, ...) {
