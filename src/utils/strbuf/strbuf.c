@@ -290,30 +290,29 @@ int strbuf_print_escaped(strbuf_t *buf, char const *s, char const *need_escape,
 static void bitmap_set(uint64_t b[static 4], uint8_t v) {
   uint8_t index = v / 64;
   uint8_t bit = v % 64;
-  b[index] |= 1 << bit;
+  b[index] |= UINT64_C(1) << bit;
+}
+
+static void bitmap_unset(uint64_t b[static 4], uint8_t v) {
+  uint8_t index = v / 64;
+  uint8_t bit = v % 64;
+  b[index] &= ~(UINT64_C(1) << bit);
 }
 
 static bool bitmap_lookup(uint64_t b[static 4], uint8_t v) {
   uint8_t index = v / 64;
   uint8_t bit = v % 64;
-  return (b[index] & (1 << bit)) != 0;
+  return (b[index] & (UINT64_C(1) << bit)) != 0;
 }
 
-int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
-                            char replace_char) {
-  if (buf == NULL || s == NULL || accept == NULL || accept[0] == 0 ||
-      replace_char == 0) {
+/* strbuf_print_with_bitmap is a helper function for strbuf_print_restricted and
+ * strbuf_print_sanitized. It prints a copy of "s" to "buf", replacing each
+ * character that is not set in "bitmap" with "replace_char". */
+static int strbuf_print_with_bitmap(strbuf_t *buf, char const *s,
+                                    uint64_t bitmap[static 4],
+                                    char replace_char) {
+  if (buf == NULL || s == NULL || replace_char == 0) {
     return EINVAL;
-  }
-  if (strchr(accept, replace_char) == NULL) {
-    return EINVAL;
-  }
-
-  /* Create a bitmap so we can do an efficient "accept" lookup without
-   * branching/looping. */
-  uint64_t bitmap[4] = {0};
-  for (size_t i = 0; accept[i] != 0; i++) {
-    bitmap_set(bitmap, (uint8_t)accept[i]);
   }
 
   size_t start_pos = buf->pos;
@@ -331,4 +330,39 @@ int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
   }
 
   return status;
+}
+
+int strbuf_print_restricted(strbuf_t *buf, char const *s, char const *accept,
+                            char replace_char) {
+  if (accept == NULL || strcmp(accept, "") == 0 ||
+      strchr(accept, replace_char) == NULL) {
+    return EINVAL;
+  }
+
+  /* Create a bitmap so we can do an efficient "accept" lookup without
+   * branching/looping. */
+  uint64_t bitmap[4] = {0};
+  for (size_t i = 0; accept[i] != 0; i++) {
+    bitmap_set(bitmap, (uint8_t)accept[i]);
+  }
+
+  return strbuf_print_with_bitmap(buf, s, bitmap, replace_char);
+}
+
+int strbuf_print_sanitized(strbuf_t *buf, char const *s, char const *reject,
+                           char replace_char) {
+  if (reject == NULL || strcmp(reject, "") == 0 ||
+      strchr(reject, replace_char) != NULL) {
+    return EINVAL;
+  }
+
+  /* Create a bitmap so we can do an efficient "reject" lookup without
+   * branching/looping. */
+  uint64_t bitmap[4];
+  memset(bitmap, -1, sizeof(bitmap));
+  for (size_t i = 0; reject[i] != 0; i++) {
+    bitmap_unset(bitmap, (uint8_t)reject[i]);
+  }
+
+  return strbuf_print_with_bitmap(buf, s, bitmap, replace_char);
 }
