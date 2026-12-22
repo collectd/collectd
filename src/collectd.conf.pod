@@ -9090,6 +9090,31 @@ L<sensors.conf(5)> for details.
 The B<lm_sensors> homepage can be found at
 L<http://secure.netroedge.com/~lm78/>.
 
+The plugin reports the following metrics:
+
+=over 4
+
+=item B<hw.voltage> (C<V>)
+
+=item B<hw.current> (C<A>)
+
+=item B<hw.fan.speed> (C<rpm>)
+
+=item B<hw.temperature> (C<Cel>)
+
+=item B<hw.power> (C<W>)
+
+=item B<hw.humidity> (ratio between 0 and 1)
+
+=back
+
+Each metric has the labels B<hw.id> (C<I<chip>/I<feature>>), B<hw.name> (the
+feature name, e.g. "in0"), B<hw.parent> (the chip name, e.g.
+"it8712-isa-0290") and B<hw.type> (C<voltage>, C<current>, C<fan>,
+C<temperature>, C<power> or C<humidity>).
+
+B<Options:>
+
 =over 4
 
 =item B<SensorConfigFile> I<File>
@@ -9105,7 +9130,9 @@ I<it8712-isa-0290/voltage-in1>" will cause collectd to gather data for the
 voltage sensor I<in1> of the I<it8712> on the isa bus at the address 0290.
 
 The value passed to this option has the format
-"I<plugin_instance>/I<type>-I<type_instance>".
+"I<chip-bus-address>/I<type>-I<feature>", where I<type> is one of C<voltage>,
+C<current>, C<fanspeed>, C<temperature>, C<power> or C<humidity>. If
+B<UseLabels> is enabled, I<feature> is the sensor's label.
 
 See F</"IGNORELISTS"> for details.
 
@@ -9121,9 +9148,10 @@ and all other sensors are collected.
 
 =item B<UseLabels> I<true>|I<false>
 
-Configures how sensor readings are reported. When set to I<true>, sensor
-readings are reported using their descriptive label (e.g. "VCore"). When set to
-I<false> (the default) the sensor name is used ("in0").
+When set to I<true>, the sensor's descriptive label (e.g. "VCore") is reported
+in the B<hw.sensor_location> label and used to match the B<Sensor> option. When
+set to I<false> (the default), no B<hw.sensor_location> label is added and the
+B<Sensor> option matches the feature name (e.g. "in0").
 
 =back
 
