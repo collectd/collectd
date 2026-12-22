@@ -116,8 +116,8 @@ build image, except `gpu_nvidia`, which needs NVIDIA's proprietary library.
 The `distroless` image includes only plugins that need no shared libraries
 beyond those of the default configuration. Besides the loaded ones, these are
 `buddyinfo`, `cgroups`, `contextswitch`, `cpufreq`, `cpusleep`, `entropy`,
-`ethstat`, `infiniband`, `ipc`, `irq`, `mdevents`, `pcie_errors`, `processes`,
-`protocols`, `swap`, `tail`, `users`, and `write_log`.
+`ethstat`, `fhcount`, `infiniband`, `ipc`, `irq`, `mdevents`, `pcie_errors`,
+`processes`, `protocols`, `swap`, `tail`, `users`, and `write_log`.
 
 ### Plugin notes
 

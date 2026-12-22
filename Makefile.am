@@ -1186,6 +1186,12 @@ if BUILD_PLUGIN_FHCOUNT
 pkglib_LTLIBRARIES += fhcount.la
 fhcount_la_SOURCES = src/fhcount.c
 fhcount_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_fhcount_SOURCES = src/fhcount_test.c
+test_plugin_fhcount_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_fhcount_LDADD = libplugin_mock.la
+check_PROGRAMS += test_plugin_fhcount
+TESTS += test_plugin_fhcount
 endif
 
 if BUILD_PLUGIN_FILECOUNT

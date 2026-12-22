@@ -3506,7 +3506,10 @@ expected from them. This is documented in great detail in L<collectd-exec(5)>.
 =head2 Plugin C<fhcount>
 
 The C<fhcount> plugin provides statistics about used, unused and total number of
-file handles on Linux.
+file handles on Linux, read from F</proc/sys/fs/file-nr>. The number of used
+and unused file handles is reported as C<system.file_handle.usage>, with the
+label C<system.file_handle.state> set to C<used> or C<unused>, and the maximum
+number as C<system.file_handle.limit>.
 
 The I<fhcount plugin> provides the following configuration options:
 
@@ -3514,13 +3517,15 @@ The I<fhcount plugin> provides the following configuration options:
 
 =item B<ValuesAbsolute> B<true>|B<false>
 
-Enables or disables reporting of file handles usage in absolute numbers,
-e.g. file handles used. Defaults to B<true>.
+Enables or disables reporting of C<system.file_handle.usage> and
+C<system.file_handle.limit>, i.e. the absolute numbers of file handles.
+Defaults to B<true>.
 
 =item B<ValuesPercentage> B<false>|B<true>
 
-Enables or disables reporting of file handles usage in percentages, e.g.
-percent of file handles used. Defaults to B<false>.
+Enables or disables reporting of C<system.file_handle.utilization>, i.e. the
+used and unused file handles as a fraction of the maximum, between 0 and 1.
+Defaults to B<false>.
 
 =back
 
