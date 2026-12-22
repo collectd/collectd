@@ -154,6 +154,7 @@ typedef struct {
   cdtime_t time; /* TODO(octo): use ms or µs instead? */
   cdtime_t interval;
   meta_data_t *meta;
+  double rate; /* Counter rate set by uc_update(), or NAN if unavailable. */
 } metric_t;
 
 /* metric_identity writes the identity of the metric "m" to "buf", using the
