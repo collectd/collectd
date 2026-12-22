@@ -186,8 +186,66 @@ DEF_TEST(uc_get_rate) {
   return 0;
 }
 
+DEF_TEST(queued_counter_rates) {
+  metric_family_t fam = {.name = "test.queued", .type = METRIC_TYPE_COUNTER};
+  metric_t m = {.family = &fam};
+  fam.metric = (metric_list_t){.ptr = &m, .num = 1};
+  counter_t const values[] = {10, 10, 20, 50};
+  gauge_t const rates[] = {NAN, 0, 10, 30};
+  metric_family_t *queued[STATIC_ARRAY_SIZE(values)];
+
+  /* The writer may not run until all three samples have been dispatched. */
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(values); i++) {
+    m.time = TIME_T_TO_CDTIME_T(i + 1);
+    m.value.counter = values[i];
+    CHECK_ZERO(uc_update(&fam));
+    queued[i] = metric_family_clone(&fam);
+    CHECK_NOT_NULL(queued[i]);
+  }
+
+  gauge_t rate;
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(queued); i++) {
+    CHECK_ZERO(uc_get_rate(queued[i]->metric.ptr, &rate));
+    EXPECT_EQ_DOUBLE(rates[i], rate);
+    metric_family_free(queued[i]);
+  }
+
+  /* A lookup by identity still returns the latest rate. */
+  metric_t lookup = {.family = &fam};
+  CHECK_ZERO(uc_get_rate(&lookup, &rate));
+  EXPECT_EQ_DOUBLE(30, rate);
+  return 0;
+}
+
+DEF_TEST(legacy_counter_rate) {
+  data_source_t source = {.name = "value", .type = DS_TYPE_COUNTER};
+  data_set_t ds = {.type = "test", .ds_num = 1, .ds = &source};
+  value_t value = {.counter = 10};
+  value_list_t vl = {.plugin = "legacy",
+                     .type = "test",
+                     .values = &value,
+                     .values_len = 1,
+                     .time = TIME_T_TO_CDTIME_T(1)};
+  metric_family_t *fam = plugin_value_list_to_metric_family(&vl, &ds, 0);
+  CHECK_NOT_NULL(fam);
+  CHECK_ZERO(uc_update(fam));
+  fam->metric.ptr->time += TIME_T_TO_CDTIME_T(1);
+  fam->metric.ptr->value.counter += 5;
+  CHECK_ZERO(uc_update(fam));
+  metric_family_free(fam);
+
+  /* Even a timestamped value list still looks up the latest cached rate. */
+  gauge_t *rates = uc_get_rate_vl(&ds, &vl);
+  CHECK_NOT_NULL(rates);
+  EXPECT_EQ_DOUBLE(5, rates[0]);
+  sfree(rates);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(uc_get_rate);
+  RUN_TEST(queued_counter_rates);
+  RUN_TEST(legacy_counter_rate);
 
   END_TEST;
 }

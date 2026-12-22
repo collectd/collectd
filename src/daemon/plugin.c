@@ -192,8 +192,6 @@ static bool record_statistics;
 /*
  * Static functions
  */
-static int plugin_dispatch_metric_internal(metric_family_t const *fam);
-
 static const char *plugin_get_dir(void) {
   if (plugindir == NULL)
     return PLUGINDIR;
@@ -2064,10 +2062,14 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
   return;
 }
 
-static int plugin_dispatch_metric_internal(metric_family_t const *fam) {
+static int plugin_dispatch_metric_internal(metric_family_t *fam) {
   /**** Handle caching here !! ****/
   int status = 0;
   if (pre_cache_chain != NULL) {
+    /* A pre-cache write runs before a rate is available for this sample. */
+    for (size_t i = 0; i < fam->metric.num; i++)
+      fam->metric.ptr[i].rate = NAN;
+
     status = fc_process_chain(fam, pre_cache_chain);
     if (status < 0) {
       WARNING("plugin_dispatch_values: Running the "

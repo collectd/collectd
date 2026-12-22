@@ -292,6 +292,7 @@ static int metric_clone_into(metric_t *dest, metric_t src) {
       .time = src.time,
       .interval = src.interval,
       .meta = meta_data_clone(src.meta),
+      .rate = src.rate,
   };
   if ((src.meta != NULL) && (dest->meta == NULL)) {
     return ENOMEM;

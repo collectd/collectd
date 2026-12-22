@@ -337,7 +337,10 @@ static int uc_update_rate(metric_t const *m, cache_entry_t *ce) {
   return EINVAL;
 }
 
-static int uc_update_metric(metric_t const *m) {
+static int uc_update_metric(metric_t *m) {
+  /* First samples and rejected updates have no rate. */
+  m->rate = NAN;
+
   strbuf_t buf = STRBUF_CREATE;
   int status = metric_identity(&buf, m);
   if (status != 0) {
@@ -382,6 +385,9 @@ static int uc_update_metric(metric_t const *m) {
     return err;
   }
 
+  if (IS_MONOTONIC(m->family->type))
+    m->rate = ce->values_gauge;
+
   DEBUG("uc_update: %s = %f", buf.ptr, ce->values_gauge);
 
   /* Update the history if it exists. TODO: Does history need to be an array? */
@@ -411,7 +417,7 @@ static int uc_update_metric(metric_t const *m) {
   return 0;
 } /* int uc_update_metric */
 
-int uc_update(metric_family_t const *fam) {
+int uc_update(metric_family_t *fam) {
   int ret = 0;
   for (size_t i = 0; i < fam->metric.num; i++) {
     int status = uc_update_metric(fam->metric.ptr + i);
@@ -481,6 +487,11 @@ int uc_get_rate(metric_t const *m, gauge_t *ret) {
     return 0;
   case METRIC_TYPE_COUNTER:
   case METRIC_TYPE_COUNTER_FP:
+    /* Only an identifier without a sample time needs a cache lookup. */
+    if (m->time != 0) {
+      *ret = m->rate;
+      return 0;
+    }
     break;
   case METRIC_TYPE_UP_DOWN:
     *ret = (gauge_t)m->value.up_down;
@@ -521,6 +532,8 @@ gauge_t *uc_get_rate_vl(const data_set_t *ds, const value_list_t *vl) {
       return NULL;
     }
 
+    /* Legacy value lists do not carry the rate computed at dispatch. */
+    fam->metric.ptr->time = 0;
     int status = uc_get_rate(fam->metric.ptr, ret + i);
     metric_family_free(fam);
     if (status != 0) {

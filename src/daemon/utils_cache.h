@@ -39,10 +39,10 @@
 #define STATE_MISSING 15
 
 int uc_check_timeout(void);
-int uc_update(metric_family_t const *fam);
+/* Update the cache and record the computed rate on each counter sample. */
+int uc_update(metric_family_t *fam);
 
-/* uc_get_rate_vl returns the rate of change for cumulative types (counters) in
- * `vl`. This is a convenience function for `uc_get_rate`. */
+/* uc_get_rate_vl looks up the latest cached rates for counters in `vl`. */
 gauge_t *uc_get_rate_vl(const data_set_t *ds, const value_list_t *vl);
 
 int uc_get_rate_by_name(const char *name, gauge_t *ret_value);
@@ -58,12 +58,15 @@ int uc_get_rate_by_name(const char *name, gauge_t *ret_value);
  * occurred by comparing the time returned by `uc_first_metric()` with the
  * metric time: in an overflow/reset situation, the values are equal.
  *
+ * For timestamped counters, return the rate recorded by uc_update(), even
+ * if it is NAN. A counter with no timestamp requests the latest cached rate.
+ *
  * For non-cumulative types (gauge), the function takes a short cut and returns
  * `m->value.gauge` in `ret_value`. Since this is a fast operation, plugin
  * authors are discouraged from writing special cases for gauge metrics.
  *
- * Returns zero on success, ENOENT if the metric is not in the cache, and
- * EAGAIN if the metric has state STATE_MISSING. */
+ * Returns zero on success. Cache lookups return ENOENT if the metric is not
+ * in the cache and EAGAIN if the metric has state STATE_MISSING. */
 int uc_get_rate(metric_t const *m, gauge_t *ret_value);
 
 int uc_get_value_by_name(const char *name, value_t *ret_value);
