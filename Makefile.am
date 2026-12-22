@@ -1210,6 +1210,11 @@ if BUILD_PLUGIN_FSCACHE
 pkglib_LTLIBRARIES += fscache.la
 fscache_la_SOURCES = src/fscache.c
 fscache_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_fscache_SOURCES = src/fscache_test.c
+test_plugin_fscache_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_fscache_LDADD = libplugin_mock.la
+check_PROGRAMS += test_plugin_fscache
 endif
 
 if BUILD_PLUGIN_GMOND

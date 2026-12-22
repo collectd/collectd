@@ -23,9 +23,6 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
-#include <stdio.h>  /* a header needed for FILE */
-#include <stdlib.h> /* used for atoi */
-#include <string.h> /* a header needed for scanf function */
 
 #if !KERNEL_LINUX
 #error "This module only supports the Linux implementation of fscache"
@@ -34,188 +31,199 @@
 #define BUFSIZE 1024
 
 /*
-see /proc/fs/fscache/stats
-see Documentation/filesystems/caching/fscache.txt in linux kernel >= 2.6.30
+ * /proc/fs/fscache/stats consists of lines of the form
+ *
+ *   Acquire: n=2 nul=0 noc=0 ok=2 nbf=0 oom=0
+ *
+ * The meaning of the fields is described in
+ * Documentation/filesystems/caching/fscache.rst of the Linux kernel. The set of
+ * lines and fields differs between kernel versions. Most fields are event
+ * counters; the exceptions, which count objects that currently exist, are
+ * listed in "gauges" below and the "CacheOp" lines.
+ */
 
-This shows counts of a number of events that can happen in FS-Cache:
+enum {
+  FAM_EVENTS,
+  FAM_COOKIES,
+  FAM_COOKIES_LRU,
+  FAM_VOLUMES,
+  FAM_OPERATIONS,
+  FAM_REQUESTS,
+  FAM_BVECQ,
+  FAM_MAX,
+};
 
-CLASS   EVENT   MEANING
-======= ======= =======================================================
-Cookies idx=N   Number of index cookies allocated
-        dat=N   Number of data storage cookies allocated
-        spc=N   Number of special cookies allocated
-Objects alc=N   Number of objects allocated
-        nal=N   Number of object allocation failures
-        avl=N   Number of objects that reached the available state
-        ded=N   Number of objects that reached the dead state
-ChkAux  non=N   Number of objects that didn't have a coherency check
-        ok=N    Number of objects that passed a coherency check
-        upd=N   Number of objects that needed a coherency data update
-        obs=N   Number of objects that were declared obsolete
-Pages   mrk=N   Number of pages marked as being cached
-        unc=N   Number of uncache page requests seen
-Acquire n=N Number of acquire cookie requests seen
-        nul=N   Number of acq reqs given a NULL parent
-        noc=N   Number of acq reqs rejected due to no cache available
-        ok=N    Number of acq reqs succeeded
-        nbf=N   Number of acq reqs rejected due to error
-        oom=N   Number of acq reqs failed on ENOMEM
-Lookups n=N Number of lookup calls made on cache backends
-        neg=N   Number of negative lookups made
-        pos=N   Number of positive lookups made
-        crt=N   Number of objects created by lookup
-Updates n=N Number of update cookie requests seen
-        nul=N   Number of upd reqs given a NULL parent
-        run=N   Number of upd reqs granted CPU time
-Relinqs n=N Number of relinquish cookie requests seen
-        nul=N   Number of rlq reqs given a NULL parent
-        wcr=N   Number of rlq reqs waited on completion of creation
-AttrChg n=N Number of attribute changed requests seen
-        ok=N    Number of attr changed requests queued
-        nbf=N   Number of attr changed rejected -ENOBUFS
-        oom=N   Number of attr changed failed -ENOMEM
-        run=N   Number of attr changed ops given CPU time
-Allocs  n=N Number of allocation requests seen
-        ok=N    Number of successful alloc reqs
-        wt=N    Number of alloc reqs that waited on lookup completion
-        nbf=N   Number of alloc reqs rejected -ENOBUFS
-        ops=N   Number of alloc reqs submitted
-        owt=N   Number of alloc reqs waited for CPU time
-Retrvls n=N Number of retrieval (read) requests seen
-        ok=N    Number of successful retr reqs
-        wt=N    Number of retr reqs that waited on lookup completion
-        nod=N   Number of retr reqs returned -ENODATA
-        nbf=N   Number of retr reqs rejected -ENOBUFS
-        int=N   Number of retr reqs aborted -ERESTARTSYS
-        oom=N   Number of retr reqs failed -ENOMEM
-        ops=N   Number of retr reqs submitted
-        owt=N   Number of retr reqs waited for CPU time
-Stores  n=N Number of storage (write) requests seen
-        ok=N    Number of successful store reqs
-        agn=N   Number of store reqs on a page already pending storage
-        nbf=N   Number of store reqs rejected -ENOBUFS
-        oom=N   Number of store reqs failed -ENOMEM
-        ops=N   Number of store reqs submitted
-        run=N   Number of store reqs granted CPU time
-Ops pend=N  Number of times async ops added to pending queues
-        run=N   Number of times async ops given CPU time
-        enq=N   Number of times async ops queued for processing
-        dfr=N   Number of async ops queued for deferred release
-        rel=N   Number of async ops released
-        gc=N    Number of deferred-release async ops garbage collected
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_EVENTS] =
+        {
+            .name = "system.fscache.linux.events",
+            .help = "Events counted by FS-Cache.",
+            .unit = "{event}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_COOKIES] =
+        {
+            .name = "system.fscache.linux.cookie.count",
+            .help = "Number of data storage cookies.",
+            .unit = "{cookie}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_COOKIES_LRU] =
+        {
+            .name = "system.fscache.linux.cookie.lru.count",
+            .help = "Number of cookies on the LRU list.",
+            .unit = "{cookie}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_VOLUMES] =
+        {
+            .name = "system.fscache.linux.volume.count",
+            .help = "Number of volume cookies.",
+            .unit = "{volume}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_OPERATIONS] =
+        {
+            .name = "system.fscache.linux.operation.active",
+            .help = "Number of cache backend operations in progress.",
+            .unit = "{operation}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_REQUESTS] =
+        {
+            .name = "system.fscache.linux.netfs.request.count",
+            .help = "Number of netfs I/O requests and subrequests.",
+            .unit = "{request}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_BVECQ] =
+        {
+            .name = "system.fscache.linux.netfs.bvecq.count",
+            .help = "Number of allocated netfs buffer vector queue segments.",
+            .unit = "{segment}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+};
 
-63 events to collect in 13 groups
-*/
-static void fscache_submit(const char *section, const char *name,
-                           value_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
+static char const *const section_label = "system.fscache.linux.section";
+static char const *const event_label = "system.fscache.linux.event";
+static char const *const operation_label = "system.fscache.linux.operation";
+static char const *const request_label =
+    "system.fscache.linux.netfs.request.type";
 
-  vl.values = &value;
-  vl.values_len = 1;
+typedef struct {
+  char const *section;
+  char const *field;
+  int family;
+  char const *request_type;
+} fscache_gauge_t;
 
-  sstrncpy(vl.plugin, "fscache", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, section, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, "fscache_stat", sizeof(vl.type));
-  sstrncpy(vl.type_instance, name, sizeof(vl.type_instance));
+static fscache_gauge_t const gauges[] = {
+    {"Cookies", "n", FAM_COOKIES},
+    {"Cookies", "v", FAM_VOLUMES},
+    {"LRU", "n", FAM_COOKIES_LRU},
+    {"Objs", "bq", FAM_BVECQ},
+    {"Objs", "rr", FAM_REQUESTS, "request"},
+    {"Objs", "sr", FAM_REQUESTS, "subrequest"},
+    {"RdHelp", "rr", FAM_REQUESTS, "request"},
+    {"RdHelp", "sr", FAM_REQUESTS, "subrequest"},
+};
 
-  plugin_dispatch_values(&vl);
+static void fscache_append(metric_family_t *fams, char const *section,
+                           char const *field, int64_t value) {
+  if (strcmp("CacheOp", section) == 0) {
+    metric_family_append(&fams[FAM_OPERATIONS], operation_label, field,
+                         (value_t){.up_down = value}, NULL);
+    return;
+  }
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(gauges); i++) {
+    if (strcmp(gauges[i].section, section) != 0 ||
+        strcmp(gauges[i].field, field) != 0)
+      continue;
+
+    metric_t m = {.value.up_down = value};
+    if (gauges[i].request_type != NULL)
+      metric_label_set(&m, request_label, gauges[i].request_type);
+    metric_family_metric_append(&fams[gauges[i].family], m);
+    metric_reset(&m);
+    return;
+  }
+
+  // "LRU: at=" is the time until the LRU timer expires, in jiffies.
+  if (strcmp("LRU", section) == 0 && strcmp("at", field) == 0)
+    return;
+
+  metric_t m = {0};
+  metric_label_set(&m, section_label, section);
+  metric_family_append(&fams[FAM_EVENTS], event_label, field,
+                       (value_t){.counter = (uint64_t)value}, &m);
+  metric_reset(&m);
 }
 
-static void fscache_read_stats_file(FILE *fh) {
-  char section[DATA_MAX_NAME_LEN];
-  size_t section_len;
+/* fscache_parse_line appends the fields of one line of the statistics file to
+ * "fams". The line is modified in the process. */
+static void fscache_parse_line(metric_family_t *fams, char *line) {
+  char *colon = strchr(line, ':');
+  if (colon == NULL)
+    return;
+  *colon = 0;
 
-  char linebuffer[BUFSIZE];
+  // Remove the padding between the section name and the colon.
+  for (size_t len = strlen(line); len > 0 && isspace((int)line[len - 1]); len--)
+    line[len - 1] = 0;
 
-  /*
-   *  cat /proc/fs/fscache/stats
-   *      FS-Cache statistics
-   *      Cookies: idx=2 dat=0 spc=0
-   *      Objects: alc=0 nal=0 avl=0 ded=0
-   *      ChkAux : non=0 ok=0 upd=0 obs=0
-   *      Pages  : mrk=0 unc=0
-   *      Acquire: n=2 nul=0 noc=0 ok=2 nbf=0 oom=0
-   *      Lookups: n=0 neg=0 pos=0 crt=0
-   *      Updates: n=0 nul=0 run=0
-   *      Relinqs: n=0 nul=0 wcr=0
-   *      AttrChg: n=0 ok=0 nbf=0 oom=0 run=0
-   *      Allocs : n=0 ok=0 wt=0 nbf=0
-   *      Allocs : ops=0 owt=0
-   *      Retrvls: n=0 ok=0 wt=0 nod=0 nbf=0 int=0 oom=0
-   *      Retrvls: ops=0 owt=0
-   *      Stores : n=0 ok=0 agn=0 nbf=0 oom=0
-   *      Stores : ops=0 run=0
-   *      Ops    : pend=0 run=0 enq=0
-   *      Ops    : dfr=0 rel=0 gc=0
-   */
+  char *fields[32];
+  int fields_num = strsplit(colon + 1, fields, STATIC_ARRAY_SIZE(fields));
 
-  /* Read file line by line */
-  while (fgets(linebuffer, sizeof(linebuffer), fh) != NULL) {
-    char *lineptr;
-    char *fields[32];
-    int fields_num;
-
-    /* Find the colon and replace it with a null byte */
-    lineptr = strchr(linebuffer, ':');
-    if (lineptr == NULL)
+  for (int i = 0; i < fields_num; i++) {
+    char *value_str = strchr(fields[i], '=');
+    if (value_str == NULL)
       continue;
-    *lineptr = 0;
-    lineptr++;
+    *value_str = 0;
+    value_str++;
 
-    /* Copy and clean up the section name */
-    sstrncpy(section, linebuffer, sizeof(section));
-    section_len = strlen(section);
-    while ((section_len > 0) && isspace((int)section[section_len - 1])) {
-      section_len--;
-      section[section_len] = 0;
-    }
-    if (section_len == 0)
+    // Skips values which are not a single integer, e.g. "bqs=4,4".
+    char *endptr = NULL;
+    int64_t value = (int64_t)strtoll(value_str, &endptr, 10);
+    if (endptr == value_str || *endptr != 0)
       continue;
 
-    fields_num = strsplit(lineptr, fields, STATIC_ARRAY_SIZE(fields));
-    if (fields_num <= 0)
-      continue;
-
-    for (int i = 0; i < fields_num; i++) {
-      char *field_name;
-      char *field_value_str;
-      value_t field_value_cnt;
-      int status;
-
-      field_name = fields[i];
-      assert(field_name != NULL);
-
-      field_value_str = strchr(field_name, '=');
-      if (field_value_str == NULL)
-        continue;
-      *field_value_str = 0;
-      field_value_str++;
-
-      status = parse_value(field_value_str, &field_value_cnt, DS_TYPE_DERIVE);
-      if (status != 0)
-        continue;
-
-      fscache_submit(section, field_name, field_value_cnt);
-    }
-  } /* while (fgets) */
-} /* void fscache_read_stats_file */
+    fscache_append(fams, line, fields[i], value);
+  }
+}
 
 static int fscache_read(void) {
-  char proc_fs_fscache_stats[PATH_MAX] = {0};
-  ssnprintf(proc_fs_fscache_stats, sizeof(proc_fs_fscache_stats),
-            "%s/fs/fscache/stats", proc_dir());
+  char path[PATH_MAX] = {0};
+  ssnprintf(path, sizeof(path), "%s/fs/fscache/stats", proc_dir());
 
-  FILE *fh = fopen(proc_fs_fscache_stats, "r");
+  FILE *fh = fopen(path, "r");
   if (fh == NULL) {
-    ERROR("fscache plugin: fopen(\"%s\") failed: %s", proc_fs_fscache_stats,
-          STRERRNO);
+    ERROR("fscache plugin: fopen(\"%s\") failed: %s", path, STRERRNO);
     return -1;
   }
 
-  fscache_read_stats_file(fh);
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  char line[BUFSIZE];
+  while (fgets(line, sizeof(line), fh) != NULL)
+    fscache_parse_line(fams, line);
 
   fclose(fh);
-  return 0;
+
+  int ret = 0;
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR("fscache plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+      ret = status;
+    }
+    metric_family_metric_reset(&fams[i]);
+  }
+
+  return ret;
 }
 
 void module_register(void) {
