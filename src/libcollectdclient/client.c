@@ -324,7 +324,7 @@ static int lcc_receive(lcc_connection_t *c, /* {{{ */
   /* Allocate space for the char-pointers */
   res.lines_num = (size_t)res.status;
   res.status = 0;
-  res.lines = malloc(res.lines_num * sizeof(*res.lines));
+  res.lines = calloc(res.lines_num, sizeof(*res.lines));
   if (res.lines == NULL) {
     lcc_set_errno(c, ENOMEM);
     return -1;
@@ -671,7 +671,7 @@ int lcc_getval(lcc_connection_t *c, lcc_identifier_t *ident, /* {{{ */
 
   /* Allocate space for the values */
   if (ret_values != NULL) {
-    values = malloc(values_num * sizeof(*values));
+    values = calloc(values_num, sizeof(*values));
     if (values == NULL)
       BAIL_OUT(ENOMEM);
   }
@@ -879,7 +879,7 @@ int lcc_listval(lcc_connection_t *c, /* {{{ */
   }
 
   ident_num = res.lines_num;
-  ident = malloc(ident_num * sizeof(*ident));
+  ident = calloc(ident_num, sizeof(*ident));
   if (ident == NULL) {
     lcc_response_free(&res);
     lcc_set_errno(c, ENOMEM);
