@@ -146,6 +146,10 @@ static int ted_read_value(double *ret_power, double *ret_voltage) {
         escape_flag = 0;
         /* escape escape = single escape */
         if ((receive_buffer[i] == ESCAPE) && (package_buffer_pos >= 0)) {
+          if (package_buffer_pos >= (int)sizeof(package_buffer)) {
+            WARNING("ted plugin: Package is too long.");
+            return -1;
+          }
           package_buffer[package_buffer_pos] = ESCAPE;
           package_buffer_pos++;
         } else if (receive_buffer[i] == PKT_BEGIN) {
@@ -163,6 +167,10 @@ static int ted_read_value(double *ret_power, double *ret_voltage) {
       /* if we are in a package add byte to buffer
        * otherwise throw away */
       else if (package_buffer_pos >= 0) {
+        if (package_buffer_pos >= (int)sizeof(package_buffer)) {
+          WARNING("ted plugin: Package is too long.");
+          return -1;
+        }
         package_buffer[package_buffer_pos] = receive_buffer[i];
         package_buffer_pos++;
       }
