@@ -243,7 +243,7 @@ static int cjo_cfg_compare_bean(llentry_t *match, void *vdb) {
  */
 
 static int cjo_get_type(cjo_attribute_t *attribute) {
-  if (attribute->type != NULL) {
+  if (attribute->type == NULL) {
     return -EINVAL;
   }
 
