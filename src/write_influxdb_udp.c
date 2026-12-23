@@ -366,6 +366,15 @@ write_influxdb_udp_write(const data_set_t *ds, const value_list_t *vl,
   if (status == 0) /* no real values to send (nan) */
     return 0;
 
+  /* A single value list which is larger than the configured packet size
+   * would overflow send_buffer, so drop it. */
+  if ((size_t)status > wifxudp_config_packet_size) {
+    ERROR("write_influxdb_udp plugin: Value list of %i bytes does not fit "
+          "into a packet of %zu bytes, dropping it.",
+          status, wifxudp_config_packet_size);
+    return -1;
+  }
+
   pthread_mutex_lock(&send_buffer_lock);
   if (wifxudp_config_packet_size - send_buffer_fill < status)
     flush_buffer();
