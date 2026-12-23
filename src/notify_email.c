@@ -255,6 +255,12 @@ static int notify_email_notification(const notification_t *n,
             (email_subject == NULL) ? DEFAULT_SMTP_SUBJECT : email_subject,
             severity, n->host);
 
+  /* The Subject header must not contain line breaks or other control
+   * characters. */
+  for (char *pos = subject; *pos != '\0'; pos++)
+    if (iscntrl((unsigned char)*pos))
+      *pos = ' ';
+
   localtime_r(&CDTIME_T_TO_TIME_T(n->time), &timestamp_tm);
   strftime(timestamp_str, sizeof(timestamp_str), "%Y-%m-%d %H:%M:%S",
            &timestamp_tm);
