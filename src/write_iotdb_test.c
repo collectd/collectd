@@ -126,10 +126,10 @@ static int remove_fake_callback(fake_callback_t *callbacks, char const *name) {
   return ENOENT;
 }
 
-static int
-fake_plugin_register_write(char const *name,
-                           __attribute__((unused)) plugin_write_cb cb,
-                           user_data_t const *user_data) {
+static int fake_plugin_register_write(char const *name,
+                                      __attribute__((unused))
+                                      plugin_write_cb cb,
+                                      user_data_t const *user_data) {
   return store_fake_callback(fake_write_callbacks, name, user_data,
                              fake_register_write_status);
 }
