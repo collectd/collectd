@@ -102,6 +102,7 @@
 
 #define OVS_DB_POLL_TIMEOUT 1           /* poll receive timeout (sec) */
 #define OVS_DB_POLL_READ_BLOCK_SIZE 512 /* read block size (bytes) */
+#define OVS_DB_MAX_MESSAGE_SIZE (64 * 1024 * 1024) /* max message size */
 #define OVS_DB_DEFAULT_DB_NAME "Open_vSwitch"
 
 #define OVS_DB_EVENT_NONE 0
@@ -645,6 +646,13 @@ static int ovs_json_reader_push_data(ovs_json_reader_t *jreader,
   char *new_buff = NULL;
   size_t available = jreader->buff_size - jreader->buff_offset;
 
+  /* check the maximum message size */
+  if (jreader->buff_offset + data_len > OVS_DB_MAX_MESSAGE_SIZE) {
+    OVS_ERROR("maximum message size of %" PRIsz " bytes exceeded",
+              (size_t)OVS_DB_MAX_MESSAGE_SIZE);
+    return -1;
+  }
+
   /* check/update required memory space */
   if (available < data_len) {
     OVS_DEBUG("Reallocate buffer [size=%d, available=%d required=%d]",
@@ -876,7 +884,11 @@ static void *ovs_poll_worker(void *arg) {
       size_t json_len = 0;
       const char *json = NULL;
       OVS_DEBUG("recv(): received %zd bytes of data", nbytes);
-      ovs_json_reader_push_data(jreader, buff, nbytes);
+      if (ovs_json_reader_push_data(jreader, buff, nbytes) < 0) {
+        ovs_db_disconnect(pdb, jreader);
+        ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
+        continue;
+      }
       while (!ovs_json_reader_pop(jreader, &json, &json_len))
         /* process JSON data */
         ovs_db_json_data_process(pdb, json, json_len);
