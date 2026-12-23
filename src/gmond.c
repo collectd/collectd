@@ -679,6 +679,7 @@ static int mc_handle_metric(void *buffer, size_t buffer_size) /* {{{ */
 
     if (xdr_Ganglia_value_msg(&xdr, &msg))
       mc_handle_value_msg(&msg);
+    xdr_free((xdrproc_t)xdr_Ganglia_value_msg, (char *)&msg);
     break;
   }
 
@@ -687,14 +688,17 @@ static int mc_handle_metric(void *buffer, size_t buffer_size) /* {{{ */
     Ganglia_metadata_msg msg = {0};
     if (xdr_Ganglia_metadata_msg(&xdr, &msg))
       mc_handle_metadata_msg(&msg);
+    xdr_free((xdrproc_t)xdr_Ganglia_metadata_msg, (char *)&msg);
     break;
   }
 
   default:
     DEBUG("gmond plugin: Unknown format: %i", format);
+    xdr_destroy(&xdr);
     return -1;
   } /* switch (format) */
 
+  xdr_destroy(&xdr);
   return 0;
 } /* }}} int mc_handle_metric */
 
