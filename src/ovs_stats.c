@@ -897,8 +897,7 @@ static int ovs_stats_update_port(const char *uuid, yajl_val port) {
     }
   } else {
     // ifaces_root is [ "uuid", "<some_uuid>" ]
-    char *iface_uuid_str =
-        YAJL_GET_STRING(ovs_stats_array_get(ifaces_root, 1));
+    char *iface_uuid_str = YAJL_GET_STRING(ovs_stats_array_get(ifaces_root, 1));
 
     // Also checks if interface already registered
     ovs_stats_new_port_interface(portentry, iface_uuid_str);
