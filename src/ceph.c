@@ -75,6 +75,9 @@
 /** Timeout interval in seconds */
 #define CEPH_TIMEOUT_INTERVAL 1
 
+/** Maximum size of a JSON response we are willing to read from a daemon. */
+#define CEPH_MAX_JSON_LEN (64 * 1024 * 1024)
+
 /** Maximum path length for a UNIX domain socket on this system */
 #define UNIX_DOMAIN_SOCK_PATH_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
 
@@ -1185,6 +1188,9 @@ static ssize_t cconn_handle_event(struct cconn *io) {
     if (ret < 0) {
       return ret;
     }
+    /* read() returning 0 means the peer closed the connection. */
+    if (ret == 0)
+      return -ECONNRESET;
     io->amt += ret;
     if (io->amt >= sizeof(io->d->version)) {
       io->d->version = ntohl(io->d->version);
@@ -1211,9 +1217,18 @@ static ssize_t cconn_handle_event(struct cconn *io) {
     if (ret < 0) {
       return ret;
     }
+    /* read() returning 0 means the peer closed the connection. */
+    if (ret == 0)
+      return -ECONNRESET;
     io->amt += ret;
     if (io->amt >= sizeof(io->json_len)) {
       io->json_len = ntohl(io->json_len);
+      if (io->json_len > CEPH_MAX_JSON_LEN) {
+        ERROR("ceph plugin: cconn_handle_event(name=%s) JSON length %" PRIu32
+              " exceeds the maximum of %" PRIu32 ".",
+              io->d->name, io->json_len, (uint32_t)CEPH_MAX_JSON_LEN);
+        return -EMSGSIZE;
+      }
       io->amt = 0;
       io->state = CSTATE_READ_JSON;
       io->json = calloc(1, io->json_len + 1);
@@ -1232,6 +1247,9 @@ static ssize_t cconn_handle_event(struct cconn *io) {
     if (ret < 0) {
       return ret;
     }
+    /* read() returning 0 means the peer closed the connection. */
+    if (ret == 0)
+      return -ECONNRESET;
     io->amt += ret;
     if (io->amt >= io->json_len) {
       ret = cconn_process_json(io);
