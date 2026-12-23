@@ -384,6 +384,40 @@ static int ws_format_name(char *ret, int ret_len, const value_list_t *vl,
   return 0;
 }
 
+/* Copies `str' to `buf', with control characters replaced by underscores and
+ * `"', `\' and (for the human readable format, see RFC 5424) `]' prefixed by
+ * a backslash. Truncates to `size - 1' characters without cutting an escape
+ * sequence in half; `buf' is always terminated. */
+static void ws_escape(char *buf, size_t size, const char *str, bool json) {
+  if (size == 0)
+    return;
+
+  size_t dst = 0;
+
+  for (size_t src = 0; str[src] != 0; src++) {
+    unsigned char c = (unsigned char)str[src];
+    size_t len;
+
+    if ((c < 0x20) || (c == 0x7F)) {
+      c = '_';
+      len = 1;
+    } else if ((c == '"') || (c == '\\') || (!json && (c == ']'))) {
+      len = 2;
+    } else {
+      len = 1;
+    }
+
+    if (dst + len >= size)
+      break; /* Not enough room for the whole sequence. */
+
+    if (len == 2)
+      buf[dst++] = '\\';
+    buf[dst++] = (char)c;
+  }
+
+  buf[dst] = '\0';
+}
+
 static int ws_send_message(const char *key, const char *value, cdtime_t time,
                            struct ws_callback *cb, const char *plugin,
                            const char *plugin_instance,
@@ -409,7 +443,34 @@ static int ws_send_message(const char *key, const char *value, cdtime_t time,
   if (value[0] == 'n')
     return 0;
 
+  /* The HOSTNAME field of the syslog header is not quoted: replace control
+   * characters and spaces by underscores, leave everything else as it is. */
+  char hostname[2 * DATA_MAX_NAME_LEN];
+  sstrncpy(hostname, host, sizeof(hostname));
+  for (size_t i = 0; hostname[i] != 0; i++) {
+    unsigned char c = (unsigned char)hostname[i];
+    if ((c < 0x20) || (c == 0x7F) || (c == ' '))
+      hostname[i] = '_';
+  }
+
   if (strcasecmp("JSON", msg_format) == 0) {
+    /* Escaped copies of the fields which are quoted in the JSON message. */
+    char host_json[2 * DATA_MAX_NAME_LEN];
+    char plugin_escaped[2 * DATA_MAX_NAME_LEN];
+    char plugin_instance_escaped[2 * DATA_MAX_NAME_LEN];
+    char type_instance_escaped[2 * DATA_MAX_NAME_LEN];
+    char type_escaped[2 * DATA_MAX_NAME_LEN];
+    char key_escaped[2 * DATA_MAX_NAME_LEN];
+
+    ws_escape(host_json, sizeof(host_json), host, /* json = */ true);
+    ws_escape(plugin_escaped, sizeof(plugin_escaped), plugin, true);
+    ws_escape(key_escaped, sizeof(key_escaped), key, true);
+    ws_escape(plugin_instance_escaped, sizeof(plugin_instance_escaped),
+              plugin_instance, true);
+    ws_escape(type_instance_escaped, sizeof(type_instance_escaped),
+              type_instance, true);
+    ws_escape(type_escaped, sizeof(type_escaped), type, true);
+
     if (cb->host_tags) {
       host_tags_json_prefix = ",";
     }
@@ -423,10 +484,48 @@ static int ws_send_message(const char *key, const char *value, cdtime_t time,
         "\"type_instance\":\"%s\","
         " \"type\":\"%s\", \"interval\":%.0f }, \"hostname\":\"%s\" %s "
         "%s}\n",
-        rfc3339_timestamp, host, pid, CDTIME_T_TO_DOUBLE(time), metrics_prefix,
-        plugin, key, value, plugin, plugin_instance, type_instance, type,
-        CDTIME_T_TO_DOUBLE(interval), host, host_tags_json_prefix, host_tags);
+        rfc3339_timestamp, hostname, pid, CDTIME_T_TO_DOUBLE(time),
+        metrics_prefix, plugin_escaped, key_escaped, value, plugin_escaped,
+        plugin_instance_escaped, type_instance_escaped, type_escaped,
+        CDTIME_T_TO_DOUBLE(interval), host_json, host_tags_json_prefix,
+        host_tags);
   } else {
+    /* Escaped copies of the fields which are quoted in the human readable
+     * message. */
+    char plugin_escaped[2 * DATA_MAX_NAME_LEN];
+    char plugin_instance_escaped[2 * DATA_MAX_NAME_LEN];
+    char type_instance_escaped[2 * DATA_MAX_NAME_LEN];
+    char type_escaped[2 * DATA_MAX_NAME_LEN];
+    char ds_name_escaped[2 * DATA_MAX_NAME_LEN];
+
+    ws_escape(plugin_escaped, sizeof(plugin_escaped), plugin,
+              /* json = */ false);
+    ws_escape(plugin_instance_escaped, sizeof(plugin_instance_escaped),
+              plugin_instance, false);
+    ws_escape(type_instance_escaped, sizeof(type_instance_escaped),
+              type_instance, false);
+    ws_escape(type_escaped, sizeof(type_escaped), type, false);
+    ws_escape(ds_name_escaped, sizeof(ds_name_escaped),
+              (ds_name != NULL) ? ds_name : "", false);
+
+    /* The `plugin.key' part is not quoted: replace control characters by
+     * underscores only. */
+    char plugin_safe[2 * DATA_MAX_NAME_LEN];
+    char key_safe[2 * DATA_MAX_NAME_LEN];
+
+    sstrncpy(plugin_safe, plugin, sizeof(plugin_safe));
+    for (size_t i = 0; plugin_safe[i] != 0; i++) {
+      unsigned char c = (unsigned char)plugin_safe[i];
+      if ((c < 0x20) || (c == 0x7F))
+        plugin_safe[i] = '_';
+    }
+    sstrncpy(key_safe, key, sizeof(key_safe));
+    for (size_t i = 0; key_safe[i] != 0; i++) {
+      unsigned char c = (unsigned char)key_safe[i];
+      if ((c < 0x20) || (c == 0x7F))
+        key_safe[i] = '_';
+    }
+
     status = snprintf(
         /* The metric key-values are part of the syslog structrude data,
          * MessageFormat = "human" */
@@ -435,9 +534,10 @@ static int ws_send_message(const char *key, const char *value, cdtime_t time,
         " plugin=\"%s\" plugin_instance=\"%s\""
         " type_instance=\"%s\" type=\"%s\""
         " ds_name=\"%s\" interval=\"%.0f\"] %s %s.%s=\"%s\"\n",
-        rfc3339_timestamp, host, pid, metrics_prefix, value, plugin,
-        plugin_instance, type_instance, type, ds_name,
-        CDTIME_T_TO_DOUBLE(interval), host_tags, plugin, key, value);
+        rfc3339_timestamp, hostname, pid, metrics_prefix, value, plugin_escaped,
+        plugin_instance_escaped, type_instance_escaped, type_escaped,
+        ds_name_escaped, CDTIME_T_TO_DOUBLE(interval), host_tags, plugin_safe,
+        key_safe, value);
   }
   if (status < 0)
     return -1;
