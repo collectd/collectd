@@ -167,6 +167,10 @@ static int config_add(oconfig_item_t *ci) {
     return -1;
   }
 
+  /* VerifyPeer and VerifyHost are enabled by default. */
+  st->verify_peer = true;
+  st->verify_host = true;
+
   st->timeout = -1;
 
   int status = cf_util_get_string(ci, &st->name);
