@@ -61,6 +61,8 @@
   "servfail-answers sys-msec user-msec qa-latency cache-entries cache-hits "   \
   "cache-misses questions \n"
 
+#define POWERDNS_MAX_RESPONSE_SIZE (1024 * 1024)
+
 struct list_item_s;
 typedef struct list_item_s list_item_t;
 
@@ -529,6 +531,14 @@ static int powerdns_get_data_stream(list_item_t *item, char **ret_buffer) {
       break;
     }
 
+    if ((buffer_size + status) > POWERDNS_MAX_RESPONSE_SIZE) {
+      ERROR("powerdns plugin: response exceeds %i bytes, "
+            "aborting transfer.",
+            POWERDNS_MAX_RESPONSE_SIZE);
+      status = ENOMEM;
+      break;
+    }
+
     buffer_new = realloc(buffer, buffer_size + status + 1);
     if (buffer_new == NULL) {
       FUNC_ERROR("realloc");
@@ -546,6 +556,11 @@ static int powerdns_get_data_stream(list_item_t *item, char **ret_buffer) {
   if (status != 0) {
     sfree(buffer);
     return status;
+  }
+
+  if (buffer == NULL) {
+    ERROR("powerdns plugin: peer closed the connection without sending data.");
+    return -1;
   }
 
   *ret_buffer = buffer;
