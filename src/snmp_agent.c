@@ -123,6 +123,9 @@ typedef struct data_definition_s data_definition_t;
 
 struct snmp_agent_ctx_s {
   pthread_t thread;
+  /* Locking order: `agentx_lock' is always acquired before `lock', and only
+   * in the outermost functions. Acquiring them in the opposite order would
+   * deadlock against the AgentX thread. */
   pthread_mutex_t lock;
   pthread_mutex_t agentx_lock;
   struct tree *tp;
@@ -690,8 +693,6 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
       return;
   }
 
-  pthread_mutex_lock(&g_agent->agentx_lock);
-
   int reg_oids = -1; /* Number of registered oids for given instance */
 
   for (size_t i = 0; i < dd->oids_len; i++) {
@@ -705,10 +706,8 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   }
 
   /* Checking if any metrics are left registered */
-  if (reg_oids != 0) {
-    pthread_mutex_unlock(&g_agent->agentx_lock);
+  if (reg_oids != 0)
     return;
-  }
 
   /* All metrics have been unregistered. Unregistering index key OIDs */
   int keys_processed = 0;
@@ -727,7 +726,6 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
     if (++keys_processed >= td->index_keys_len)
       break;
   }
-  pthread_mutex_unlock(&g_agent->agentx_lock);
 
   /* All OIDs have been unregistered so we dont need this instance registered
    * as well */
@@ -753,9 +751,7 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   sfree(val);
 
   if (index != NULL) {
-    pthread_mutex_lock(&g_agent->agentx_lock);
     snmp_agent_unregister_oid_index(&td->index_oid, *index);
-    pthread_mutex_unlock(&g_agent->agentx_lock);
 
     c_avl_remove(td->index_instance, index, NULL, (void **)&ind_oid);
     c_avl_remove(td->instance_index, index_oid, NULL, (void **)&index);
@@ -766,8 +762,7 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   }
 }
 
-static int snmp_agent_clear_missing(const value_list_t *vl,
-                                    __attribute__((unused)) user_data_t *ud) {
+static int snmp_agent_clear_missing_nolock(const value_list_t *vl) {
   if (vl == NULL)
     return -EINVAL;
 
@@ -800,6 +795,19 @@ static int snmp_agent_clear_missing(const value_list_t *vl,
   }
 
   return 0;
+}
+
+static int snmp_agent_clear_missing(const value_list_t *vl,
+                                    __attribute__((unused)) user_data_t *ud) {
+  pthread_mutex_lock(&g_agent->agentx_lock);
+  pthread_mutex_lock(&g_agent->lock);
+
+  int status = snmp_agent_clear_missing_nolock(vl);
+
+  pthread_mutex_unlock(&g_agent->lock);
+  pthread_mutex_unlock(&g_agent->agentx_lock);
+
+  return status;
 }
 
 static void snmp_agent_free_data(data_definition_t **dd) {
@@ -1081,8 +1089,6 @@ static int snmp_agent_form_reply(struct netsnmp_request_info_s *requests,
                                key->val.string,
                                strlen((const char *)key->val.string));
 #endif
-
-    pthread_mutex_unlock(&g_agent->lock);
 
     return SNMP_ERR_NOERROR;
   }
@@ -2071,11 +2077,13 @@ static int snmp_agent_write(value_list_t const *vl) {
 static int snmp_agent_collect(const data_set_t *ds, const value_list_t *vl,
                               user_data_t __attribute__((unused)) * user_data) {
 
+  pthread_mutex_lock(&g_agent->agentx_lock);
   pthread_mutex_lock(&g_agent->lock);
 
   snmp_agent_write(vl);
 
   pthread_mutex_unlock(&g_agent->lock);
+  pthread_mutex_unlock(&g_agent->agentx_lock);
 
   return 0;
 }
@@ -2239,15 +2247,10 @@ static int snmp_agent_register_oid(oid_t *oid, Netsnmp_Node_Handler *handler) {
     return -1;
   }
 
-  pthread_mutex_lock(&g_agent->agentx_lock);
-
   if (netsnmp_register_instance(reg) != MIB_REGISTERED_OK) {
     ERROR(PLUGIN_NAME ": Failed to register handler for OID (%s)", oid_str);
-    pthread_mutex_unlock(&g_agent->agentx_lock);
     return -1;
   }
-
-  pthread_mutex_unlock(&g_agent->agentx_lock);
 
   DEBUG(PLUGIN_NAME ": Registered handler for OID (%s)", oid_str);
 
