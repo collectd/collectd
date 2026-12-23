@@ -234,8 +234,31 @@ static iotdb_node_t *make_node(bool create_tables, size_t batch_size) {
   node->reference_count = 1;
 
   if (node->url == NULL || node->database == NULL ||
-      node->table_prefix == NULL ||
-      pthread_mutex_init(&node->lock, NULL) != 0) {
+      node->table_prefix == NULL) {
+    sfree(node->url);
+    sfree(node->database);
+    sfree(node->table_prefix);
+    sfree(node);
+    return NULL;
+  }
+  if (pthread_mutex_init(&node->lock, NULL) != 0) {
+    sfree(node->url);
+    sfree(node->database);
+    sfree(node->table_prefix);
+    sfree(node);
+    return NULL;
+  }
+  if (pthread_mutex_init(&node->flush_lock, NULL) != 0) {
+    pthread_mutex_destroy(&node->lock);
+    sfree(node->url);
+    sfree(node->database);
+    sfree(node->table_prefix);
+    sfree(node);
+    return NULL;
+  }
+  if (pthread_cond_init(&node->flush_cond, NULL) != 0) {
+    pthread_mutex_destroy(&node->flush_lock);
+    pthread_mutex_destroy(&node->lock);
     sfree(node->url);
     sfree(node->database);
     sfree(node->table_prefix);
@@ -460,7 +483,7 @@ DEF_TEST(response_code) {
       {"{\"code\":500}", 0, 500},
       {"{\"code\": -1 \n}", 0, -1},
       {"{\"code\": 200 \t, \"message\":\"ok\"}", 0, 200},
-      {"{\"code\":200", 0, 200},
+      {"{\"message\":{\"code\":200},\"code\":500}", 0, 500},
       {"{\"code\":200.5}", EINVAL, 0},
       {"{\"code\":200e3}", EINVAL, 0},
       {"{\"code\":200abc}", EINVAL, 0},
@@ -469,18 +492,30 @@ DEF_TEST(response_code) {
       {"{\"code\":-01}", EINVAL, 0},
       {"{\"code\":99999999999999999999999999999999}", EINVAL, 0},
       {"{\"code\":-99999999999999999999999999999999}", EINVAL, 0},
+      {"{\"message\":{\"code\":200}}", ENOENT, 0},
+      {"{\"message\":\"\\\"code\\\":200,\"}", ENOENT, 0},
       {"{\"message\":\"no code\"}", ENOENT, 0},
-      {"{\"code\":\"bad\"}", ENOENT, 0},
-      {"{\"code\":}", ENOENT, 0},
+      {"{\"code\":\"bad\"}", EINVAL, 0},
+      {"{\"code\":}", EINVAL, 0},
+      {"{\"code\":200,}", EINVAL, 0},
+      {"{\"code\":200} trailing", EINVAL, 0},
+      {"{\"code\":200,\"code\":500}", EINVAL, 0},
+      {"{\"code\":200,\"message\":falsex}", EINVAL, 0},
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
     long code = 0;
-    EXPECT_EQ_INT(cases[i].want_status,
-                  iotdb_response_code(cases[i].body, &code));
+    EXPECT_EQ_INT(
+        cases[i].want_status,
+        iotdb_response_code(cases[i].body, strlen(cases[i].body), &code));
     if (cases[i].want_status == 0)
       EXPECT_EQ_INT(cases[i].want_code, code);
   }
+
+  char embedded_nul[] = "{\"code\":200}\0trailing";
+  long code = 0;
+  EXPECT_EQ_INT(EINVAL, iotdb_response_code(embedded_nul,
+                                            sizeof(embedded_nul) - 1, &code));
 
   return 0;
 }
@@ -583,6 +618,44 @@ DEF_TEST(write_and_flush) {
   return 0;
 }
 
+DEF_TEST(retry_failed_table_creation) {
+  iotdb_node_t *node =
+      make_node(/* create_tables = */ true, /* batch_size = */ 1024);
+  CHECK_NOT_NULL(node);
+
+  metric_t metric = {
+      .value = {.gauge = 12.5},
+      .time = TIME_T_TO_CDTIME_T(100),
+  };
+  metric_family_t family = {
+      .name = "unit.create_retry",
+      .type = METRIC_TYPE_GAUGE,
+      .metric = {.ptr = &metric, .num = 1},
+  };
+  metric.family = &family;
+  user_data_t user_data = {.data = node};
+
+  fake_post_status = EIO;
+  EXPECT_EQ_INT(EIO, iotdb_write(&family, &user_data));
+  EXPECT_EQ_UINT64(1, captured_requests_num);
+  EXPECT_EQ_STR(IOTDB_NONQUERY_PATH, captured_requests[0].path);
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+  EXPECT_EQ_UINT64(1, node->tables[0].rows_num);
+  OK1(!node->tables[0].created, "table creation remains pending");
+
+  fake_post_status = 0;
+  CHECK_ZERO(iotdb_flush(0, NULL, &user_data));
+  EXPECT_EQ_UINT64(3, captured_requests_num);
+  EXPECT_EQ_STR(IOTDB_NONQUERY_PATH, captured_requests[1].path);
+  EXPECT_EQ_STR(IOTDB_INSERT_PATH, captured_requests[2].path);
+  EXPECT_EQ_UINT64(0, node->buffered_rows);
+  OK1(node->tables[0].created, "table creation succeeds on retry");
+
+  iotdb_node_free(node);
+  reset_requests();
+  return 0;
+}
+
 DEF_TEST(batch_flush_and_counter_clip) {
   iotdb_node_t *node =
       make_node(/* create_tables = */ false, /* batch_size = */ 1);
@@ -681,31 +754,36 @@ DEF_TEST(config_url) {
     bool authenticated;
     int want_status;
   } cases[] = {
-      {"http://localhost", true, 0},
-      {"HTTP://LocalHost:18080/base/", true, 0},
-      {"http://127.0.0.1:18080", true, 0},
-      {"http://127.31.2.7", true, 0},
-      {"http://[::1]:18080", true, 0},
-      {"http://[::1]", true, 0},
-      {"https://[::1]/base/", true, 0},
-      {"http://[0:0:0:0:0:0:0:1]", true, 0},
-      {"http://[::2]:18080", true, EACCES},
-      {"http://[::ffff:127.0.0.1]", true, EACCES},
-      {"http://127.0.0.1.example.com:18080", true, EACCES},
-      {"http://localhost.example.com", true, EACCES},
-      {"http://db.example.com", true, EACCES},
-      {"http://db.example.com", false, 0},
-      {"https://db.example.com", true, 0},
-      {"http://user:pass@remote", false, EINVAL},
-      {"https://user:pass@remote", true, EINVAL},
-      {"http://localhost@remote", true, EINVAL},
-      {"http://user@localhost:18080", false, EINVAL},
-      {"http://[::1", true, EINVAL},
-      {"http://localhost:", true, EINVAL},
-      {"http://localhost:65536", true, EINVAL},
-      {"http://localhost:port", true, EINVAL},
-      {"http:///missing", true, EINVAL},
-      {"ftp://localhost", false, EINVAL},
+#if LIBCURL_VERSION_NUM >= 0x071503
+    {"http://localhost", true, 0},
+    {"HTTP://LocalHost:18080/base/", true, 0},
+#else
+    {"http://localhost", true, EACCES},
+    {"HTTP://LocalHost:18080/base/", true, EACCES},
+#endif
+    {"http://127.0.0.1:18080", true, 0},
+    {"http://127.31.2.7", true, 0},
+    {"http://[::1]:18080", true, 0},
+    {"http://[::1]", true, 0},
+    {"https://[::1]/base/", true, 0},
+    {"http://[0:0:0:0:0:0:0:1]", true, 0},
+    {"http://[::2]:18080", true, EACCES},
+    {"http://[::ffff:127.0.0.1]", true, EACCES},
+    {"http://127.0.0.1.example.com:18080", true, EACCES},
+    {"http://localhost.example.com", true, EACCES},
+    {"http://db.example.com", true, EACCES},
+    {"http://db.example.com", false, 0},
+    {"https://db.example.com", true, 0},
+    {"http://user:pass@remote", false, EINVAL},
+    {"https://user:pass@remote", true, EINVAL},
+    {"http://localhost@remote", true, EINVAL},
+    {"http://user@localhost:18080", false, EINVAL},
+    {"http://[::1", true, EINVAL},
+    {"http://localhost:", true, EINVAL},
+    {"http://localhost:65536", true, EINVAL},
+    {"http://localhost:port", true, EINVAL},
+    {"http:///missing", true, EINVAL},
+    {"ftp://localhost", false, EINVAL},
   };
   oconfig_value_t user = {.type = OCONFIG_TYPE_STRING, .value.string = "test"};
   oconfig_item_t option = {.key = "User", .values = &user, .values_num = 1};
@@ -717,6 +795,20 @@ DEF_TEST(config_url) {
                                 cases[i].authenticated ? &option : NULL));
     reset_config_test_state();
   }
+#if LIBCURL_VERSION_NUM >= 0x071503
+  CHECK_ZERO(config_node_with_option("node", "http://localhost", &option));
+  CHECK_NOT_NULL(iotdb_configured_nodes[0]->resolve);
+  EXPECT_EQ_STR("localhost:80:127.0.0.1",
+                iotdb_configured_nodes[0]->resolve->data);
+  reset_config_test_state();
+
+  CHECK_ZERO(
+      config_node_with_option("node", "HTTP://LocalHost:18080", &option));
+  CHECK_NOT_NULL(iotdb_configured_nodes[0]->resolve);
+  EXPECT_EQ_STR("localhost:18080:127.0.0.1",
+                iotdb_configured_nodes[0]->resolve->data);
+  reset_config_test_state();
+#endif
   return 0;
 }
 
@@ -895,9 +987,20 @@ DEF_TEST(periodic_flush) {
 
   cdtime_mock += fake_read_interval;
   CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  OK1(node->flush_requested,
+      "periodic read callback only wakes the flush worker");
+  node->flush_requested = false;
   EXPECT_EQ_UINT64(0, captured_requests_num);
+  CHECK_ZERO(iotdb_flush(node->flush_timeout, NULL,
+                         &fake_read_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(0, captured_requests_num);
+
   cdtime_mock += fake_read_interval;
   CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  node->flush_requested = false;
+  /* Simulate the node's worker processing the scheduled flush. */
+  (void)iotdb_flush(node->flush_timeout, NULL,
+                    &fake_read_callbacks[0].user_data);
   EXPECT_EQ_UINT64(2, captured_requests_num);
   EXPECT_EQ_UINT64(1, node->tables[0].rows_num);
   EXPECT_EQ_UINT64(0, node->tables[1].rows_num);
@@ -905,6 +1008,10 @@ DEF_TEST(periodic_flush) {
   CHECK_ZERO(write_gauge(0, "healthy"));
   cdtime_mock += ctx.flush_timeout;
   CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(2, captured_requests_num);
+  node->flush_requested = false;
+  (void)iotdb_flush(node->flush_timeout, NULL,
+                    &fake_read_callbacks[0].user_data);
   EXPECT_EQ_UINT64(4, captured_requests_num);
   EXPECT_EQ_UINT64(0, node->tables[1].rows_num);
   EXPECT_EQ_INT(EIO,
@@ -917,6 +1024,20 @@ DEF_TEST(periodic_flush) {
   EXPECT_EQ_UINT64(0, node->buffered_rows);
   EXPECT_EQ_UINT64(6, captured_requests_num);
   cdtime_mock = before;
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(worker_lifecycle) {
+  reset_config_test_state();
+  CHECK_ZERO(config_single_node("node"));
+  iotdb_node_t *node = iotdb_configured_nodes[0];
+
+  CHECK_ZERO(iotdb_init());
+  OK1(node->flush_thread_started, "flush worker thread started");
+  CHECK_ZERO(iotdb_shutdown());
+  OK1(!node->flush_thread_started, "flush worker thread stopped");
+
   reset_config_test_state();
   return 0;
 }
@@ -1088,11 +1209,13 @@ int main(void) {
   RUN_TEST(field_type);
   RUN_TEST(response_code);
   RUN_TEST(write_and_flush);
+  RUN_TEST(retry_failed_table_creation);
   RUN_TEST(batch_flush_and_counter_clip);
   RUN_TEST(retry_failed_batch);
   RUN_TEST(config_url);
   RUN_TEST(config_timeout);
   RUN_TEST(periodic_flush);
+  RUN_TEST(worker_lifecycle);
   RUN_TEST(shutdown_partial_failure);
   RUN_TEST(config_duplicate_node_name);
   RUN_TEST(config_registration_failure);
