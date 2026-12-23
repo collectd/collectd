@@ -417,6 +417,14 @@ static int mysql_read_primary_stats(mysql_database_t *db, MYSQL *con) {
     return -1;
   }
 
+  if (row[1] == NULL) {
+    ERROR("mysql plugin: Failed to get primary statistics: "
+          "`%s' returned a NULL log position.",
+          query);
+    mysql_free_result(res);
+    return -1;
+  }
+
   position = atoll(row[1]);
   derive_submit("mysql_log_position", "master-bin", position, db);
 
@@ -484,11 +492,15 @@ static int mysql_read_replica_stats(mysql_database_t *db, MYSQL *con) {
                      (strcasecmp(row[SLAVE_IO_RUNNING_IDX], "yes") == 0),
                  db);
 
-    counter = atoll(row[READ_MASTER_LOG_POS_IDX]);
-    derive_submit("mysql_log_position", "slave-read", counter, db);
+    if (row[READ_MASTER_LOG_POS_IDX] != NULL) {
+      counter = atoll(row[READ_MASTER_LOG_POS_IDX]);
+      derive_submit("mysql_log_position", "slave-read", counter, db);
+    }
 
-    counter = atoll(row[EXEC_MASTER_LOG_POS_IDX]);
-    derive_submit("mysql_log_position", "slave-exec", counter, db);
+    if (row[EXEC_MASTER_LOG_POS_IDX] != NULL) {
+      counter = atoll(row[EXEC_MASTER_LOG_POS_IDX]);
+      derive_submit("mysql_log_position", "slave-exec", counter, db);
+    }
 
     if (row[SECONDS_BEHIND_MASTER_IDX] != NULL) {
       gauge = atof(row[SECONDS_BEHIND_MASTER_IDX]);
@@ -620,6 +632,9 @@ static int mysql_read_innodb_stats(mysql_database_t *db, MYSQL *con) {
     char *key;
     unsigned long long val;
 
+    if ((row[0] == NULL) || (row[1] == NULL))
+      continue;
+
     key = row[0];
     val = atoll(row[1]);
 
@@ -708,6 +723,9 @@ static int mysql_read_wsrep_stats(mysql_database_t *db, MYSQL *con) {
     char *key;
     unsigned long long val;
 
+    if ((row[0] == NULL) || (row[1] == NULL))
+      continue;
+
     key = row[0];
     val = atoll(row[1]);
 
@@ -774,6 +792,9 @@ static int mysql_read(user_data_t *ud) {
   while ((row = mysql_fetch_row(res))) {
     char *key;
     unsigned long long val;
+
+    if ((row[0] == NULL) || (row[1] == NULL))
+      continue;
 
     key = row[0];
     val = atoll(row[1]);
