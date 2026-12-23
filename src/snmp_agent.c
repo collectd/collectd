@@ -94,6 +94,8 @@ struct table_definition_s {
   index_key_t index_keys[MAX_INDEX_KEYS]; /* Stores information about what each
                                              index key represents */
   int index_keys_len;
+  /* Index handed out by `snmp_agent_update_index()', see below. */
+  int next_index;
   netsnmp_variable_list *index_list_cont; /* Index key container used for
                                              generating as well as parsing
                                              OIDs, not thread-safe */
@@ -1936,14 +1938,17 @@ static int snmp_agent_update_index(data_definition_t *dd,
         goto error;
       }
 
-      *index = c_avl_size(td->instance_index) + 1;
+      /* Never reuse the index of a still existing instance: deriving the
+       * index from the tree size would hand out the index of a surviving
+       * instance once a lower-numbered instance has been removed. */
+      *index = ++td->next_index;
 
       ret = c_avl_insert(td->instance_index, index_oid, index);
       if (ret != 0)
         goto free_index;
 
       ret = c_avl_insert(td->index_instance, index, index_oid);
-      if (ret < 0) {
+      if (ret != 0) {
         DEBUG(PLUGIN_NAME ": Failed to update index_instance for '%s' table",
               td->name);
         goto remove_avl_index_oid;
@@ -2022,6 +2027,14 @@ static int snmp_agent_update_index(data_definition_t *dd,
       break;
     else if (snmp_agent_update_instance_oids(td->instance_oids, index_oid, 1) <
              0) {
+      /* The OID has been registered but could not be counted; unregister it
+       * again so that `registered' only counts OIDs that are both
+       * registered and counted. */
+      if (td->index_oid.oid_len)
+        snmp_agent_unregister_oid_index(&dd->oids[i], *index);
+      else
+        snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
+
       ret = -1;
       goto fail;
     }
@@ -2047,20 +2060,23 @@ static int snmp_agent_update_index(data_definition_t *dd,
   return 0;
 
 fail:
-  if (!created) {
-    /* The instance existed before this call: keep it, and only undo the
-     * registrations and counter updates performed by this call. */
-    for (size_t i = 0; i < registered; i++) {
-      if (td->index_oid.oid_len)
-        snmp_agent_unregister_oid_index(&dd->oids[i], *index);
-      else
-        snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
+  /* Undo the registrations performed by this call. A pre-existing instance
+   * is kept: the counter updates performed by this call are undone as
+   * well. A newly created instance is fully removed below, so that a
+   * retry does not see its OIDs as pre-existing (`OID_EXISTS'). */
+  for (size_t i = 0; i < registered; i++) {
+    if (td->index_oid.oid_len)
+      snmp_agent_unregister_oid_index(&dd->oids[i], *index);
+    else
+      snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
 
+    if (!created)
       snmp_agent_update_instance_oids(td->instance_oids, index_oid, -1);
-    }
-
-    return ret;
   }
+
+  if (!created)
+    return ret;
+
 remove_avl_index_oids:
   /* The instance has already been added to the trees: remove all entries
    * referencing it, so that no tree is left holding `index', `value' or
@@ -2269,11 +2285,12 @@ static void *snmp_agent_thread_run(void __attribute__((unused)) * arg) {
 
 static int snmp_agent_register_oid(oid_t *oid, Netsnmp_Node_Handler *handler) {
   netsnmp_handler_registration *reg;
+  oid_t *new_oid = NULL;
 
   if (c_avl_get(g_agent->registered_oids, (void *)oid, NULL) == 0)
     return OID_EXISTS;
   else {
-    oid_t *new_oid = calloc(1, sizeof(*new_oid));
+    new_oid = calloc(1, sizeof(*new_oid));
     if (new_oid == NULL) {
       ERROR(PLUGIN_NAME ": Could not allocate memory to register new OID");
       return -ENOMEM;
@@ -2306,17 +2323,26 @@ static int snmp_agent_register_oid(oid_t *oid, Netsnmp_Node_Handler *handler) {
   if (reg == NULL) {
     ERROR(PLUGIN_NAME ": Failed to create handler registration for OID (%s)",
           oid_str);
-    return -1;
+    goto remove_oid;
   }
 
   if (netsnmp_register_instance(reg) != MIB_REGISTERED_OK) {
     ERROR(PLUGIN_NAME ": Failed to register handler for OID (%s)", oid_str);
-    return -1;
+    goto remove_oid;
   }
 
   DEBUG(PLUGIN_NAME ": Registered handler for OID (%s)", oid_str);
 
   return 0;
+
+remove_oid:
+  /* Remove the OID from the registered OIDs again: it has been stored
+   * above, but its handler is not registered, and a retry must not mistake
+   * it for an existing registration. */
+  c_avl_remove(g_agent->registered_oids, oid, (void **)&new_oid, NULL);
+  sfree(new_oid);
+
+  return -1;
 }
 
 static int snmp_agent_free_config(void) {
