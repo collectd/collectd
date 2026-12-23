@@ -182,6 +182,7 @@ static int parse_json(char *buf) {
   json_t *root = json_loads(buf, 0, &error);
   int arraylen, i;
   json_t *status, *dataArray, *stats, *dataArrayObj;
+  int ret = -1;
   stats = NULL;
 
   if (!root) {
@@ -191,27 +192,26 @@ static int parse_json(char *buf) {
     return -1;
   } else if (!json_is_object(root)) {
     ERROR(PLUGIN_NAME ": JSON Request is not a JSON object");
-    json_decref(root);
-    return -1;
+    goto out;
   }
 
   status = json_object_get(root, "status_code");
   if (!status) {
     ERROR(PLUGIN_NAME ": Request does not have status field");
-    return -1;
+    goto out;
   } else if (!json_is_string(status)) {
     ERROR(PLUGIN_NAME ": Status value is not a string");
-    return -1;
+    goto out;
   }
   dataArray = json_object_get(root, "data");
   if (!dataArray) {
     ERROR(PLUGIN_NAME ": Request does not have data field");
-    return -1;
+    goto out;
   }
   arraylen = json_array_size(dataArray);
   if (!arraylen) {
     ERROR(PLUGIN_NAME ": No data to get");
-    return -1;
+    goto out;
   }
 
   for (i = 0; i < arraylen; i++) {
@@ -221,20 +221,24 @@ static int parse_json(char *buf) {
     stats = json_object_get(dataArrayObj, "stats");
     if (!port) {
       ERROR(PLUGIN_NAME ": Request does not have port field");
-      return -1;
+      goto out;
     }
     if (!json_is_integer(port)) {
       ERROR(PLUGIN_NAME ": Port value is not an integer");
-      return -1;
+      goto out;
     }
 
     if (!stats) {
       ERROR(PLUGIN_NAME ": Request does not have stats field");
-      return -1;
+      goto out;
     }
     dpdk_telemetry_parse(stats, port);
   }
-  return 0;
+  ret = 0;
+
+out:
+  json_decref(root);
+  return ret;
 }
 
 static int dpdk_telemetry_cleanup(void) {
