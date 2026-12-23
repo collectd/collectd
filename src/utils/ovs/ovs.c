@@ -150,6 +150,10 @@ typedef struct ovs_table_cb_s ovs_table_cb_t;
 /* Callback declaration */
 struct ovs_callback_s {
   uint64_t uid;
+  /* true if this callback waits for a request result */
+  bool is_result;
+  /* true if the connection was lost before the result arrived */
+  bool aborted;
   union {
     ovs_result_cb_t result;
     ovs_table_cb_t table;
@@ -256,17 +260,37 @@ static void ovs_db_callback_remove(ovs_db_t *pdb, ovs_callback_t *del_cb) {
   else
     pdb->remote_cb = del_cb->next;
 
+  /* The poll thread may post the semaphore until the callback has been
+   * unlinked, so destroy it here, after the unlink. */
+  if (del_cb->is_result)
+    sem_destroy(&del_cb->result.sync);
+
   free(del_cb);
   pthread_mutex_unlock(&pdb->mutex);
 }
 
-/* Remove all callbacks form OVS DB object */
+/* Remove all callbacks form OVS DB object. Result callbacks are owned
+ * by the threads waiting for a request result, so they are only marked
+ * as aborted and left in the list. The waiting threads remove them. */
 static void ovs_db_callback_remove_all(ovs_db_t *pdb) {
   pthread_mutex_lock(&pdb->mutex);
-  while (pdb->remote_cb != NULL) {
-    ovs_callback_t *del_cb = pdb->remote_cb;
-    pdb->remote_cb = del_cb->next;
-    sfree(del_cb);
+  for (ovs_callback_t *cb = pdb->remote_cb; cb != NULL;) {
+    ovs_callback_t *next_cb = cb->next;
+    if (cb->is_result) {
+      /* wake up the thread waiting for the result */
+      cb->aborted = true;
+      sem_post(&cb->result.sync);
+    } else {
+      /* unlink and free the table callback */
+      if (next_cb)
+        next_cb->prev = cb->prev;
+      if (cb->prev)
+        cb->prev->next = next_cb;
+      else
+        pdb->remote_cb = next_cb;
+      sfree(cb);
+    }
+    cb = next_cb;
   }
   pthread_mutex_unlock(&pdb->mutex);
 }
@@ -491,7 +515,7 @@ static int ovs_db_table_update_cb(ovs_db_t *pdb, yajl_val jnode) {
   /* find registered callback based on <json-value> */
   pthread_mutex_lock(&pdb->mutex);
   cb = ovs_db_table_callback_get(pdb, jvalue);
-  if (cb == NULL || cb->table.call == NULL) {
+  if (cb == NULL || cb->is_result || cb->table.call == NULL) {
     OVS_ERROR("No OVS DB table update callback found");
     pthread_mutex_unlock(&pdb->mutex);
     return -1;
@@ -528,7 +552,7 @@ static int ovs_db_result_cb(ovs_db_t *pdb, yajl_val jnode) {
   /* try to find registered callback */
   pthread_mutex_lock(&pdb->mutex);
   cb = ovs_db_table_callback_get(pdb, jid);
-  if (cb != NULL && cb->result.call != NULL) {
+  if (cb != NULL && cb->is_result && cb->result.call != NULL) {
     /* call registered callback */
     cb->result.call(jresult, jerror);
     /* unlock owner of the reply */
@@ -775,6 +799,18 @@ static void ovs_db_reconnect(ovs_db_t *pdb) {
   freeaddrinfo(result);
 }
 
+/* Close the connection to the OVS DB, abort the pending result
+ * callbacks and reset the JSON reader. The POLL thread calls this
+ * when the connection is lost. */
+static void ovs_db_disconnect(ovs_db_t *pdb, ovs_json_reader_t *jreader) {
+  if (pdb->sock >= 0) {
+    close(pdb->sock);
+    pdb->sock = (-1);
+  }
+  ovs_db_callback_remove_all(pdb);
+  ovs_json_reader_reset(jreader);
+}
+
 /* POLL worker thread.
  * It listens on OVS DB connection for incoming
  * requests/reply/events etc. Also, it reconnects to OVS DB
@@ -818,7 +854,7 @@ static void *ovs_poll_worker(void *arg) {
       pdb->sock = (-1);
     } else if ((poll_fd.revents & POLLERR) || (poll_fd.revents & POLLHUP)) {
       /* connection is broken */
-      close(poll_fd.fd);
+      ovs_db_disconnect(pdb, jreader);
       ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
       OVS_ERROR("poll() peer closed its end of the channel");
     } else if ((poll_fd.revents & POLLIN) || (poll_fd.revents & POLLPRI)) {
@@ -828,10 +864,10 @@ static void *ovs_poll_worker(void *arg) {
       if (nbytes < 0) {
         OVS_ERROR("recv(): %s", STRERRNO);
         /* read error? Try to reconnect */
-        close(poll_fd.fd);
+        ovs_db_disconnect(pdb, jreader);
         continue;
       } else if (nbytes == 0) {
-        close(poll_fd.fd);
+        ovs_db_disconnect(pdb, jreader);
         ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
         OVS_ERROR("recv() peer has performed an orderly shutdown");
         continue;
@@ -1131,6 +1167,7 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
     sem_init(&new_cb->result.sync, 0, 0);
     new_cb->result.call = cb;
     new_cb->uid = uid;
+    new_cb->is_result = true;
     ovs_db_callback_add(pdb, new_cb);
   }
 
@@ -1142,10 +1179,20 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
       /* wait for result */
       clock_gettime(CLOCK_REALTIME, &ts);
       ts.tv_sec += OVS_DB_SEND_REQ_TIMEOUT;
-      if (sem_timedwait(&new_cb->result.sync, &ts) < 0) {
+      int wait_ret = sem_timedwait(&new_cb->result.sync, &ts);
+      while ((wait_ret < 0) && (errno == EINTR))
+        wait_ret = sem_timedwait(&new_cb->result.sync, &ts);
+      if (wait_ret < 0) {
         OVS_ERROR("%s() no replay received within %d sec", __func__,
                   OVS_DB_SEND_REQ_TIMEOUT);
         ret = (-1);
+      } else {
+        /* the connection may have been lost while waiting */
+        pthread_mutex_lock(&pdb->mutex);
+        bool aborted = new_cb->aborted;
+        pthread_mutex_unlock(&pdb->mutex);
+        if (aborted)
+          ret = (-1);
       }
     }
   } else {
@@ -1155,8 +1202,7 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
 
 yajl_gen_failure:
   if (new_cb) {
-    /* destroy callback */
-    sem_destroy(&new_cb->result.sync);
+    /* destroy callback (also destroys the semaphore) */
     ovs_db_callback_remove(pdb, new_cb);
   }
 
