@@ -515,7 +515,7 @@ static int slurm_read(void) {
   partition_state_t *partition_state;
   node_info_msg_t *node_buffer_ptr = NULL;
   node_info_t *node_ptr;
-  stats_info_response_msg_t *stats_resp;
+  stats_info_response_msg_t *stats_resp = NULL;
   stats_info_request_msg_t stats_req;
 
   if (slurm_load_jobs((time_t)NULL, &job_buffer_ptr, SHOW_ALL)) {
@@ -542,6 +542,7 @@ static int slurm_read(void) {
     slurm_free_node_info_msg(node_buffer_ptr);
     slurm_free_partition_info_msg(part_buffer_ptr);
     ERROR(PLUGIN_NAME ": slurm_get_statistics error");
+    return -1;
   }
 
   /* SLURM APIs provide *non-relational* data about nodes, partitions and jobs.
@@ -556,6 +557,7 @@ static int slurm_read(void) {
     slurm_free_job_info_msg(job_buffer_ptr);
     slurm_free_node_info_msg(node_buffer_ptr);
     slurm_free_partition_info_msg(part_buffer_ptr);
+    slurm_free_stats_response_msg(stats_resp);
     ERROR(PLUGIN_NAME ": alloc_partition_states");
     return -1;
   }
