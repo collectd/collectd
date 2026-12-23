@@ -148,6 +148,9 @@ static int fbh_read_file(fbhash_t *h) /* {{{ */
     }
 
     status = c_avl_insert(tree, key_copy, value_copy);
+    if (status > 0)
+      WARNING("utils_fbhash: %s: Ignoring duplicate entry for \"%s\".",
+              h->filename, key);
     if (status != 0) {
       free(key_copy);
       free(value_copy);
