@@ -924,6 +924,11 @@ pkglib_LTLIBRARIES += chrony.la
 chrony_la_SOURCES = src/chrony.c
 chrony_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 chrony_la_LIBADD = -lm
+
+test_plugin_chrony_SOURCES = src/chrony_test.c
+test_plugin_chrony_LDADD = libplugin_mock.la -lm
+check_PROGRAMS += test_plugin_chrony
+TESTS += test_plugin_chrony
 endif
 
 if BUILD_PLUGIN_CHECK_UPTIME

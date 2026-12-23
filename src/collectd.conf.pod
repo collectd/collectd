@@ -1788,6 +1788,19 @@ UDP-Port to connect to. Defaults to B<323>.
 
 Connection timeout in seconds. Defaults to B<2>.
 
+=item B<Socket> I<Path>
+
+Absolute path of the Unix domain command socket of B<chronyd>, for example
+F</run/chrony/chronyd.sock>. When this option is set, the plugin uses this
+socket instead of UDP. You cannot use this option together with B<Host> or
+B<Port>.
+
+B<chronyd> answers some requests only on this socket, for example the server
+statistics and the client log (see below). The plugin binds its own socket
+F<collectd.I<PID>.I<random>.sock> in the directory of the B<chronyd> socket, as
+B<chronyc> does, and removes it at shutdown. Thus I<collectd> must have write
+access to this directory. B<Timeout> applies to sending and receiving.
+
 =back
 
 =head2 Plugin Connectivity

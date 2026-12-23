@@ -38,6 +38,9 @@
 #include <arpa/inet.h> /* ntohs/ntohl */
 #endif
 
+#include <sys/stat.h> /* chmod */
+#include <sys/un.h>   /* struct sockaddr_un */
+
 /* AIX doesn't have MSG_DONTWAIT */
 #ifndef MSG_DONTWAIT
 #define MSG_DONTWAIT MSG_NONBLOCK
@@ -46,6 +49,7 @@
 #define CONFIG_KEY_HOST "Host"
 #define CONFIG_KEY_PORT "Port"
 #define CONFIG_KEY_TIMEOUT "Timeout"
+#define CONFIG_KEY_SOCKET "Socket"
 
 #define URAND_DEVICE_PATH                                                      \
   "/dev/urandom" /* Used to initialize seq nr generator */
@@ -53,7 +57,7 @@
   "/dev/random" /* Used to initialize seq nr generator (fall back) */
 
 static const char *g_config_keys[] = {CONFIG_KEY_HOST, CONFIG_KEY_PORT,
-                                      CONFIG_KEY_TIMEOUT};
+                                      CONFIG_KEY_TIMEOUT, CONFIG_KEY_SOCKET};
 
 static int g_config_keys_num = STATIC_ARRAY_SIZE(g_config_keys);
 static int g_chrony_is_connected;
@@ -62,6 +66,17 @@ static time_t g_chrony_timeout = -1;
 static char *g_chrony_plugin_instance;
 static char *g_chrony_host;
 static char *g_chrony_port;
+/* Path of the unix command socket of chronyd. When set, the plugin uses this
+ * socket instead of UDP. */
+static char *g_chrony_socket_path;
+/* Path of the local socket that chronyd sends its replies to. */
+/* The local address of the unix socket. "dev" and "ino" identify the file
+ * that this process created, thus the plugin removes only its own file. */
+static struct chrony_local_s {
+  char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+  dev_t dev;
+  ino_t ino;
+} g_chrony_local;
 static uint32_t g_chrony_rand = 1;
 static uint32_t g_chrony_seq_is_initialized;
 
@@ -71,6 +86,8 @@ static uint32_t g_chrony_seq_is_initialized;
 #define CHRONY_DEFAULT_HOST "localhost"
 #define CHRONY_DEFAULT_PORT "323"
 #define CHRONY_DEFAULT_TIMEOUT 2
+/* Number of names that chrony_bind_local tries for the local socket. */
+#define CHRONY_BIND_TRIES 16
 
 /* Return codes (collectd expects non-zero on errors) */
 #define CHRONY_RC_OK 0
@@ -403,13 +420,136 @@ static int chrony_set_timeout(void) {
                  sizeof(struct timeval)) < 0) {
     return CHRONY_RC_FAIL;
   }
+  /* A send to a unix socket blocks when the receive queue of chronyd is
+   * full. The timeout stops the read callback from blocking for ever. */
+  if (setsockopt(g_chrony_socket, SOL_SOCKET, SO_SNDTIMEO, (char *)&tv,
+                 sizeof(struct timeval)) < 0) {
+    return CHRONY_RC_FAIL;
+  }
   return CHRONY_RC_OK;
+}
+
+/* chrony_remove_local removes the local socket file, but only when it is
+ * the file that this process created. Another process can have the same PID,
+ * for example in a different PID namespace. */
+static void chrony_remove_local(void) {
+  if (g_chrony_local.path[0] == '\0')
+    return;
+  struct stat st;
+  if (lstat(g_chrony_local.path, &st) == 0 && st.st_dev == g_chrony_local.dev &&
+      st.st_ino == g_chrony_local.ino) {
+    unlink(g_chrony_local.path);
+  }
+  g_chrony_local.path[0] = '\0';
+}
+
+/* chrony_bind_local creates a datagram socket and binds it to a new name in
+ * the directory "dir". bind() fails when the name exists, thus the plugin
+ * never takes or removes the address of another process. */
+static int chrony_bind_local(const char *dir) {
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    ERROR(PLUGIN_NAME ": socket(AF_UNIX) failed: %s", STRERRNO);
+    return -1;
+  }
+
+  struct sockaddr_un local = {.sun_family = AF_UNIX};
+  for (int i = 0; i < CHRONY_BIND_TRIES; i++) {
+    int status = ssnprintf(local.sun_path, sizeof(local.sun_path),
+                           "%s/collectd.%d.%08" PRIx32 ".sock", dir,
+                           (int)getpid(), (uint32_t)rand_r(&g_chrony_rand));
+    if (status < 0 || (size_t)status >= sizeof(local.sun_path)) {
+      ERROR(PLUGIN_NAME ": Local socket path is too long (directory %s)", dir);
+      close(fd);
+      return -1;
+    }
+    if (bind(fd, (struct sockaddr *)&local, sizeof(local)) == 0) {
+      struct stat st;
+      if (lstat(local.sun_path, &st) != 0) {
+        ERROR(PLUGIN_NAME ": lstat(%s) failed: %s", local.sun_path, STRERRNO);
+        unlink(local.sun_path);
+        close(fd);
+        return -1;
+      }
+      sstrncpy(g_chrony_local.path, local.sun_path,
+               sizeof(g_chrony_local.path));
+      g_chrony_local.dev = st.st_dev;
+      g_chrony_local.ino = st.st_ino;
+      return fd;
+    }
+    if (errno != EADDRINUSE)
+      break;
+  }
+  ERROR(PLUGIN_NAME ": bind(%s) failed: %s", local.sun_path, STRERRNO);
+  close(fd);
+  return -1;
+}
+
+/* chrony_connect_unix connects to the unix command socket of chronyd. chronyd
+ * sends its replies to the address of the client, thus the client must bind
+ * its own socket. As chronyc does, the plugin binds this socket in the
+ * directory of the chronyd socket. */
+static int chrony_connect_unix(void) {
+  struct sockaddr_un remote = {.sun_family = AF_UNIX};
+  if (strlen(g_chrony_socket_path) >= sizeof(remote.sun_path)) {
+    ERROR(PLUGIN_NAME ": Socket path is too long: %s", g_chrony_socket_path);
+    return -1;
+  }
+  sstrncpy(remote.sun_path, g_chrony_socket_path, sizeof(remote.sun_path));
+
+  /* chrony_config accepts absolute paths only, thus there is a slash. */
+  char dir[sizeof(remote.sun_path)];
+  sstrncpy(dir, g_chrony_socket_path, sizeof(dir));
+  char *slash = strrchr(dir, '/');
+  assert(slash != NULL);
+  if (slash == dir)
+    slash[1] = '\0';
+  else
+    slash[0] = '\0';
+
+  int fd = chrony_bind_local(dir);
+  if (fd < 0)
+    return -1;
+
+  /* chronyd can drop its root privileges. Let it send the reply to our
+   * socket. chronyc does the same. */
+  if (chmod(g_chrony_local.path, 0666) != 0) {
+    WARNING(PLUGIN_NAME ": chmod(%s) failed: %s", g_chrony_local.path,
+            STRERRNO);
+  }
+
+  if (connect(fd, (struct sockaddr *)&remote, sizeof(remote)) != 0) {
+    ERROR(PLUGIN_NAME ": connect(%s) failed: %s", remote.sun_path, STRERRNO);
+    close(fd);
+    chrony_remove_local();
+    return -1;
+  }
+
+  return fd;
 }
 
 static int chrony_connect(void) {
   /* Connects to the chrony daemon */
   /* Returns 0 on success, !0 on error (check errno) */
   int socket;
+
+  if (g_chrony_timeout < 0) {
+    g_chrony_timeout = CHRONY_DEFAULT_TIMEOUT;
+  }
+
+  if (g_chrony_socket_path != NULL) {
+    DEBUG(PLUGIN_NAME ": Connecting to %s", g_chrony_socket_path);
+    socket = chrony_connect_unix();
+    if (socket < 0)
+      return CHRONY_RC_FAIL;
+    g_chrony_socket = socket;
+    if (chrony_set_timeout()) {
+      ERROR(PLUGIN_NAME ": Error setting timeout to %llds. Errno = %d",
+            (long long)g_chrony_timeout, errno);
+      return CHRONY_RC_FAIL;
+    }
+    return CHRONY_RC_OK;
+  }
 
   if (g_chrony_host == NULL) {
     g_chrony_host = strdup(CHRONY_DEFAULT_HOST);
@@ -425,11 +565,6 @@ static int chrony_connect(void) {
       return CHRONY_RC_FAIL;
     }
   }
-  if (g_chrony_timeout < 0) {
-    g_chrony_timeout = CHRONY_DEFAULT_TIMEOUT;
-    assert(g_chrony_timeout >= 0);
-  }
-
   DEBUG(PLUGIN_NAME ": Connecting to %s:%s", g_chrony_host, g_chrony_port);
   socket = connect_client(g_chrony_host, g_chrony_port, AF_UNSPEC, SOCK_DGRAM);
   if (socket < 0) {
@@ -447,10 +582,22 @@ static int chrony_connect(void) {
   return CHRONY_RC_OK;
 }
 
+/* chrony_disconnect closes the socket. The next query connects again. This
+ * is necessary when chronyd restarts and creates a new unix socket. */
+static void chrony_disconnect(void) {
+  if (g_chrony_is_connected != 0) {
+    close(g_chrony_socket);
+    g_chrony_socket = -1;
+    g_chrony_is_connected = 0;
+  }
+  chrony_remove_local();
+}
+
 static int chrony_send_request(const tChrony_Request *p_req,
                                size_t p_req_size) {
   if (send(g_chrony_socket, p_req, p_req_size, 0) < 0) {
     ERROR(PLUGIN_NAME ": Error sending packet. Errno = %d", errno);
+    chrony_disconnect();
     return CHRONY_RC_FAIL;
   }
   return CHRONY_RC_OK;
@@ -693,11 +840,38 @@ static int chrony_init_seq(void) {
 /*****************************************************************************/
 /* Exported functions */
 /*****************************************************************************/
+/* chrony_config_conflict returns true when the option "p_key" and an option
+ * that is already set select different transports. The check is in the
+ * configuration callback, thus "collectd -t" shows the error. */
+static bool chrony_config_conflict(const char *p_key) {
+  if (strcasecmp(p_key, CONFIG_KEY_SOCKET) == 0)
+    return g_chrony_host != NULL || g_chrony_port != NULL;
+  if (strcasecmp(p_key, CONFIG_KEY_HOST) == 0 ||
+      strcasecmp(p_key, CONFIG_KEY_PORT) == 0)
+    return g_chrony_socket_path != NULL;
+  return false;
+}
+
 static int chrony_config(const char *p_key, const char *p_value) {
   assert(p_key);
   assert(p_value);
 
   /* Parse config variables */
+  if (strcasecmp(p_key, CONFIG_KEY_SOCKET) == 0) {
+    if (p_value[0] != '/') {
+      ERROR(PLUGIN_NAME ": The option \"" CONFIG_KEY_SOCKET
+                        "\" needs an absolute path, not \"%s\".",
+            p_value);
+      return CHRONY_RC_FAIL;
+    }
+  }
+  if (chrony_config_conflict(p_key)) {
+    ERROR(PLUGIN_NAME ": The options \"" CONFIG_KEY_SOCKET
+                      "\" and \"" CONFIG_KEY_HOST "\"/\"" CONFIG_KEY_PORT
+                      "\" cannot be used together.");
+    return CHRONY_RC_FAIL;
+  }
+
   if (strcasecmp(p_key, CONFIG_KEY_HOST) == 0) {
     if (g_chrony_host != NULL)
       free(g_chrony_host);
@@ -719,6 +893,12 @@ static int chrony_config(const char *p_key, const char *p_value) {
       if (strcasecmp(p_key, CONFIG_KEY_TIMEOUT) == 0) {
         time_t tosec = strtol(p_value, NULL, 0);
         g_chrony_timeout = tosec;
+      } else if (strcasecmp(p_key, CONFIG_KEY_SOCKET) == 0) {
+        sfree(g_chrony_socket_path);
+        if ((g_chrony_socket_path = strdup(p_value)) == NULL) {
+          ERROR(PLUGIN_NAME ": Error duplicating socket path");
+          return CHRONY_RC_FAIL;
+        }
       } else {
         WARNING(PLUGIN_NAME ": Unknown configuration variable: %s %s", p_key,
                 p_value);
@@ -1116,12 +1296,21 @@ static int chrony_read(void) {
   return CHRONY_RC_OK;
 }
 
+static int chrony_init(void) {
+  if (g_chrony_socket_path != NULL &&
+      (g_chrony_host != NULL || g_chrony_port != NULL)) {
+    ERROR(PLUGIN_NAME ": The options \"" CONFIG_KEY_SOCKET
+                      "\" and \"" CONFIG_KEY_HOST "\"/\"" CONFIG_KEY_PORT
+                      "\" cannot be used together.");
+    return CHRONY_RC_FAIL;
+  }
+  return CHRONY_RC_OK;
+}
+
 static int chrony_shutdown(void) {
   /* Collectd shutdown callback: Free mem */
-  if (g_chrony_is_connected != 0) {
-    close(g_chrony_socket);
-    g_chrony_is_connected = 0;
-  }
+  chrony_disconnect();
+  sfree(g_chrony_socket_path);
   if (g_chrony_host != NULL)
     sfree(g_chrony_host);
 
@@ -1137,6 +1326,7 @@ static int chrony_shutdown(void) {
 void module_register(void) {
   plugin_register_config(PLUGIN_NAME_SHORT, chrony_config, g_config_keys,
                          g_config_keys_num);
+  plugin_register_init(PLUGIN_NAME_SHORT, chrony_init);
   plugin_register_read(PLUGIN_NAME_SHORT, chrony_read);
   plugin_register_shutdown(PLUGIN_NAME_SHORT, chrony_shutdown);
 }
