@@ -110,9 +110,10 @@ static int remove_fake_callback(fake_callback_t *callbacks, char const *name) {
   return ENOENT;
 }
 
-static int fake_plugin_register_write(char const *name, plugin_write_cb cb,
+static int fake_plugin_register_write(char const *name,
+                                      __attribute__((unused))
+                                      plugin_write_cb cb,
                                       user_data_t const *user_data) {
-  (void)cb;
   if (fake_register_write_status != 0) {
     if (user_data != NULL && user_data->free_func != NULL)
       user_data->free_func(user_data->data);
@@ -121,9 +122,10 @@ static int fake_plugin_register_write(char const *name, plugin_write_cb cb,
   return store_fake_callback(fake_write_callbacks, name, user_data);
 }
 
-static int fake_plugin_register_flush(char const *name, plugin_flush_cb cb,
+static int fake_plugin_register_flush(char const *name,
+                                      __attribute__((unused))
+                                      plugin_flush_cb cb,
                                       user_data_t const *user_data) {
-  (void)cb;
   int status = store_fake_callback(fake_flush_callbacks, name, user_data);
   if (status != 0)
     return status;
@@ -154,10 +156,9 @@ static void reset_config_test_state(void) {
   reset_requests();
 }
 
-static int fake_post(iotdb_node_t *node, char const *path, char const *body,
-                     char *errbuf, size_t errbuf_size) {
-  (void)node;
-
+static int fake_post(__attribute__((unused)) iotdb_node_t *node,
+                     char const *path, char const *body, char *errbuf,
+                     size_t errbuf_size) {
   if (captured_requests_num >= MAX_REQUESTS) {
     if (errbuf_size > 0)
       ssnprintf(errbuf, errbuf_size, "too many captured requests");
@@ -258,44 +259,40 @@ static int config_single_node(char const *name) {
 }
 
 DEF_TEST(format_table_name) {
-  struct {
-    char const *prefix;
-    char const *family;
-    char const *want;
-  } cases[] = {
-      {"collectd_", "system.cpu.utilization",
-       "collectd_system_cpu_utilization_8e03da5e"},
-      {"collectd_", "unit.test", "collectd_unit_test_2cc8295f"},
-      {"collectd_", "a.b", "collectd_a_b_108bf50c"},
-      {"collectd_", "a_b", "collectd_a_b_1ba46871"},
-      {"collectd_", "A.B", "collectd_a_b_54538ecc"},
-      {"", "a.b", "a_b_108bf50c"},
-      {NULL, "a.b", "a_b_108bf50c"},
-      {"", "1.metric", "_1_metric_d9c50cb2"},
-      {"My-Prefix:", "A.B", "my_prefix_a_b_54538ecc"},
-  };
-
-  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
-    strbuf_t buf = STRBUF_CREATE;
-    CHECK_ZERO(iotdb_format_table_name(&buf, cases[i].prefix, cases[i].family));
-    EXPECT_EQ_STR(cases[i].want, buf.ptr);
-    STRBUF_DESTROY(buf);
-  }
-
-  strbuf_t buf = STRBUF_CREATE;
-  EXPECT_EQ_INT(EINVAL, iotdb_format_table_name(&buf, "collectd_", ""));
-  STRBUF_DESTROY(buf);
-
   char long_family[101];
   memset(long_family, 'a', sizeof(long_family) - 1);
   long_family[sizeof(long_family) - 1] = '\0';
 
-  buf = STRBUF_CREATE;
-  CHECK_ZERO(iotdb_format_table_name(&buf, "collectd_", long_family));
-  EXPECT_EQ_UINT64(IOTDB_TABLE_NAME_LEN, strlen(buf.ptr));
-  OK1(strncmp(buf.ptr, "collectd_", strlen("collectd_")) == 0,
-      "long table name keeps the prefix");
-  STRBUF_DESTROY(buf);
+  struct {
+    char const *prefix;
+    char const *family;
+    char const *want;
+    int want_ret;
+  } cases[] = {
+      {"collectd_", "system.cpu.utilization",
+       "collectd_system_cpu_utilization_8e03da5e", 0},
+      {"collectd_", "unit.test", "collectd_unit_test_2cc8295f", 0},
+      {"collectd_", "a.b", "collectd_a_b_108bf50c", 0},
+      {"collectd_", "a_b", "collectd_a_b_1ba46871", 0},
+      {"collectd_", "A.B", "collectd_a_b_54538ecc", 0},
+      {"", "a.b", "a_b_108bf50c", 0},
+      {NULL, "a.b", "a_b_108bf50c", 0},
+      {"", "1.metric", "_1_metric_d9c50cb2", 0},
+      {"My-Prefix:", "A.B", "my_prefix_a_b_54538ecc", 0},
+      {"collectd_", "", NULL, EINVAL},
+      {"collectd_", long_family,
+       "collectd_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_0a0bb1d9", 0},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    strbuf_t buf = STRBUF_CREATE;
+    int status =
+        iotdb_format_table_name(&buf, cases[i].prefix, cases[i].family);
+    EXPECT_EQ_INT(cases[i].want_ret, status);
+    if (status == 0)
+      EXPECT_EQ_STR(cases[i].want, buf.ptr);
+    STRBUF_DESTROY(buf);
+  }
 
   return 0;
 }
@@ -411,10 +408,11 @@ DEF_TEST(response_code) {
   } cases[] = {
       {"{\"code\":200,\"message\":\"SUCCESS_STATUS\"}", 0, 200},
       {"{\"code\": 0}", 0, 0},
+      {"{\"code\" : 500, \"message\":\"x\"}", 0, 500},
       {"{\"code\":500}", 0, 500},
       {"{\"message\":\"no code\"}", ENOENT, 0},
-      {"{\"code\":\"bad\"}", EINVAL, 0},
-      {"{\"code\":}", EINVAL, 0},
+      {"{\"code\":\"bad\"}", ENOENT, 0},
+      {"{\"code\":}", ENOENT, 0},
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {

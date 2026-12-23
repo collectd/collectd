@@ -33,6 +33,7 @@
 #include <curl/curl.h>
 #include <math.h>
 #include <pthread.h>
+#include <regex.h>
 
 #define IOTDB_DEFAULT_BATCH_SIZE 1024
 #define IOTDB_DEFAULT_TABLE_PREFIX "collectd_"
@@ -286,23 +287,23 @@ static int iotdb_response_code(char const *body, long *code) {
   if (body == NULL)
     return ENOENT;
 
-  char const *ptr = strstr(body, "\"code\"");
-  if (ptr == NULL)
+  regex_t regex;
+  int status = regcomp(&regex, "\"code\"[[:space:]]*:[[:space:]]*(-?[0-9]+)",
+                       REG_EXTENDED);
+  if (status != 0)
+    return EINVAL;
+
+  regmatch_t matches[2];
+  status = regexec(&regex, body, STATIC_ARRAY_SIZE(matches), matches, 0);
+  regfree(&regex);
+  if (status != 0)
     return ENOENT;
 
-  ptr += strlen("\"code\"");
-  while (isspace((unsigned char)*ptr))
-    ptr++;
-  if (*ptr != ':')
-    return EINVAL;
-  ptr++;
-  while (isspace((unsigned char)*ptr))
-    ptr++;
-
+  char const *value_start = body + matches[1].rm_so;
   errno = 0;
   char *endptr = NULL;
-  long value = strtol(ptr, &endptr, 10);
-  if (endptr == ptr || errno != 0)
+  long value = strtol(value_start, &endptr, 10);
+  if (errno != 0 || endptr != body + matches[1].rm_eo)
     return EINVAL;
 
   *code = value;
@@ -900,12 +901,12 @@ static int iotdb_write(metric_family_t const *fam, user_data_t *user_data) {
   return status;
 }
 
-static int iotdb_flush(cdtime_t timeout, char const *identifier,
+static int iotdb_flush(cdtime_t timeout,
+                       __attribute__((unused)) char const *identifier,
                        user_data_t *user_data) {
   if (user_data == NULL || user_data->data == NULL)
     return EINVAL;
 
-  (void)identifier;
   iotdb_node_t *node = user_data->data;
   pthread_mutex_lock(&node->lock);
   int status = iotdb_flush_locked(node, timeout);
