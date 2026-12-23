@@ -442,7 +442,7 @@ static int udb_result_prepare_result(udb_result_t const *r, /* {{{ */
     if (j >= column_num) {
       P_ERROR("udb_result_prepare_result: "
               "Metadata column `%s' could not be found.",
-              r->values[i]);
+              r->metadata[i]);
       BAIL_OUT(-ENOENT);
     }
   } /* }}} for (i = 0; i < r->metadata_num; i++) */
