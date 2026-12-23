@@ -137,10 +137,23 @@ static int dpdk_event_keep_alive_shm_open(void) {
     return errno;
   }
 
-  if (ec->config.keep_alive.fd != -1) {
-    struct stat stat_old, stat_new;
+  struct stat stat_new;
+  if (fstat(fd, &stat_new)) {
+    ERROR(DPDK_EVENTS_PLUGIN ": failed to get information about a file");
+    close(fd);
+    return -1;
+  }
 
-    if (fstat(ec->config.keep_alive.fd, &stat_old) || fstat(fd, &stat_new)) {
+  if (stat_new.st_size < (off_t)sizeof(dpdk_keepalive_shm_t)) {
+    ERROR(DPDK_EVENTS_PLUGIN ": keep alive SHM %s is too small", shm_name);
+    close(fd);
+    return -1;
+  }
+
+  if (ec->config.keep_alive.fd != -1) {
+    struct stat stat_old;
+
+    if (fstat(ec->config.keep_alive.fd, &stat_old)) {
       ERROR(DPDK_EVENTS_PLUGIN ": failed to get information about a file");
       close(fd);
       return -1;
@@ -165,9 +178,10 @@ static int dpdk_event_keep_alive_shm_open(void) {
   ec->config.keep_alive.shm = (dpdk_keepalive_shm_t *)mmap(
       0, sizeof(*(ec->config.keep_alive.shm)), PROT_READ, MAP_SHARED, fd, 0);
   if (ec->config.keep_alive.shm == MAP_FAILED) {
+    int saved_errno = errno;
     ERROR(DPDK_EVENTS_PLUGIN ": Failed to mmap KA SHM:%s", STRERRNO);
     close(fd);
-    return errno;
+    return saved_errno;
   }
   ec->config.keep_alive.fd = fd;
 
