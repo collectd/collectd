@@ -97,8 +97,8 @@
   } while (0)
 #define OVS_DEBUG(fmt, ...)                                                    \
   do {                                                                         \
-    DEBUG("%s:%d:%s(): " fmt, __FILE__, __LINE__,                              \
-          __FUNCTION__, ##__VA_ARGS__);                                        \
+    DEBUG("%s:%d:%s(): " fmt, __FILE__, __LINE__, __FUNCTION__,                \
+          ##__VA_ARGS__);                                                      \
   } while (0)
 
 #define OVS_DB_POLL_TIMEOUT 1           /* poll receive timeout (sec) */
