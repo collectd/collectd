@@ -259,13 +259,10 @@ static int callback(void *NotUsed, int argc, char **argv, char **azColName) {
   // argv[3] = mcistatus_msg
   if (convert_to_number(argv[0], &id) && convert_to_number(argv[1], &cpu) &&
       argv[2] != NULL && argv[3] != NULL) {
-    if (cpu <= nprocs) {
+    if ((cpu >= 0) && (cpu < nprocs)) {
       classify_entries(cpu, argv[2], argv[3]);
     } else {
-      WARNING("ras plugin: CPU number can't be greater than the total number "
-              "of CPU. CPU: "
-              "%ld",
-              cpu);
+      WARNING("ras plugin: CPU number %ld is out of range.", cpu);
       WARNING("ras plugin: Can't read data id %s, cpu %s, error_msg %s, "
               "mcistatus_msg %s",
               argv[0], argv[1], argv[2], argv[3]);
