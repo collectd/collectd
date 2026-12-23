@@ -377,6 +377,9 @@ static int handle_dns(const char *buf, int len) {
   for (t = qh.qname; *t; t++)
     *t = tolower((int)*t);
 
+  if ((offset + 4) > len)
+    return 0;
+
   memcpy(&us, buf + offset, 2);
   qh.qtype = ntohs(us);
   memcpy(&us, buf + offset + 2, 2);
@@ -392,6 +395,10 @@ static int handle_dns(const char *buf, int len) {
 
 static int handle_udp(const struct udphdr *udp, int len) {
   char buf[PCAP_SNAPLEN];
+  if (len < (int)sizeof(*udp))
+    return 0;
+  if (len - (int)sizeof(*udp) > (int)sizeof(buf))
+    return 0;
   if ((ntohs(udp->UDP_DEST) != 53) && (ntohs(udp->UDP_SRC) != 53))
     return 0;
   memcpy(buf, udp + 1, len - sizeof(*udp));
@@ -409,7 +416,7 @@ static int handle_ipv6(struct ip6_hdr *ipv6, int len) {
   struct in6_addr c_src_addr;
   uint16_t payload_len;
 
-  if (0 > len)
+  if (len < (int)sizeof(struct ip6_hdr))
     return 0;
 
   offset = sizeof(struct ip6_hdr);
@@ -477,12 +484,20 @@ static int handle_ipv6(__attribute__((unused)) void *pkg,
 
 static int handle_ip(const struct ip *ip, int len) {
   char buf[PCAP_SNAPLEN];
-  int offset = ip->ip_hl << 2;
+  int offset;
   struct in6_addr c_src_addr;
   struct in6_addr c_dst_addr;
 
+  if (len < (int)sizeof(struct ip))
+    return 0;
+
   if (ip->ip_v == 6)
     return handle_ipv6((void *)ip, len);
+
+  offset = ip->ip_hl << 2;
+  if ((offset < (int)sizeof(struct ip)) || (offset > len) ||
+      ((len - offset) > (int)sizeof(buf)))
+    return 0;
 
   in6_addr_from_buffer(&c_src_addr, &ip->ip_src.s_addr,
                        sizeof(ip->ip_src.s_addr), AF_INET);
@@ -523,6 +538,8 @@ static int handle_ppp(const u_char *pkt, int len) {
   }
   if (ETHERTYPE_IP != proto && PPP_IP != proto)
     return 0;
+  if (len < 0 || len > (int)sizeof(buf))
+    return 0;
   memcpy(buf, pkt, len);
   return handle_ip((struct ip *)buf, len);
 }
@@ -530,6 +547,8 @@ static int handle_ppp(const u_char *pkt, int len) {
 
 static int handle_null(const u_char *pkt, int len) {
   unsigned int family;
+  if (len < 4)
+    return 0;
   memcpy(&family, pkt, sizeof(family));
   if (AF_INET != family)
     return 0;
@@ -539,6 +558,8 @@ static int handle_null(const u_char *pkt, int len) {
 #ifdef DLT_LOOP
 static int handle_loop(const u_char *pkt, int len) {
   unsigned int family;
+  if (len < 4)
+    return 0;
   memcpy(&family, pkt, sizeof(family));
   if (AF_INET != ntohl(family))
     return 0;
@@ -557,17 +578,24 @@ static int handle_raw(const u_char *pkt, int len) {
 static int handle_ether(const u_char *pkt, int len) {
   char buf[PCAP_SNAPLEN];
   struct ether_header *e = (void *)pkt;
-  unsigned short etype = ntohs(e->ether_type);
+  unsigned short etype;
+
   if (len < ETHER_HDR_LEN)
     return 0;
+  etype = ntohs(e->ether_type);
+
   pkt += ETHER_HDR_LEN;
   len -= ETHER_HDR_LEN;
   if (ETHERTYPE_8021Q == etype) {
+    if (len < 4)
+      return 0;
     etype = ntohs(*(unsigned short *)(pkt + 2));
     pkt += 4;
     len -= 4;
   }
   if ((ETHERTYPE_IP != etype) && (ETHERTYPE_IPV6 != etype))
+    return 0;
+  if (len > (int)sizeof(buf))
     return 0;
   memcpy(buf, pkt, len);
   if (ETHERTYPE_IPV6 == etype)
