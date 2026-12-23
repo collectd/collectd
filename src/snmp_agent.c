@@ -1208,7 +1208,10 @@ snmp_agent_table_oid_handler(struct netsnmp_mib_handler_s *handler,
           assert(index_oid.oid_len == 1);
           ret = c_avl_get(td->index_instance, (int *)&index_oid.oid[0],
                           (void **)&temp_oid);
-          memcpy(&index_oid, temp_oid, sizeof(index_oid));
+          /* Only copy the instance's index OID if the lookup succeeded --
+           * `temp_oid' is not set otherwise. */
+          if (ret == 0)
+            memcpy(&index_oid, temp_oid, sizeof(index_oid));
         }
 
         if (ret != 0) {
@@ -1914,10 +1917,16 @@ static int snmp_agent_update_index(data_definition_t *dd,
   int ret;
   int *index = NULL;
   int *value = NULL;
+  /* Whether this call created the instance, and how many data OIDs it
+   * registered (and counted) so far. Used to undo our own work when a
+   * registration fails without destroying pre-existing instances. */
+  bool created = false;
+  size_t registered = 0;
 
   if (c_avl_get(td->instance_index, (void *)index_oid, (void **)&index) != 0) {
     /* We'll keep index_oid stored in AVL tree */
     *free_index_oid = false;
+    created = true;
 
     /* need to generate index for the table */
     if (td->index_oid.oid_len) {
@@ -1984,7 +1993,9 @@ static int snmp_agent_update_index(data_definition_t *dd,
           ret = snmp_agent_register_oid_string(&idd->oids[i], index_oid,
                                                snmp_agent_table_oid_handler);
 
-        if (ret != 0) {
+        /* `OID_EXISTS' means a previous attempt failed after registering
+         * this OID; keep the existing registration and continue. */
+        if (ret < 0) {
           ERROR(PLUGIN_NAME ": Could not register OID");
           goto remove_avl_index_oids;
         }
@@ -2006,14 +2017,16 @@ static int snmp_agent_update_index(data_definition_t *dd,
                                            snmp_agent_table_oid_handler);
 
     if (ret < 0)
-      goto remove_avl_index_oids;
+      goto fail;
     else if (ret == OID_EXISTS)
       break;
     else if (snmp_agent_update_instance_oids(td->instance_oids, index_oid, 1) <
              0) {
       ret = -1;
-      goto remove_avl_index_oids;
+      goto fail;
     }
+
+    registered++;
   }
 
   if (ret != OID_EXISTS) {
@@ -2033,6 +2046,21 @@ static int snmp_agent_update_index(data_definition_t *dd,
 
   return 0;
 
+fail:
+  if (!created) {
+    /* The instance existed before this call: keep it, and only undo the
+     * registrations and counter updates performed by this call. */
+    for (size_t i = 0; i < registered; i++) {
+      if (td->index_oid.oid_len)
+        snmp_agent_unregister_oid_index(&dd->oids[i], *index);
+      else
+        snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
+
+      snmp_agent_update_instance_oids(td->instance_oids, index_oid, -1);
+    }
+
+    return ret;
+  }
 remove_avl_index_oids:
   /* The instance has already been added to the trees: remove all entries
    * referencing it, so that no tree is left holding `index', `value' or
