@@ -224,7 +224,11 @@ int dpdk_helper_eal_config_parse(dpdk_helper_ctx_t *phc, oconfig_item_t *ci) {
 static int dpdk_shm_init(const char *name, size_t size, void **map) {
   DPDK_HELPER_TRACE(name);
 
-  int fd = shm_open(name, O_CREAT | O_TRUNC | O_RDWR, 0666);
+  /* Remove a leftover object so the new segment is created exclusively. */
+  if ((shm_unlink(name) != 0) && (errno != ENOENT))
+    WARNING("dpdk_shm_init: Failed to remove %s:%s", name, STRERRNO);
+
+  int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
   if (fd < 0) {
     WARNING("dpdk_shm_init: Failed to open %s as SHM:%s", name, STRERRNO);
     *map = NULL;
