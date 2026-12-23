@@ -575,6 +575,8 @@ static int slurm_read(void) {
     }
 
     uint8_t job_state = job_ptr->job_state & JOB_STATE_BASE;
+    if (job_state >= JOB_END)
+      continue;
     partition_state->jobs_states_count[job_state]++;
   }
 
@@ -595,6 +597,8 @@ static int slurm_read(void) {
       if (part_ptr->node_inx[j] == -1)
         break;
       for (int k = part_ptr->node_inx[j]; k <= part_ptr->node_inx[j + 1]; k++) {
+        if (k < 0 || k >= (int)node_buffer_ptr->record_count)
+          continue;
         node_ptr = &node_buffer_ptr->node_array[k];
         /* some non-existant nodes (name is NULL) may show up as node_state
          * FUTURE */
