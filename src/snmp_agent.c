@@ -1919,11 +1919,12 @@ static int snmp_agent_update_index(data_definition_t *dd,
   int ret;
   int *index = NULL;
   int *value = NULL;
-  /* Whether this call created the instance, and how many data OIDs it
-   * registered (and counted) so far. Used to undo our own work when a
+  /* Whether this call created the instance, and how many data and
+   * index-key OIDs it registered so far. Used to undo our own work when a
    * registration fails without destroying pre-existing instances. */
   bool created = false;
   size_t registered = 0;
+  size_t keys_registered = 0;
 
   if (c_avl_get(td->instance_index, (void *)index_oid, (void **)&index) != 0) {
     /* We'll keep index_oid stored in AVL tree */
@@ -2002,8 +2003,10 @@ static int snmp_agent_update_index(data_definition_t *dd,
          * this OID; keep the existing registration and continue. */
         if (ret < 0) {
           ERROR(PLUGIN_NAME ": Could not register OID");
-          goto remove_avl_index_oids;
+          goto fail;
         }
+
+        keys_registered++;
       }
 
       if (++keys_processed >= td->index_keys_len)
@@ -2074,10 +2077,27 @@ fail:
       snmp_agent_update_instance_oids(td->instance_oids, index_oid, -1);
   }
 
+  /* Unregister the index-key OIDs registered by this call, walking the
+   * columns in the same order as the registration loop above. */
+  for (llentry_t *de = llist_head(td->columns);
+       de != NULL && keys_registered > 0; de = de->next) {
+    data_definition_t *idd = de->value;
+
+    if (!idd->is_index_key)
+      continue;
+
+    for (size_t i = 0; i < idd->oids_len && keys_registered > 0;
+         i++, keys_registered--) {
+      if (td->index_oid.oid_len)
+        snmp_agent_unregister_oid_index(&idd->oids[i], *index);
+      else
+        snmp_agent_unregister_oid_string(&idd->oids[i], index_oid);
+    }
+  }
+
   if (!created)
     return ret;
 
-remove_avl_index_oids:
   /* The instance has already been added to the trees: remove all entries
    * referencing it, so that no tree is left holding `index', `value' or
    * `index_oid' when they are freed below and by the caller. */
