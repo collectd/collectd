@@ -678,9 +678,12 @@ static int snmp_agent_unregister_oid_string(oid_t *oid,
   return snmp_agent_unregister_oid(&new_oid);
 }
 
+/* Removes `index_oid' from `td' and builds a notification describing the
+ * removal into `n'. The caller is responsible for dispatching `n' after
+ * releasing all mutexes, see snmp_agent_clear_missing(). */
 static void snmp_agent_table_data_remove(data_definition_t *dd,
                                          table_definition_t *td,
-                                         oid_t *index_oid) {
+                                         oid_t *index_oid, notification_t *n) {
   int *index = NULL;
   oid_t *ind_oid = NULL;
 
@@ -736,14 +739,13 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   else
     ssnprintf(index_str, sizeof(index_str), "%d", *index);
 
-  notification_t n = {
+  *n = (notification_t){
       .severity = NOTIF_WARNING, .time = cdtime(), .plugin = PLUGIN_NAME};
-  sstrncpy(n.host, hostname_g, sizeof(n.host));
-  ssnprintf(n.message, sizeof(n.message),
+  sstrncpy(n->host, hostname_g, sizeof(n->host));
+  ssnprintf(n->message, sizeof(n->message),
             "Removed data row from table %s with index %s", td->name,
             index_str);
-  DEBUG(PLUGIN_NAME ": %s", n.message);
-  plugin_dispatch_notification(&n);
+  DEBUG(PLUGIN_NAME ": %s", n->message);
 
   int *val = NULL;
 
@@ -762,7 +764,9 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   }
 }
 
-static int snmp_agent_clear_missing_nolock(const value_list_t *vl) {
+/* Zero-initialized severity (0) means "no notification to dispatch". */
+static int snmp_agent_clear_missing_nolock(const value_list_t *vl,
+                                           notification_t *n) {
   if (vl == NULL)
     return -EINVAL;
 
@@ -785,7 +789,7 @@ static int snmp_agent_clear_missing_nolock(const value_list_t *vl) {
           int ret = snmp_agent_generate_index(td, vl, index_oid);
 
           if (ret == 0)
-            snmp_agent_table_data_remove(dd, td, index_oid);
+            snmp_agent_table_data_remove(dd, td, index_oid, n);
           sfree(index_oid);
 
           return ret;
@@ -799,13 +803,21 @@ static int snmp_agent_clear_missing_nolock(const value_list_t *vl) {
 
 static int snmp_agent_clear_missing(const value_list_t *vl,
                                     __attribute__((unused)) user_data_t *ud) {
+  notification_t n = {0};
+
   pthread_mutex_lock(&g_agent->agentx_lock);
   pthread_mutex_lock(&g_agent->lock);
 
-  int status = snmp_agent_clear_missing_nolock(vl);
+  int status = snmp_agent_clear_missing_nolock(vl, &n);
 
   pthread_mutex_unlock(&g_agent->lock);
   pthread_mutex_unlock(&g_agent->agentx_lock);
+
+  /* Dispatch the notification without holding any mutexes: the registered
+   * callbacks run synchronously and may write to this plugin, which would
+   * deadlock on the mutexes otherwise. */
+  if (n.severity != 0)
+    plugin_dispatch_notification(&n);
 
   return status;
 }
@@ -1891,9 +1903,12 @@ static int snmp_agent_update_instance_oids(c_avl_tree_t *tree, oid_t *index_oid,
   }
 }
 
+/* Registers `index_oid' in `td' and builds a notification describing the
+ * addition into `n'. The caller is responsible for dispatching `n' after
+ * releasing all mutexes, see snmp_agent_collect(). */
 static int snmp_agent_update_index(data_definition_t *dd,
                                    table_definition_t *td, oid_t *index_oid,
-                                   bool *free_index_oid) {
+                                   bool *free_index_oid, notification_t *n) {
   int ret;
   int *index = NULL;
   int *value = NULL;
@@ -2004,14 +2019,12 @@ static int snmp_agent_update_index(data_definition_t *dd,
     else
       ssnprintf(index_str, sizeof(index_str), "%d", *index);
 
-    notification_t n = {
+    *n = (notification_t){
         .severity = NOTIF_OKAY, .time = cdtime(), .plugin = PLUGIN_NAME};
-    sstrncpy(n.host, hostname_g, sizeof(n.host));
-    ssnprintf(n.message, sizeof(n.message),
+    sstrncpy(n->host, hostname_g, sizeof(n->host));
+    ssnprintf(n->message, sizeof(n->message),
               "Data added to table %s with index %s", td->name, index_str);
-    DEBUG(PLUGIN_NAME ": %s", n.message);
-
-    plugin_dispatch_notification(&n);
+    DEBUG(PLUGIN_NAME ": %s", n->message);
   }
 
   return 0;
@@ -2035,7 +2048,8 @@ error:
   return ret;
 }
 
-static int snmp_agent_write(value_list_t const *vl) {
+/* Zero-initialized severity (0) means "no notification to dispatch". */
+static int snmp_agent_write(value_list_t const *vl, notification_t *n) {
   if (vl == NULL)
     return -EINVAL;
 
@@ -2059,7 +2073,8 @@ static int snmp_agent_write(value_list_t const *vl) {
           int ret = snmp_agent_generate_index(td, vl, index_oid);
 
           if (ret == 0)
-            ret = snmp_agent_update_index(dd, td, index_oid, &free_index_oid);
+            ret =
+                snmp_agent_update_index(dd, td, index_oid, &free_index_oid, n);
 
           /* Index exists or update failed */
           if (free_index_oid)
@@ -2077,13 +2092,21 @@ static int snmp_agent_write(value_list_t const *vl) {
 static int snmp_agent_collect(const data_set_t *ds, const value_list_t *vl,
                               user_data_t __attribute__((unused)) * user_data) {
 
+  notification_t n = {0};
+
   pthread_mutex_lock(&g_agent->agentx_lock);
   pthread_mutex_lock(&g_agent->lock);
 
-  snmp_agent_write(vl);
+  snmp_agent_write(vl, &n);
 
   pthread_mutex_unlock(&g_agent->lock);
   pthread_mutex_unlock(&g_agent->agentx_lock);
+
+  /* Dispatch the notification without holding any mutexes: the registered
+   * callbacks run synchronously and may write to this plugin, which would
+   * deadlock on the mutexes otherwise. */
+  if (n.severity != 0)
+    plugin_dispatch_notification(&n);
 
   return 0;
 }
