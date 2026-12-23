@@ -108,7 +108,9 @@ static int nagios_print(char const *buffer) /* {{{ */
 static int nagios_notify(const notification_t *n, /* {{{ */
                          __attribute__((unused)) user_data_t *user_data) {
   char svc_description[4 * DATA_MAX_NAME_LEN];
+  char host[sizeof(n->host)];
   char buffer[4096];
+  size_t len;
   int code;
   int status;
 
@@ -135,10 +137,43 @@ static int nagios_notify(const notification_t *n, /* {{{ */
     break;
   }
 
-  snprintf(buffer, sizeof(buffer),
-           "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s\n",
-           CDTIME_T_TO_DOUBLE(n->time), n->host, &svc_description[1], code,
-           n->message);
+  /* The host and the service description are fields of the command, which
+   * are separated by semicolons, so they must not contain any. */
+  sstrncpy(host, n->host, sizeof(host));
+  for (char *ptr = host; *ptr != '\0'; ptr++)
+    if (*ptr == ';')
+      *ptr = '_';
+
+  for (char *ptr = svc_description; *ptr != '\0'; ptr++)
+    if (*ptr == ';')
+      *ptr = '_';
+
+  /* Each line of the command file is one command, so the notification must
+   * not contain line breaks. Format without the trailing newline, replace
+   * the control characters, then append the newline. */
+  status = snprintf(buffer, sizeof(buffer),
+                    "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s",
+                    CDTIME_T_TO_DOUBLE(n->time), host, &svc_description[1],
+                    code, n->message);
+  if (status < 0) {
+    ERROR("notify_nagios plugin: Formatting notification failed.");
+    return status;
+  }
+
+  for (char *ptr = buffer; *ptr != '\0'; ptr++)
+    if ((*ptr == '\n') || (*ptr == '\r'))
+      *ptr = ' ';
+
+  len = strlen(buffer);
+  if (len + 2 <= sizeof(buffer)) {
+    buffer[len] = '\n';
+    buffer[len + 1] = '\0';
+  } else {
+    /* The message was truncated: overwrite the last character so that the
+     * command still ends with a line break. */
+    buffer[sizeof(buffer) - 2] = '\n';
+    buffer[sizeof(buffer) - 1] = '\0';
+  }
 
   return nagios_print(buffer);
 } /* }}} int nagios_notify */
