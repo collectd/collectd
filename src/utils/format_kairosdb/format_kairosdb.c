@@ -92,6 +92,31 @@ static int kairosdb_escape_string(char *buffer, size_t buffer_size, /* {{{ */
   return 0;
 } /* }}} int kairosdb_escape_string */
 
+/* Appends src to the string in dst and escapes it for use in a JSON string.
+ * Unlike kairosdb_escape_string, this keeps all printable characters. */
+static int kairosdb_json_strcat(char *dst, size_t dst_size, /* {{{ */
+                                const char *src) {
+  size_t pos = strlen(dst);
+
+  for (; *src != 0; src++) {
+    char c = *src;
+
+    if (iscntrl((unsigned char)c))
+      c = ' ';
+
+    bool escape = (c == '"') || (c == '\\');
+    if (pos + (escape ? 2 : 1) >= dst_size)
+      return -ENOMEM;
+
+    if (escape)
+      dst[pos++] = '\\';
+    dst[pos++] = c;
+    dst[pos] = 0;
+  }
+
+  return 0;
+} /* }}} int kairosdb_json_strcat */
+
 static int values_to_kairosdb(char *buffer, size_t buffer_size, /* {{{ */
                               const data_set_t *ds, const value_list_t *vl,
                               int store_rates, size_t ds_idx) {
@@ -219,7 +244,11 @@ static int value_list_to_kairosdb(char *buffer, size_t buffer_size, /* {{{ */
       BUFFER_ADD("%s.", metrics_prefix);
     }
 
-    BUFFER_ADD("%s", vl->plugin);
+    temp[0] = 0;
+    status = kairosdb_json_strcat(temp, sizeof(temp), vl->plugin);
+    if (status != 0)
+      return status;
+    BUFFER_ADD("%s", temp);
 
     status = values_to_kairosdb(temp, sizeof(temp), ds, vl, store_rates, i);
     if (status != 0)
@@ -238,7 +267,11 @@ static int value_list_to_kairosdb(char *buffer, size_t buffer_size, /* {{{ */
 
     BUFFER_ADD(", \"tags\":\{");
 
-    BUFFER_ADD("\"host\": \"%s\"", vl->host);
+    temp[0] = 0;
+    status = kairosdb_json_strcat(temp, sizeof(temp), vl->host);
+    if (status != 0)
+      return status;
+    BUFFER_ADD("\"host\": \"%s\"", temp);
     for (size_t j = 0; j < http_attrs_num; j += 2) {
       BUFFER_ADD(", \"%s\":", http_attrs[j]);
       BUFFER_ADD(" \"%s\"", http_attrs[j + 1]);
