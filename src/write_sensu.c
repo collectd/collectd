@@ -336,6 +336,79 @@ static void in_place_replace_sensu_name_reserved(char *orig_name) /* {{{ */
   }
 } /* }}} char *replace_sensu_name_reserved */
 
+static char *replace_json_reserved(const char *message) /* {{{ */
+{
+  size_t len = strlen(message);
+  char *msg = malloc(6 * len + 1);
+  if (msg == NULL) {
+    ERROR("write_sensu plugin: Unable to alloc memory");
+    return NULL;
+  }
+
+  char *dst = msg;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char src = (unsigned char)message[i];
+    switch (src) {
+    case '\\':
+      *dst++ = '\\';
+      *dst++ = '\\';
+      break;
+    case '"':
+      *dst++ = '\\';
+      *dst++ = '"';
+      break;
+    case '\n':
+      *dst++ = '\\';
+      *dst++ = 'n';
+      break;
+    case '\r':
+      *dst++ = '\\';
+      *dst++ = 'r';
+      break;
+    case '\t':
+      *dst++ = '\\';
+      *dst++ = 't';
+      break;
+    default:
+      if (src < 0x20) {
+        *dst++ = '\\';
+        *dst++ = 'u';
+        *dst++ = '0';
+        *dst++ = '0';
+        *dst++ = "0123456789abcdef"[src >> 4];
+        *dst++ = "0123456789abcdef"[src & 0xf];
+      } else
+        *dst++ = (char)src;
+      break;
+    }
+  }
+  *dst = '\0';
+
+  return msg;
+} /* }}} char *replace_json_reserved */
+
+static int add_json_string(char **ret_str, const char *key, /* {{{ */
+                           const char *value) {
+  char *escaped = replace_json_reserved(value);
+  if (escaped == NULL) {
+    sfree(*ret_str);
+    return -1;
+  }
+
+  char *temp_str = NULL;
+  int res =
+      my_asprintf(&temp_str, "%s, \"%s\": \"%s\"", *ret_str, key, escaped);
+  sfree(escaped);
+  if (res == -1) {
+    ERROR("write_sensu plugin: Unable to alloc memory");
+    sfree(*ret_str);
+    return -1;
+  }
+  sfree(*ret_str);
+  *ret_str = temp_str;
+  return 0;
+} /* }}} int add_json_string */
+
 static char *sensu_value_to_json(struct sensu_host const *host, /* {{{ */
                                  data_set_t const *ds, value_list_t const *vl,
                                  size_t index, gauge_t const *rates) {
@@ -373,58 +446,30 @@ static char *sensu_value_to_json(struct sensu_host const *host, /* {{{ */
   }
 
   if (host->include_source) {
-    res = my_asprintf(&temp_str, "%s, \"source\": \"%s\"", ret_str, vl->host);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "source", vl->host) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the plugin name information
-  res = my_asprintf(&temp_str, "%s, \"collectd_plugin\": \"%s\"", ret_str,
-                    vl->plugin);
-  free(ret_str);
-  if (res == -1) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
+  if (add_json_string(&ret_str, "collectd_plugin", vl->plugin) != 0)
     return NULL;
-  }
-  ret_str = temp_str;
 
   // incorporate the plugin type
-  res = my_asprintf(&temp_str, "%s, \"collectd_plugin_type\": \"%s\"", ret_str,
-                    vl->type);
-  free(ret_str);
-  if (res == -1) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
+  if (add_json_string(&ret_str, "collectd_plugin_type", vl->type) != 0)
     return NULL;
-  }
-  ret_str = temp_str;
 
   // incorporate the plugin instance if any
   if (vl->plugin_instance[0] != 0) {
-    res = my_asprintf(&temp_str, "%s, \"collectd_plugin_instance\": \"%s\"",
-                      ret_str, vl->plugin_instance);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin_instance",
+                        vl->plugin_instance) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the plugin type instance if any
   if (vl->type_instance[0] != 0) {
-    res =
-        my_asprintf(&temp_str, "%s, \"collectd_plugin_type_instance\": \"%s\"",
-                    ret_str, vl->type_instance);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin_type_instance",
+                        vl->type_instance) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the data source type
@@ -452,14 +497,9 @@ static char *sensu_value_to_json(struct sensu_host const *host, /* {{{ */
   }
 
   // incorporate the data source name
-  res = my_asprintf(&temp_str, "%s, \"collectd_data_source_name\": \"%s\"",
-                    ret_str, ds->ds[index].name);
-  free(ret_str);
-  if (res == -1) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
+  if (add_json_string(&ret_str, "collectd_data_source_name",
+                      ds->ds[index].name) != 0)
     return NULL;
-  }
-  ret_str = temp_str;
 
   // incorporate the data source index
   {
@@ -562,12 +602,20 @@ static char *sensu_value_to_json(struct sensu_host const *host, /* {{{ */
   // happy
   in_place_replace_sensu_name_reserved(service_buffer);
 
+  char *service = replace_json_reserved(service_buffer);
+  if (service == NULL) {
+    free(ret_str);
+    free(value_str);
+    return NULL;
+  }
+
   // finalize the buffer by setting the output and closing curly bracket
-  res = my_asprintf(&temp_str, "%s, \"output\": \"%s %s %lld\"}\n", ret_str,
-                    service_buffer, value_str,
-                    (long long)CDTIME_T_TO_TIME_T(vl->time));
+  res =
+      my_asprintf(&temp_str, "%s, \"output\": \"%s %s %lld\"}\n", ret_str,
+                  service, value_str, (long long)CDTIME_T_TO_TIME_T(vl->time));
   free(ret_str);
   free(value_str);
+  free(service);
   if (res == -1) {
     ERROR("write_sensu plugin: Unable to alloc memory");
     return NULL;
@@ -579,90 +627,6 @@ static char *sensu_value_to_json(struct sensu_host const *host, /* {{{ */
         vl->host, service_buffer);
   return ret_str;
 } /* }}} char *sensu_value_to_json */
-
-/*
- * Uses replace_str2() implementation from
- * http://creativeandcritical.net/str-replace-c/
- * copyright (c) Laird Shaw, under public domain.
- */
-static char *replace_str(const char *str, const char *old, /* {{{ */
-                         const char *new) {
-  char *ret, *r;
-  const char *p, *q;
-  size_t oldlen = strlen(old);
-  size_t count = strlen(new);
-  size_t retlen;
-  size_t newlen = count;
-  int samesize = (oldlen == newlen);
-
-  if (!samesize) {
-    for (count = 0, p = str; (q = strstr(p, old)) != NULL; p = q + oldlen)
-      count++;
-    /* This is undefined if p - str > PTRDIFF_MAX */
-    retlen = p - str + strlen(p) + count * (newlen - oldlen);
-  } else
-    retlen = strlen(str);
-
-  ret = calloc(1, retlen + 1);
-  if (ret == NULL)
-    return NULL;
-  // added to original: not optimized, but keeps valgrind happy.
-
-  r = ret;
-  p = str;
-  while (1) {
-    /* If the old and new strings are different lengths - in other
-     * words we have already iterated through with strstr above,
-     * and thus we know how many times we need to call it - then we
-     * can avoid the final (potentially lengthy) call to strstr,
-     * which we already know is going to return NULL, by
-     * decrementing and checking count.
-     */
-    if (!samesize && !count--)
-      break;
-    /* Otherwise i.e. when the old and new strings are the same
-     * length, and we don't know how many times to call strstr,
-     * we must check for a NULL return here (we check it in any
-     * event, to avoid further conditions, and because there's
-     * no harm done with the check even when the old and new
-     * strings are different lengths).
-     */
-    if ((q = strstr(p, old)) == NULL)
-      break;
-    /* This is undefined if q - p > PTRDIFF_MAX */
-    ptrdiff_t l = q - p;
-    memcpy(r, p, l);
-    r += l;
-    memcpy(r, new, newlen);
-    r += newlen;
-    p = q + oldlen;
-  }
-  sstrncpy(r, p, retlen + 1);
-
-  return ret;
-} /* }}} char *replace_str */
-
-static char *replace_json_reserved(const char *message) /* {{{ */
-{
-  char *msg = replace_str(message, "\\", "\\\\");
-  if (msg == NULL) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
-    return NULL;
-  }
-  char *tmp = replace_str(msg, "\"", "\\\"");
-  free(msg);
-  if (tmp == NULL) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
-    return NULL;
-  }
-  msg = replace_str(tmp, "\n", "\\\n");
-  free(tmp);
-  if (msg == NULL) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
-    return NULL;
-  }
-  return msg;
-} /* }}} char *replace_json_reserved */
 
 static char *sensu_notification_to_json(struct sensu_host *host, /* {{{ */
                                         notification_t const *n) {
@@ -709,13 +673,8 @@ static char *sensu_notification_to_json(struct sensu_host *host, /* {{{ */
   ret_str = temp_str;
 
   if (host->include_source) {
-    res = my_asprintf(&temp_str, "%s, \"source\": \"%s\"", ret_str, n->host);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "source", n->host) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   char *handlers_str =
@@ -741,51 +700,28 @@ static char *sensu_notification_to_json(struct sensu_host *host, /* {{{ */
 
   // incorporate the plugin name information if any
   if (n->plugin[0] != 0) {
-    res = my_asprintf(&temp_str, "%s, \"collectd_plugin\": \"%s\"", ret_str,
-                      n->plugin);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin", n->plugin) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the plugin type if any
   if (n->type[0] != 0) {
-    res = my_asprintf(&temp_str, "%s, \"collectd_plugin_type\": \"%s\"",
-                      ret_str, n->type);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin_type", n->type) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the plugin instance if any
   if (n->plugin_instance[0] != 0) {
-    res = my_asprintf(&temp_str, "%s, \"collectd_plugin_instance\": \"%s\"",
-                      ret_str, n->plugin_instance);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin_instance",
+                        n->plugin_instance) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // incorporate the plugin type instance if any
   if (n->type_instance[0] != 0) {
-    res =
-        my_asprintf(&temp_str, "%s, \"collectd_plugin_type_instance\": \"%s\"",
-                    ret_str, n->type_instance);
-    free(ret_str);
-    if (res == -1) {
-      ERROR("write_sensu plugin: Unable to alloc memory");
+    if (add_json_string(&ret_str, "collectd_plugin_type_instance",
+                        n->type_instance) != 0)
       return NULL;
-    }
-    ret_str = temp_str;
   }
 
   // add key value attributes from config if any
@@ -817,14 +753,8 @@ static char *sensu_notification_to_json(struct sensu_host *host, /* {{{ */
                      n->type_instance, host->separator);
   // replace sensu event name chars that are considered illegal
   in_place_replace_sensu_name_reserved(service_buffer);
-  res = my_asprintf(&temp_str, "%s, \"name\": \"%s\"", ret_str,
-                    &service_buffer[1]);
-  free(ret_str);
-  if (res == -1) {
-    ERROR("write_sensu plugin: Unable to alloc memory");
+  if (add_json_string(&ret_str, "name", &service_buffer[1]) != 0)
     return NULL;
-  }
-  ret_str = temp_str;
 
   // incorporate the check output
   if (n->message[0] != 0) {
@@ -859,14 +789,15 @@ static char *sensu_notification_to_json(struct sensu_host *host, /* {{{ */
       ret_str = temp_str;
     }
     if (meta->type == NM_TYPE_STRING) {
-      res = my_asprintf(&temp_str, "%s, \"%s\": \"%s\"", ret_str, meta->name,
-                        meta->nm_value.nm_string);
-      free(ret_str);
-      if (res == -1) {
-        ERROR("write_sensu plugin: Unable to alloc memory");
+      char *meta_name = replace_json_reserved(meta->name);
+      if (meta_name == NULL) {
+        free(ret_str);
         return NULL;
       }
-      ret_str = temp_str;
+      res = add_json_string(&ret_str, meta_name, meta->nm_value.nm_string);
+      free(meta_name);
+      if (res != 0)
+        return NULL;
     }
   }
 
