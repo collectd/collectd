@@ -33,9 +33,17 @@ static int fake_plugin_register_write(char const *name, plugin_write_cb cb,
                                       user_data_t const *user_data);
 static int fake_plugin_register_flush(char const *name, plugin_flush_cb cb,
                                       user_data_t const *user_data);
+static int fake_plugin_register_complex_read(char const *group,
+                                             char const *name,
+                                             plugin_read_cb cb,
+                                             cdtime_t interval,
+                                             user_data_t const *user_data);
+static int fake_plugin_unregister_read(char const *name);
 static int fake_plugin_unregister_write(char const *name);
 static int fake_plugin_unregister_flush(char const *name);
 
+#define plugin_register_complex_read fake_plugin_register_complex_read
+#define plugin_unregister_read fake_plugin_unregister_read
 #define plugin_register_write fake_plugin_register_write
 #define plugin_register_flush fake_plugin_register_flush
 #define plugin_unregister_write fake_plugin_unregister_write
@@ -65,6 +73,12 @@ static fake_callback_t fake_write_callbacks[MAX_FAKE_CALLBACKS];
 static fake_callback_t fake_flush_callbacks[MAX_FAKE_CALLBACKS];
 static int fake_register_write_status;
 static int fake_register_flush_status;
+static fake_callback_t fake_read_callbacks[MAX_FAKE_CALLBACKS];
+static int fake_register_read_status;
+static plugin_read_cb fake_read_cb;
+static plugin_flush_cb fake_flush_cb;
+static cdtime_t fake_read_interval;
+static cdtime_t fake_auto_flush_interval;
 
 static void reset_requests(void) {
   for (size_t i = 0; i < captured_requests_num; i++)
@@ -84,8 +98,8 @@ static size_t active_fake_callbacks(fake_callback_t const *callbacks) {
 }
 
 static int store_fake_callback(fake_callback_t *callbacks, char const *name,
-                               user_data_t const *user_data) {
-  for (size_t i = 0; i < MAX_FAKE_CALLBACKS; i++) {
+                               user_data_t const *user_data, int status) {
+  for (size_t i = 0; status == 0 && i < MAX_FAKE_CALLBACKS; i++) {
     if (callbacks[i].used)
       continue;
     sstrncpy(callbacks[i].name, name, sizeof(callbacks[i].name));
@@ -93,7 +107,9 @@ static int store_fake_callback(fake_callback_t *callbacks, char const *name,
     callbacks[i].used = true;
     return 0;
   }
-  return ENOSPC;
+  if (user_data->free_func != NULL)
+    user_data->free_func(user_data->data);
+  return status != 0 ? status : ENOSPC;
 }
 
 static int remove_fake_callback(fake_callback_t *callbacks, char const *name) {
@@ -110,29 +126,33 @@ static int remove_fake_callback(fake_callback_t *callbacks, char const *name) {
   return ENOENT;
 }
 
-static int fake_plugin_register_write(char const *name,
-                                      __attribute__((unused))
-                                      plugin_write_cb cb,
-                                      user_data_t const *user_data) {
-  if (fake_register_write_status != 0) {
-    if (user_data != NULL && user_data->free_func != NULL)
-      user_data->free_func(user_data->data);
-    return fake_register_write_status;
-  }
-  return store_fake_callback(fake_write_callbacks, name, user_data);
+static int
+fake_plugin_register_write(char const *name,
+                           __attribute__((unused)) plugin_write_cb cb,
+                           user_data_t const *user_data) {
+  return store_fake_callback(fake_write_callbacks, name, user_data,
+                             fake_register_write_status);
 }
 
-static int fake_plugin_register_flush(char const *name,
-                                      __attribute__((unused))
-                                      plugin_flush_cb cb,
+static int fake_plugin_register_flush(char const *name, plugin_flush_cb cb,
                                       user_data_t const *user_data) {
-  int status = store_fake_callback(fake_flush_callbacks, name, user_data);
-  if (status != 0)
-    return status;
+  fake_auto_flush_interval = plugin_get_ctx().flush_interval;
+  fake_flush_cb = cb;
+  return store_fake_callback(fake_flush_callbacks, name, user_data,
+                             fake_register_flush_status);
+}
 
-  /* Simulate a failure after the callback has been registered, e.g. when
-   * creating the periodic flush reader fails. */
-  return fake_register_flush_status;
+static int fake_plugin_register_complex_read(
+    __attribute__((unused)) char const *group, char const *name,
+    plugin_read_cb cb, cdtime_t interval, user_data_t const *user_data) {
+  fake_read_cb = cb;
+  fake_read_interval = interval;
+  return store_fake_callback(fake_read_callbacks, name, user_data,
+                             fake_register_read_status);
+}
+
+static int fake_plugin_unregister_read(char const *name) {
+  return remove_fake_callback(fake_read_callbacks, name);
 }
 
 static int fake_plugin_unregister_write(char const *name) {
@@ -144,10 +164,19 @@ static int fake_plugin_unregister_flush(char const *name) {
 }
 
 static void reset_fake_registrations(void) {
-  memset(fake_write_callbacks, 0, sizeof(fake_write_callbacks));
-  memset(fake_flush_callbacks, 0, sizeof(fake_flush_callbacks));
+  fake_callback_t *sets[] = {fake_read_callbacks, fake_write_callbacks,
+                             fake_flush_callbacks};
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(sets); i++)
+    for (size_t j = 0; j < MAX_FAKE_CALLBACKS; j++)
+      if (sets[i][j].used)
+        remove_fake_callback(sets[i], sets[i][j].name);
   fake_register_write_status = 0;
   fake_register_flush_status = 0;
+  fake_register_read_status = 0;
+  fake_read_cb = NULL;
+  fake_flush_cb = NULL;
+  fake_read_interval = 0;
+  fake_auto_flush_interval = 0;
 }
 
 static void reset_config_test_state(void) {
@@ -217,14 +246,15 @@ static iotdb_node_t *make_node(bool create_tables, size_t batch_size) {
   return node;
 }
 
-static int config_single_node(char const *name) {
+static int config_node_with_option(char const *name, char const *url,
+                                   oconfig_item_t const *option) {
   oconfig_value_t name_value = {
       .type = OCONFIG_TYPE_STRING,
       .value.string = (char *)name,
   };
   oconfig_value_t url_value = {
       .type = OCONFIG_TYPE_STRING,
-      .value.string = "http://127.0.0.1:18080",
+      .value.string = (char *)url,
   };
   oconfig_value_t database_value = {
       .type = OCONFIG_TYPE_STRING,
@@ -240,13 +270,16 @@ static int config_single_node(char const *name) {
       {.key = "TimestampPrecision",
        .values = &precision_value,
        .values_num = 1},
+      {0},
   };
+  if (option != NULL)
+    children[3] = *option;
   oconfig_item_t node = {
       .key = "Node",
       .values = &name_value,
       .values_num = 1,
       .children = children,
-      .children_num = STATIC_ARRAY_SIZE(children),
+      .children_num = STATIC_ARRAY_SIZE(children) - (option == NULL),
   };
   oconfig_item_t root_children[] = {node};
   oconfig_item_t root = {
@@ -256,6 +289,21 @@ static int config_single_node(char const *name) {
   };
 
   return iotdb_config(&root);
+}
+
+static int config_single_node(char const *name) {
+  return config_node_with_option(name, "http://127.0.0.1:18080", NULL);
+}
+
+static int write_gauge(size_t index, char *name) {
+  metric_t metric = {.value.gauge = 1.5, .time = cdtime()};
+  metric_family_t family = {
+      .name = name,
+      .type = METRIC_TYPE_GAUGE,
+      .metric = {.ptr = &metric, .num = 1},
+  };
+  metric.family = &family;
+  return iotdb_write(&family, &fake_write_callbacks[index].user_data);
 }
 
 DEF_TEST(format_table_name) {
@@ -410,6 +458,17 @@ DEF_TEST(response_code) {
       {"{\"code\": 0}", 0, 0},
       {"{\"code\" : 500, \"message\":\"x\"}", 0, 500},
       {"{\"code\":500}", 0, 500},
+      {"{\"code\": -1 \n}", 0, -1},
+      {"{\"code\": 200 \t, \"message\":\"ok\"}", 0, 200},
+      {"{\"code\":200", 0, 200},
+      {"{\"code\":200.5}", EINVAL, 0},
+      {"{\"code\":200e3}", EINVAL, 0},
+      {"{\"code\":200abc}", EINVAL, 0},
+      {"{\"code\":200 \t.5}", EINVAL, 0},
+      {"{\"code\":0200}", EINVAL, 0},
+      {"{\"code\":-01}", EINVAL, 0},
+      {"{\"code\":99999999999999999999999999999999}", EINVAL, 0},
+      {"{\"code\":-99999999999999999999999999999999}", EINVAL, 0},
       {"{\"message\":\"no code\"}", ENOENT, 0},
       {"{\"code\":\"bad\"}", ENOENT, 0},
       {"{\"code\":}", ENOENT, 0},
@@ -616,31 +675,122 @@ DEF_TEST(retry_failed_batch) {
   return 0;
 }
 
-DEF_TEST(config_duplicate_node_name) {
+DEF_TEST(config_url) {
+  struct {
+    char const *url;
+    bool authenticated;
+    int want_status;
+  } cases[] = {
+      {"http://localhost", true, 0},
+      {"HTTP://LocalHost:18080/base/", true, 0},
+      {"http://127.0.0.1:18080", true, 0},
+      {"http://127.31.2.7", true, 0},
+      {"http://[::1]:18080", true, 0},
+      {"http://[::1]", true, 0},
+      {"https://[::1]/base/", true, 0},
+      {"http://[0:0:0:0:0:0:0:1]", true, 0},
+      {"http://[::2]:18080", true, EACCES},
+      {"http://[::ffff:127.0.0.1]", true, EACCES},
+      {"http://127.0.0.1.example.com:18080", true, EACCES},
+      {"http://localhost.example.com", true, EACCES},
+      {"http://db.example.com", true, EACCES},
+      {"http://db.example.com", false, 0},
+      {"https://db.example.com", true, 0},
+      {"http://user:pass@remote", false, EINVAL},
+      {"https://user:pass@remote", true, EINVAL},
+      {"http://localhost@remote", true, EINVAL},
+      {"http://user@localhost:18080", false, EINVAL},
+      {"http://[::1", true, EINVAL},
+      {"http://localhost:", true, EINVAL},
+      {"http://localhost:65536", true, EINVAL},
+      {"http://localhost:port", true, EINVAL},
+      {"http:///missing", true, EINVAL},
+      {"ftp://localhost", false, EINVAL},
+  };
+  oconfig_value_t user = {.type = OCONFIG_TYPE_STRING, .value.string = "test"};
+  oconfig_item_t option = {.key = "User", .values = &user, .values_num = 1};
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    EXPECT_EQ_INT(
+        cases[i].want_status,
+        config_node_with_option("node", cases[i].url,
+                                cases[i].authenticated ? &option : NULL));
+    reset_config_test_state();
+  }
+  return 0;
+}
+
+DEF_TEST(config_timeout) {
+  plugin_ctx_t saved =
+      plugin_set_ctx((plugin_ctx_t){.interval = MS_TO_CDTIME_T(1500)});
+  CHECK_ZERO(config_single_node("node"));
+  EXPECT_EQ_UINT64(MS_TO_CDTIME_T(1500), fake_read_interval);
+  plugin_set_ctx(saved);
+  EXPECT_EQ_INT(1500, iotdb_timeout_ms(iotdb_configured_nodes[0]));
   reset_config_test_state();
 
+  oconfig_value_t value = {.type = OCONFIG_TYPE_NUMBER, .value.number = 0};
+  oconfig_item_t option = {.key = "Timeout", .values = &value, .values_num = 1};
+  CHECK_ZERO(config_node_with_option("node", "https://db", &option));
+  EXPECT_EQ_INT(0, iotdb_timeout_ms(iotdb_configured_nodes[0]));
+  reset_config_test_state();
+
+  value.value.number = 1001;
+  CHECK_ZERO(config_node_with_option("node", "https://db", &option));
+  EXPECT_EQ_INT(1001, iotdb_timeout_ms(iotdb_configured_nodes[0]));
+  reset_config_test_state();
+
+  value.value.number = -1;
+  EXPECT_EQ_INT(EINVAL, config_node_with_option("node", "https://db", &option));
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(config_duplicate_node_name) {
+  reset_config_test_state();
   CHECK_ZERO(config_single_node("node-a"));
   EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_write_callbacks));
   EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_read_callbacks));
 
+  /* The core may defer releasing a removed reader until heap cleanup. */
+  user_data_t deferred = fake_read_callbacks[0].user_data;
+  fake_read_callbacks[0].user_data.free_func = NULL;
   EXPECT_EQ_INT(EEXIST, config_single_node("NODE-A"));
   EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
   EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_read_callbacks));
   EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+  iotdb_node_t *node = deferred.data;
+  EXPECT_EQ_INT(1, node->reference_count);
+  deferred.free_func(deferred.data);
 
   reset_config_test_state();
   return 0;
 }
 
-DEF_TEST(config_flush_registration_failure) {
-  reset_config_test_state();
-
-  fake_register_flush_status = EIO;
-  EXPECT_EQ_INT(EIO, config_single_node("node-flush"));
-  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
-  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
-  EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
-
+DEF_TEST(config_registration_failure) {
+  plugin_ctx_t ctx = {.interval = TIME_T_TO_CDTIME_T(10),
+                      .flush_interval = TIME_T_TO_CDTIME_T(3)};
+  plugin_ctx_t saved = plugin_set_ctx(ctx);
+  int *errors[] = {&fake_register_write_status, &fake_register_flush_status,
+                   &fake_register_read_status};
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(errors); i++) {
+    reset_config_test_state();
+    CHECK_ZERO(config_single_node("first"));
+    /* A pre-existing reader must survive a registration failure. */
+    CHECK_ZERO(store_fake_callback(fake_read_callbacks, "write_iotdb/second",
+                                   &(user_data_t){0}, 0));
+    *errors[i] = EEXIST;
+    EXPECT_EQ_INT(EEXIST, config_single_node("second"));
+    EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
+    EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+    EXPECT_EQ_UINT64(1, active_fake_callbacks(fake_read_callbacks));
+    CHECK_ZERO(fake_plugin_unregister_read("write_iotdb/second"));
+    EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+    EXPECT_EQ_UINT64(ctx.flush_interval, plugin_get_ctx().flush_interval);
+  }
+  plugin_set_ctx(saved);
   reset_config_test_state();
   return 0;
 }
@@ -715,9 +865,96 @@ DEF_TEST(config_rollback_on_node_error) {
   EXPECT_EQ_INT(EINVAL, iotdb_config(&root));
   EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_write_callbacks));
   EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_flush_callbacks));
+  EXPECT_EQ_UINT64(0, active_fake_callbacks(fake_read_callbacks));
   EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
 
   reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(periodic_flush) {
+  reset_config_test_state();
+  plugin_ctx_t ctx = {.interval = TIME_T_TO_CDTIME_T(10),
+                      .flush_interval = TIME_T_TO_CDTIME_T(2),
+                      .flush_timeout = TIME_T_TO_CDTIME_T(4)};
+  plugin_ctx_t saved = plugin_set_ctx(ctx);
+  CHECK_ZERO(config_single_node("node"));
+  EXPECT_EQ_UINT64(ctx.flush_interval, plugin_get_ctx().flush_interval);
+  EXPECT_EQ_UINT64(ctx.flush_timeout, plugin_get_ctx().flush_timeout);
+  EXPECT_EQ_UINT64(0, fake_auto_flush_interval);
+  EXPECT_EQ_UINT64(ctx.flush_interval, fake_read_interval);
+  plugin_set_ctx(saved);
+
+  iotdb_node_t *node = iotdb_configured_nodes[0];
+  node->post = fake_post;
+  node->create_tables = false;
+  cdtime_t before = cdtime_mock;
+  CHECK_ZERO(write_gauge(0, "failed"));
+  CHECK_ZERO(write_gauge(0, "healthy"));
+  sstrncpy(fake_fail_table, node->tables[0].name, sizeof(fake_fail_table));
+
+  cdtime_mock += fake_read_interval;
+  CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(0, captured_requests_num);
+  cdtime_mock += fake_read_interval;
+  CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(2, captured_requests_num);
+  EXPECT_EQ_UINT64(1, node->tables[0].rows_num);
+  EXPECT_EQ_UINT64(0, node->tables[1].rows_num);
+
+  CHECK_ZERO(write_gauge(0, "healthy"));
+  cdtime_mock += ctx.flush_timeout;
+  CHECK_ZERO(fake_read_cb(&fake_read_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(4, captured_requests_num);
+  EXPECT_EQ_UINT64(0, node->tables[1].rows_num);
+  EXPECT_EQ_INT(EIO,
+                fake_flush_cb(0, NULL, &fake_flush_callbacks[0].user_data));
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+
+  /* The final attempt can recover, even before FlushTimeout elapses. */
+  fake_fail_table[0] = '\0';
+  CHECK_ZERO(iotdb_shutdown());
+  EXPECT_EQ_UINT64(0, node->buffered_rows);
+  EXPECT_EQ_UINT64(6, captured_requests_num);
+  cdtime_mock = before;
+  reset_config_test_state();
+  return 0;
+}
+
+DEF_TEST(shutdown_partial_failure) {
+  reset_config_test_state();
+  CHECK_ZERO(config_single_node("first"));
+  CHECK_ZERO(config_single_node("second"));
+  for (size_t i = 0; i < 2; i++) {
+    iotdb_configured_nodes[i]->post = fake_post;
+    iotdb_configured_nodes[i]->create_tables = false;
+  }
+  CHECK_ZERO(write_gauge(0, "failed"));
+  CHECK_ZERO(write_gauge(0, "failed"));
+  CHECK_ZERO(write_gauge(1, "healthy"));
+  iotdb_node_t *first = iotdb_configured_nodes[0];
+  iotdb_node_t *second = iotdb_configured_nodes[1];
+
+  /* collectd stops readers and writers, then flushes before shutdown. */
+  fake_post_status = EIO;
+  for (size_t i = 0; i < 2; i++) {
+    CHECK_ZERO(fake_plugin_unregister_read(fake_read_callbacks[i].name));
+    CHECK_ZERO(fake_plugin_unregister_write(fake_write_callbacks[i].name));
+    EXPECT_EQ_INT(EIO,
+                  fake_flush_cb(0, NULL, &fake_flush_callbacks[i].user_data));
+  }
+  fake_post_status = 0;
+  sstrncpy(fake_fail_table, first->tables[0].name, sizeof(fake_fail_table));
+  EXPECT_EQ_INT(EIO, iotdb_shutdown());
+  EXPECT_EQ_UINT64(0, iotdb_configured_nodes_num);
+  EXPECT_EQ_UINT64(2, first->buffered_rows);
+  EXPECT_EQ_UINT64(0, second->buffered_rows);
+  EXPECT_EQ_UINT64(4, captured_requests_num);
+
+  /* Destruction must not issue another request after reporting the loss. */
+  reset_fake_registrations();
+  EXPECT_EQ_UINT64(4, captured_requests_num);
+  reset_requests();
   return 0;
 }
 
@@ -853,8 +1090,12 @@ int main(void) {
   RUN_TEST(write_and_flush);
   RUN_TEST(batch_flush_and_counter_clip);
   RUN_TEST(retry_failed_batch);
+  RUN_TEST(config_url);
+  RUN_TEST(config_timeout);
+  RUN_TEST(periodic_flush);
+  RUN_TEST(shutdown_partial_failure);
   RUN_TEST(config_duplicate_node_name);
-  RUN_TEST(config_flush_registration_failure);
+  RUN_TEST(config_registration_failure);
   RUN_TEST(config_rollback_on_node_error);
   RUN_TEST(flush_only_current_table);
   RUN_TEST(skip_non_finite_values);

@@ -30,7 +30,9 @@
 #include "utils/common/common.h"
 #include "utils/strbuf/strbuf.h"
 
+#include <arpa/inet.h>
 #include <curl/curl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <regex.h>
@@ -42,9 +44,6 @@
 #define IOTDB_RESPONSE_MAX_BYTES ((size_t)1024 * 1024)
 #define IOTDB_TABLE_NAME_LEN 64
 #define IOTDB_CALLBACK_NAME_LEN (DATA_MAX_NAME_LEN + 16)
-
-static char **iotdb_configured_nodes;
-static size_t iotdb_configured_nodes_num;
 
 typedef enum {
   IOTDB_FIELD_DOUBLE,
@@ -101,6 +100,8 @@ struct iotdb_node_s {
   char *cacert;
   char *capath;
   int timeout;
+  cdtime_t interval;
+  cdtime_t flush_timeout;
 
   char *table_prefix;
   bool create_tables;
@@ -122,6 +123,10 @@ struct iotdb_node_s {
   pthread_mutex_t lock;
   int reference_count;
 };
+
+/* The registry owns a reference until configuration rollback or shutdown. */
+static iotdb_node_t **iotdb_configured_nodes;
+static size_t iotdb_configured_nodes_num;
 
 static int iotdb_json_string(strbuf_t *buf, char const *value) {
   if (strbuf_print(buf, "\"") != 0)
@@ -306,6 +311,14 @@ static int iotdb_response_code(char const *body, long *code) {
   if (errno != 0 || endptr != body + matches[1].rm_eo)
     return EINVAL;
 
+  char const *digits = value_start + (*value_start == '-');
+  if (*digits == '0' && endptr - digits > 1)
+    return EINVAL;
+  while (isspace((unsigned char)*endptr))
+    endptr++;
+  if (*endptr != ',' && *endptr != '}' && *endptr != '\0')
+    return EINVAL;
+
   *code = value;
   return 0;
 }
@@ -348,6 +361,118 @@ static size_t iotdb_curl_write(char *ptr, size_t size, size_t nmemb,
     return 0;
 
   return len;
+}
+
+static bool iotdb_loopback_host(char const *host) {
+  if (strcasecmp(host, "localhost") == 0)
+    return true;
+
+  if (host[0] == '[') {
+    size_t len = strlen(host);
+    char address[INET6_ADDRSTRLEN];
+    if (len < 3 || host[len - 1] != ']' || len - 2 >= sizeof(address))
+      return false;
+    sstrncpy(address, host + 1, len - 1);
+    struct in6_addr ip;
+    return inet_pton(AF_INET6, address, &ip) == 1 && IN6_IS_ADDR_LOOPBACK(&ip);
+  }
+
+  struct in_addr ip;
+  return inet_pton(AF_INET, host, &ip) == 1 && (ntohl(ip.s_addr) >> 24) == 127;
+}
+
+static int iotdb_prepare_url(iotdb_node_t *node) {
+  char *url = node->url;
+  size_t url_len = strlen(url);
+  while (url_len > 0 && url[url_len - 1] == '/')
+    url[--url_len] = '\0';
+
+  bool authenticated = node->user != NULL;
+  bool http = strncasecmp(url, "http://", 7) == 0;
+  if (!http && strncasecmp(url, "https://", 8) != 0)
+    return EINVAL;
+
+  char const *authority = url + (http ? 7 : 8);
+  size_t len = strcspn(authority, "/");
+  if (len == 0 || authority[len - 1] == ':' ||
+      strcspn(authority, "@%\\ \t\r\n?#") < len)
+    return EINVAL;
+
+#if LIBCURL_VERSION_NUM >= 0x073e00
+  /* libcurl 7.62.0 requires an explicit port after a bracketed address,
+   * both when parsing the URL here and when sending the request. */
+  if (authority[0] == '[' && authority[len - 1] == ']') {
+    if (len > INET6_ADDRSTRLEN + 1)
+      return EINVAL;
+    char const *path = authority + len;
+    char *with_port = ssnprintf_alloc("%.*s:%d%s", (int)(path - url), url,
+                                      http ? 80 : 443, path);
+    if (with_port == NULL)
+      return ENOMEM;
+    sfree(node->url);
+    node->url = with_port;
+  }
+
+  CURLU *parsed = curl_url();
+  if (parsed == NULL)
+    return ENOMEM;
+
+  char *host = NULL;
+  /* Scheme validation above is independent of the build's TLS support. */
+  CURLUcode result =
+      curl_url_set(parsed, CURLUPART_URL, node->url,
+                   CURLU_DISALLOW_USER | CURLU_NON_SUPPORT_SCHEME);
+  if (result == CURLUE_OK)
+    result = curl_url_get(parsed, CURLUPART_HOST, &host, 0);
+  curl_url_cleanup(parsed);
+  if (result != CURLUE_OK)
+    return EINVAL;
+  bool allowed = !http || !authenticated || iotdb_loopback_host(host);
+  curl_free(host);
+#else
+  /* Older libcurl has no URL API. Accept a hostname or a bracketed IPv6
+   * literal, optionally followed by a numeric port. */
+  char host[256];
+  if (len >= sizeof(host))
+    return EINVAL;
+  sstrncpy(host, authority, len + 1);
+  char *port;
+  if (host[0] == '[') {
+    char *end = strchr(host, ']');
+    if (end == NULL || (end[1] != '\0' && end[1] != ':'))
+      return EINVAL;
+    *end = '\0';
+    struct in6_addr ip;
+    if (inet_pton(AF_INET6, host + 1, &ip) != 1)
+      return EINVAL;
+    *end = ']';
+    port = end[1] == ':' ? end + 1 : NULL;
+  } else {
+    port = strchr(host, ':');
+    size_t host_len = port == NULL ? len : (size_t)(port - host);
+    if (host_len == 0 || strcspn(host, "[]") < host_len)
+      return EINVAL;
+  }
+  if (port != NULL) {
+    *port++ = '\0';
+    if (strspn(port, "0123456789") != strlen(port) ||
+        strtoul(port, NULL, 10) > 65535)
+      return EINVAL;
+  }
+  bool allowed = !http || !authenticated || iotdb_loopback_host(host);
+#endif
+
+  return allowed ? 0 : EACCES;
+}
+
+static long iotdb_timeout_ms(iotdb_node_t const *node) {
+  if (node->timeout >= 0)
+    return node->timeout;
+
+  uint64_t ms = CDTIME_T_TO_MS(node->interval);
+  if (ms == 0)
+    return 1;
+  return ms > LONG_MAX ? LONG_MAX : (long)ms;
 }
 
 static int iotdb_callback_init(iotdb_node_t *node) {
@@ -399,18 +524,20 @@ static int iotdb_callback_init(iotdb_node_t *node) {
     curl_easy_setopt(curl, CURLOPT_USERPWD, node->credentials);
 #endif
     curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
+    /* Keep authenticated loopback HTTP requests off environment proxies. */
+    if (strncasecmp(node->url, "http://", 7) == 0)
+      curl_easy_setopt(curl, CURLOPT_PROXY, "");
   }
 
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
 
+  long timeout_ms = iotdb_timeout_ms(node);
 #ifdef HAVE_CURLOPT_TIMEOUT_MS
-  if (node->timeout > 0)
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)node->timeout);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
 #else
-  if (node->timeout > 0)
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT,
-                     (long)((node->timeout + 999) / 1000));
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT,
+                   timeout_ms / 1000 + (timeout_ms % 1000 != 0));
 #endif
 
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER,
@@ -476,7 +603,7 @@ static int iotdb_http_post(iotdb_node_t *node, char const *path,
     long code = 0;
     if (iotdb_response_code(response.ptr, &code) != 0) {
       if (errbuf_size > 0)
-        ssnprintf(errbuf, errbuf_size, "response has no status code: %.512s",
+        ssnprintf(errbuf, errbuf_size, "missing or invalid status code: %.512s",
                   (response.ptr == NULL) ? "" : response.ptr);
       status = EIO;
     } else if (code != 0 && code != 200) {
@@ -914,6 +1041,14 @@ static int iotdb_flush(cdtime_t timeout,
   return status;
 }
 
+static int iotdb_periodic_flush(user_data_t *user_data) {
+  iotdb_node_t *node = user_data->data;
+  /* Failed batches stay queued. Returning their errors to the read scheduler
+   * would back off the timer for healthy tables on the same node. */
+  (void)iotdb_flush(node->flush_timeout, NULL, user_data);
+  return 0;
+}
+
 static void iotdb_node_destroy(iotdb_node_t *node) {
   if (node == NULL)
     return;
@@ -950,16 +1085,10 @@ static void iotdb_node_free(void *data) {
     return;
 
   pthread_mutex_lock(&node->lock);
-  node->reference_count--;
-  if (node->reference_count > 0) {
-    pthread_mutex_unlock(&node->lock);
-    return;
-  }
-
-  (void)iotdb_flush_locked(node, 0);
+  bool last = --node->reference_count == 0;
   pthread_mutex_unlock(&node->lock);
-
-  iotdb_node_destroy(node);
+  if (last)
+    iotdb_node_destroy(node);
 }
 
 static int iotdb_callback_name(char *buffer, size_t buffer_size,
@@ -986,33 +1115,16 @@ static void iotdb_unregister_callbacks(char const *callback_name) {
 
 static bool iotdb_registry_contains(char const *name) {
   for (size_t i = 0; i < iotdb_configured_nodes_num; i++) {
-    if (strcasecmp(iotdb_configured_nodes[i], name) == 0)
+    if (strcasecmp(iotdb_configured_nodes[i]->name, name) == 0)
       return true;
   }
 
   return false;
 }
 
-static int iotdb_registry_add(char const *name) {
-  if (iotdb_registry_contains(name))
-    return EEXIST;
-
-  char **tmp = realloc(iotdb_configured_nodes,
-                       sizeof(*tmp) * (iotdb_configured_nodes_num + 1));
-  if (tmp == NULL)
-    return ENOMEM;
-  iotdb_configured_nodes = tmp;
-
-  iotdb_configured_nodes[iotdb_configured_nodes_num] = sstrdup(name);
-  if (iotdb_configured_nodes[iotdb_configured_nodes_num] == NULL)
-    return ENOMEM;
-  iotdb_configured_nodes_num++;
-  return 0;
-}
-
 static void iotdb_registry_clear(void) {
   for (size_t i = 0; i < iotdb_configured_nodes_num; i++)
-    sfree(iotdb_configured_nodes[i]);
+    iotdb_node_free(iotdb_configured_nodes[i]);
   sfree(iotdb_configured_nodes);
   iotdb_configured_nodes_num = 0;
 }
@@ -1020,21 +1132,17 @@ static void iotdb_registry_clear(void) {
 static void iotdb_unregister_all_nodes(void) {
   for (size_t i = 0; i < iotdb_configured_nodes_num; i++) {
     char callback_name[IOTDB_CALLBACK_NAME_LEN];
-    int status = iotdb_callback_name(callback_name, sizeof(callback_name),
-                                     iotdb_configured_nodes[i]);
-    if (status != 0) {
-      ERROR("write_iotdb plugin: Building callback name for Node \"%s\" "
-            "failed: %s",
-            iotdb_configured_nodes[i], STRERROR(status));
+    if (iotdb_callback_name(callback_name, sizeof(callback_name),
+                            iotdb_configured_nodes[i]->name) != 0)
       continue;
-    }
+    plugin_unregister_read(callback_name);
     iotdb_unregister_callbacks(callback_name);
   }
-
   iotdb_registry_clear();
 }
 
-static int iotdb_register_node(iotdb_node_t *node, char const *callback_name) {
+static int iotdb_register_node(iotdb_node_t *node, char const *callback_name,
+                               cdtime_t flush_interval) {
   node->reference_count = 1; /* Reference held by the config callback. */
   user_data_t user_data = {
       .data = node,
@@ -1055,17 +1163,30 @@ static int iotdb_register_node(iotdb_node_t *node, char const *callback_name) {
   if (status != 0) {
     ERROR("write_iotdb plugin: plugin_register_flush failed: %s",
           STRERROR(status));
+    plugin_unregister_write(callback_name);
+    iotdb_node_free(node);
+    return status;
+  }
+
+  node->reference_count++;
+  status = plugin_register_complex_read("write_iotdb", callback_name,
+                                        iotdb_periodic_flush, flush_interval,
+                                        &user_data);
+  if (status != 0) {
+    ERROR("write_iotdb plugin: plugin_register_complex_read failed: %d",
+          status);
     iotdb_unregister_callbacks(callback_name);
     iotdb_node_free(node);
     return status;
   }
 
-  /* The registrations now hold all remaining references. */
-  iotdb_node_free(node);
+  /* Transfer the configuration reference to the registry. */
+  iotdb_configured_nodes[iotdb_configured_nodes_num++] = node;
   return 0;
 }
 
-static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
+static int iotdb_config_node(oconfig_item_t *ci, char const *name,
+                             cdtime_t flush_interval) {
   iotdb_node_t *node = calloc(1, sizeof(*node));
   if (node == NULL)
     return ENOMEM;
@@ -1074,6 +1195,10 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
   node->verify_host = true;
   node->create_tables = true;
   node->batch_size = IOTDB_DEFAULT_BATCH_SIZE;
+  node->timeout = -1;
+  /* The writer runs in the producer's context. Capture our interval here. */
+  node->interval = plugin_get_interval();
+  node->flush_timeout = plugin_get_ctx().flush_timeout;
   if (pthread_mutex_init(&node->lock, NULL) != 0) {
     sfree(node);
     return ENOMEM;
@@ -1151,14 +1276,15 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
       ERROR("write_iotdb plugin: URL is required for node \"%s\".", node->name);
       status = EINVAL;
     } else {
-      size_t url_len = strlen(node->url);
-      while (url_len > 0 && node->url[url_len - 1] == '/')
-        node->url[--url_len] = '\0';
-      if (strncmp(node->url, "http://", 7) != 0 &&
-          strncmp(node->url, "https://", 8) != 0) {
-        ERROR("write_iotdb plugin: URL must start with http:// or https://.");
-        status = EINVAL;
-      }
+      status = iotdb_prepare_url(node);
+      if (status == EACCES)
+        ERROR("write_iotdb plugin: Basic authentication requires HTTPS "
+              "outside loopback for node \"%s\".",
+              node->name);
+      else if (status != 0)
+        ERROR("write_iotdb plugin: Expected an HTTP or HTTPS URL without "
+              "embedded credentials for node \"%s\".",
+              node->name);
     }
   }
   if (status == 0 && (node->database == NULL || node->database[0] == '\0')) {
@@ -1189,9 +1315,13 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
 
   node->post = iotdb_http_post;
 
-  plugin_ctx_t ctx = plugin_get_ctx();
-  ctx.flush_interval = plugin_get_interval();
-  plugin_set_ctx(ctx);
+  iotdb_node_t **tmp = realloc(iotdb_configured_nodes,
+                               (iotdb_configured_nodes_num + 1) * sizeof(*tmp));
+  if (tmp == NULL) {
+    iotdb_node_destroy(node);
+    return ENOMEM;
+  }
+  iotdb_configured_nodes = tmp;
 
   char callback_name[IOTDB_CALLBACK_NAME_LEN];
   status =
@@ -1201,57 +1331,71 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name) {
     return status;
   }
 
-  return iotdb_register_node(node, callback_name);
+  return iotdb_register_node(node, callback_name, flush_interval);
 }
 
 static int iotdb_config(oconfig_item_t *ci) {
+  plugin_ctx_t ctx = plugin_get_ctx();
+  cdtime_t flush_interval =
+      ctx.flush_interval ? ctx.flush_interval : plugin_get_interval();
+  /* We register our own periodic reader. Suppress the automatic one during
+   * both flush registration and rollback. */
+  ctx.flush_interval = 0;
+  plugin_ctx_t saved = plugin_set_ctx(ctx);
+
+  int status = 0;
   for (int i = 0; i < ci->children_num; i++) {
     oconfig_item_t *child = ci->children + i;
 
-    if (strcasecmp("Node", child->key) == 0) {
-      char node_name[DATA_MAX_NAME_LEN];
-      int status =
-          cf_util_get_string_buffer(child, node_name, sizeof(node_name));
-      if (status != 0 || node_name[0] == '\0') {
-        if (status == 0)
-          ERROR("write_iotdb plugin: Node name must not be empty.");
-        iotdb_unregister_all_nodes();
-        return (status != 0) ? status : EINVAL;
-      }
-
-      if (iotdb_registry_contains(node_name)) {
-        ERROR("write_iotdb plugin: Duplicate Node name \"%s\".", node_name);
-        iotdb_unregister_all_nodes();
-        return EEXIST;
-      }
-
-      status = iotdb_config_node(child, node_name);
-      if (status != 0) {
-        iotdb_unregister_all_nodes();
-        return status;
-      }
-
-      status = iotdb_registry_add(node_name);
-      if (status != 0) {
-        char callback_name[IOTDB_CALLBACK_NAME_LEN];
-        if (iotdb_callback_name(callback_name, sizeof(callback_name),
-                                node_name) == 0)
-          iotdb_unregister_callbacks(callback_name);
-        iotdb_unregister_all_nodes();
-        return status;
-      }
-    } else {
+    if (strcasecmp("Node", child->key) != 0) {
       WARNING("write_iotdb plugin: Ignoring unknown config option \"%s\".",
               child->key);
+      continue;
     }
+
+    char name[DATA_MAX_NAME_LEN];
+    status = cf_util_get_string_buffer(child, name, sizeof(name));
+    if (status != 0)
+      break;
+    if (name[0] == '\0') {
+      ERROR("write_iotdb plugin: Node name must not be empty.");
+      status = EINVAL;
+      break;
+    }
+    if (iotdb_registry_contains(name)) {
+      ERROR("write_iotdb plugin: Duplicate Node name \"%s\".", name);
+      status = EEXIST;
+      break;
+    }
+
+    status = iotdb_config_node(child, name, flush_interval);
+    if (status != 0)
+      break;
   }
 
-  return 0;
+  if (status != 0)
+    iotdb_unregister_all_nodes();
+  plugin_set_ctx(saved);
+  return status;
 }
 
 static int iotdb_shutdown(void) {
+  int status = 0;
+  for (size_t i = 0; i < iotdb_configured_nodes_num; i++) {
+    iotdb_node_t *node = iotdb_configured_nodes[i];
+    pthread_mutex_lock(&node->lock);
+    int result = iotdb_flush_locked(node, 0);
+    if (result != 0) {
+      ERROR(
+          "write_iotdb plugin: Node \"%s\" has %zu unsent row(s) at shutdown.",
+          node->name, node->buffered_rows);
+      if (status == 0)
+        status = result;
+    }
+    pthread_mutex_unlock(&node->lock);
+  }
   iotdb_registry_clear();
-  return 0;
+  return status;
 }
 
 static int iotdb_init(void) {

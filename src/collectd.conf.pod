@@ -11709,7 +11709,14 @@ buffered per table and sent when the buffer reaches B<BatchSize> rows or on
 the next flush. If a request fails, its rows stay buffered and are retried by
 the next flush. While a table's buffer is full and its retry keeps failing,
 new metrics for that table are dropped until a retry succeeds. Such drops are
-counted per table and logged. The flush interval is the collectd interval.
+counted per table and logged. The plugin flushes at the collectd interval
+unless B<FlushInterval> is set in B<LoadPlugin>. Scheduled flushes honor
+B<FlushTimeout>. A write error leaves the periodic schedule unchanged.
+An explicit B<FLUSH> reports the error to the caller.
+
+Rows are buffered in memory only. At shutdown the plugin tries to send all
+remaining rows. If that fails, it logs the number of unsent rows per affected
+node and reports a shutdown error. Unsent rows are lost when collectd exits.
 
 Multiple B<Node> blocks may be configured to send the same metrics to more
 than one IoTDB instance. Each B<Node> name must be unique.
@@ -11721,7 +11728,11 @@ Within each B<Node> block, the following options are available:
 =item B<URL> I<URL>
 
 Base URL of the IoTDB REST service, for example
-C<http://127.0.0.1:18080>. Mandatory.
+C<http://127.0.0.1:18080>. Mandatory. Supply credentials through B<User> and
+B<Password>. URLs containing user information are rejected. Basic
+authentication requires HTTPS except for C<localhost>, IPv4 loopback
+addresses in C<127.0.0.0/8> and C<[::1]>. The plugin checks the host without
+a DNS lookup. Authenticated HTTP requests to loopback bypass proxies.
 
 =item B<Database> I<Database>
 
@@ -11753,8 +11764,10 @@ Directory holding CA certificate files for HTTPS connections.
 
 =item B<Timeout> I<Milliseconds>
 
-Maximum time in milliseconds for an HTTP request to complete. Defaults to
-C<0>, which means no timeout.
+Maximum time in milliseconds for each HTTP request to complete. The default
+is the plugin's collection interval. Set C<0> explicitly to disable the
+timeout. On libcurl versions with only second-resolution timeouts, positive
+values are rounded up to the next whole second.
 
 =item B<TablePrefix> I<Prefix>
 
