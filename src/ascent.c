@@ -32,6 +32,8 @@
 #include <curl/curl.h>
 #include <libxml/parser.h>
 
+#define ASCENT_MAX_RESPONSE_SIZE (4 * 1024 * 1024)
+
 static const char *races_list[] = /* {{{ */
     {
         NULL,       "Human",    /*  1 */
@@ -135,6 +137,12 @@ static size_t ascent_curl_callback(void *buf, size_t size,
 
   if (len == 0)
     return len;
+
+  if ((ascent_buffer_fill + len) > ASCENT_MAX_RESPONSE_SIZE) {
+    ERROR("ascent plugin: response exceeds %i bytes, aborting transfer.",
+          ASCENT_MAX_RESPONSE_SIZE);
+    return 0;
+  }
 
   if ((ascent_buffer_fill + len) >= ascent_buffer_size) {
     char *temp;
@@ -558,6 +566,11 @@ static int ascent_read(void) /* {{{ */
 
   if (curl_easy_perform(curl) != CURLE_OK) {
     ERROR("ascent plugin: curl_easy_perform failed: %s", ascent_curl_error);
+    return -1;
+  }
+
+  if (ascent_buffer_fill == 0) {
+    ERROR("ascent plugin: empty response.");
     return -1;
   }
 
