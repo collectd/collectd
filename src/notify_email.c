@@ -75,22 +75,42 @@ static void print_recipient_status(smtp_recipient_t recipient,
                                    const char *mailbox,
                                    void __attribute__((unused)) * arg) {
   const smtp_status_t *status;
+  const char *text;
+  size_t len;
 
   status = smtp_recipient_status(recipient);
-  if (status->text[strlen(status->text) - 2] == '\r')
-    status->text[strlen(status->text) - 2] = 0;
-  INFO("notify_email: notify sent to %s: %d %s", mailbox, status->code,
-       status->text);
+
+  text = (status->text != NULL) ? status->text : "";
+  len = strlen(text);
+
+  /* Ignore any trailing line breaks. */
+  while (len > 0 && (text[len - 1] == '\r' || text[len - 1] == '\n'))
+    len--;
+
+  INFO("notify_email: notify sent to %s: %d %.*s", mailbox, status->code,
+       (int)len, text);
 } /* void print_recipient_status */
 
 /* Callback to monitor SMTP activity */
 static void monitor_cb(const char *buf, int buflen, int writing,
                        void __attribute__((unused)) * arg) {
   char log_str[MAXSTRING];
+  size_t len;
 
-  sstrncpy(log_str, buf, sizeof(log_str));
-  if (buflen > 2)
-    log_str[buflen - 2] = 0; /* replace \n with \0 */
+  if (buflen <= 0)
+    return;
+
+  len = (size_t)buflen;
+  if (len > sizeof(log_str) - 1)
+    len = sizeof(log_str) - 1;
+
+  memcpy(log_str, buf, len);
+  log_str[len] = '\0';
+
+  /* Replace any trailing line breaks with a string terminator. */
+  while (len > 0 && (log_str[len - 1] == '\r' || log_str[len - 1] == '\n'))
+    len--;
+  log_str[len] = '\0';
 
   if (writing == SMTP_CB_HEADERS) {
     DEBUG("notify_email plugin: SMTP --- H: %s", log_str);
