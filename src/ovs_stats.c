@@ -267,6 +267,10 @@ static void ovs_stats_submit_two(const char *dev, const char *type,
 static void ovs_stats_submit_interfaces(port_list_t *port) {
   char devname[PORT_NAME_SIZE_MAX * 2];
 
+  /* skip the port if its bridge has been deleted */
+  if (port->br == NULL)
+    return;
+
   bridge_list_t *bridge = port->br;
   for (interface_list_t *iface = port->iface; iface != NULL;
        iface = iface->next) {
@@ -388,6 +392,10 @@ static derive_t ovs_stats_get_port_stat_value(port_list_t *port,
 
 static void ovs_stats_submit_port(port_list_t *port) {
   char devname[PORT_NAME_SIZE_MAX * 2];
+
+  /* skip the port if its bridge has been deleted */
+  if (port->br == NULL)
+    return;
 
   meta_data_t *meta = meta_data_create();
   if (meta != NULL) {
@@ -676,6 +684,13 @@ static int ovs_stats_del_bridge(yajl_val bridge) {
         g_bridge_list_head = br->next;
       else
         prev_br->next = br->next;
+
+      /* the ports of this bridge must not reference it any more */
+      for (port_list_t *port = g_port_list_head; port != NULL;
+           port = port->next)
+        if (port->br == br)
+          port->br = NULL;
+
       sfree(br->name);
       sfree(br);
       break;
