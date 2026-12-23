@@ -769,17 +769,12 @@ static int ovs_json_reader_pop(ovs_json_reader_t *jreader,
   return -1;
 }
 
-/* Check the size of the incomplete message. Returns 0 if the message
- * that is currently buffered is within the maximum message size,
- * otherwise -1 is returned. Must be called after all complete
- * messages have been extracted by ovs_json_reader_pop(), so only the
- * data of the incomplete message at the end of the buffer is
- * counted. This applies the limit to each message individually
- * instead of rejecting a valid message that shares a receive chunk
- * with the beginning of the next one. */
-static int ovs_json_reader_check_size(const ovs_json_reader_t *jreader) {
-  size_t json_len = jreader->buff_offset - jreader->json_offset;
-
+/* Check a message size against the maximum message size. Returns 0 if
+ * the size is within the limit, otherwise -1 is returned and an
+ * error is logged. Applied to each complete message before it is
+ * processed and to the data buffered for the incomplete message, so
+ * the limit holds for every message individually. */
+static int ovs_json_reader_check_size(size_t json_len) {
   if (json_len > OVS_DB_MAX_MESSAGE_SIZE) {
     OVS_ERROR("maximum message size of %" PRIsz " bytes exceeded",
               (size_t)OVS_DB_MAX_MESSAGE_SIZE);
@@ -952,11 +947,22 @@ static void *ovs_poll_worker(void *arg) {
         ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
         continue;
       }
-      while (!ovs_json_reader_pop(jreader, &json, &json_len))
+      bool msg_too_big = false;
+      while (!ovs_json_reader_pop(jreader, &json, &json_len)) {
+        if (ovs_json_reader_check_size(json_len) < 0) {
+          /* reject a message that exceeds the maximum message size
+           * before it is processed */
+          msg_too_big = true;
+          break;
+        }
         /* process JSON data */
         ovs_db_json_data_process(pdb, json, json_len);
-      /* reject a message that exceeds the maximum message size */
-      if (ovs_json_reader_check_size(jreader) != 0) {
+      }
+      /* reject a message that exceeds the maximum message size: the
+       * complete one that has not been processed or the data buffered
+       * for the incomplete one */
+      if (msg_too_big || ovs_json_reader_check_size(jreader->buff_offset -
+                                                    jreader->json_offset) < 0) {
         ovs_db_disconnect(pdb, jreader);
         ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
         continue;
