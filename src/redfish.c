@@ -793,7 +793,7 @@ static void redfish_process_payload_property(const redfish_property_t *prop,
     }
 
     /* Checking whether real or integer value */
-    redfish_value_t value;
+    redfish_value_t value = {0};
     redfish_value_type_t type = VAL_TYPE_STR;
     if (json_is_string(object)) {
       value.string = (char *)json_string_value(object);
@@ -803,6 +803,11 @@ static void redfish_process_payload_property(const redfish_property_t *prop,
     } else if (json_is_real(object)) {
       type = VAL_TYPE_REAL;
       value.real = json_real_value(object);
+    } else {
+      ERROR(PLUGIN_NAME ": Unsupported JSON type for property \"%s\" in "
+                        "resource \"%s\"",
+            prop->name, res->name);
+      continue;
     }
     const data_set_t *ds = plugin_get_ds(prop->type);
 
