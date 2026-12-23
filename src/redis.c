@@ -367,10 +367,18 @@ static int redis_get_info_value(char const *info_line, char const *field_name,
     int i;
 
     str += strlen(field_name) + 1; /* also skip the ':' */
-    for (i = 0; (*str && (isdigit((unsigned char)*str) || *str == '.'));
+    for (i = 0; (i < (int)sizeof(buf) - 1) && *str &&
+                (isdigit((unsigned char)*str) || *str == '.');
          i++, str++)
       buf[i] = *str;
     buf[i] = '\0';
+
+    /* The loop stopped because the buffer is full, not at the end of the
+     * number: the value is too long. */
+    if (*str && (isdigit((unsigned char)*str) || *str == '.')) {
+      WARNING("redis plugin: Value of field `%s' is too long.", field_name);
+      return -1;
+    }
 
     if (parse_value(buf, val, ds_type) == -1) {
       WARNING("redis plugin: Unable to parse field `%s'.", field_name);
@@ -494,9 +502,18 @@ static int redis_db_stats(const char *node, char const *info_line) /* {{{ */
       continue;
 
     str += strlen(field_name);
-    for (i = 0; (*str && isdigit((int)*str)); i++, str++)
+    for (i = 0; (i < (int)sizeof(buf) - 1) && *str &&
+                isdigit((unsigned char)*str);
+         i++, str++)
       buf[i] = *str;
     buf[i] = '\0';
+
+    /* The loop stopped because the buffer is full, not at the end of the
+     * number: the number of keys is too long. */
+    if (*str && isdigit((unsigned char)*str)) {
+      WARNING("redis plugin: Value of field `%s' is too long.", field_name);
+      return -1;
+    }
 
     if (parse_value(buf, &val, DS_TYPE_GAUGE) != 0) {
       WARNING("redis plugin: Unable to parse field `%s'.", field_name);
@@ -647,6 +664,14 @@ static void redis_read_server_info(redis_node_t *rn) {
 
   if ((rr = c_redisCommand(rn, "INFO")) == NULL) {
     WARNING("redis plugin: unable to get INFO from node `%s'.", rn->name);
+    return;
+  }
+
+  if (rr->type != REDIS_REPLY_STRING) {
+    WARNING("redis plugin: node `%s' `INFO' returned unsupported redis type "
+            "%i.",
+            rn->name, rr->type);
+    freeReplyObject(rr);
     return;
   }
 
