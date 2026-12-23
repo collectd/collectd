@@ -155,6 +155,8 @@ struct ovs_callback_s {
   bool is_result;
   /* true if the connection was lost before the result arrived */
   bool aborted;
+  /* true if the result callback has been invoked */
+  bool done;
   union {
     ovs_result_cb_t result;
     ovs_table_cb_t table;
@@ -191,6 +193,8 @@ struct ovs_db_s {
   char service[OVS_DB_ADDR_SERVICE_SIZE];
   char node[OVS_DB_ADDR_NODE_SIZE];
   char unix_path[OVS_DB_ADDR_NODE_SIZE];
+  /* protects the connection (sock) against the poll thread */
+  pthread_mutex_t sock_mutex;
   int sock;
 };
 
@@ -278,9 +282,13 @@ static void ovs_db_callback_remove_all(ovs_db_t *pdb) {
   for (ovs_callback_t *cb = pdb->remote_cb; cb != NULL;) {
     ovs_callback_t *next_cb = cb->next;
     if (cb->is_result) {
-      /* wake up the thread waiting for the result */
-      cb->aborted = true;
-      sem_post(&cb->result.sync);
+      /* abort and wake only requests that are still pending; the
+       * thread waiting for a completed request has already been
+       * woken up by ovs_db_result_cb() and must keep its success */
+      if (!cb->done) {
+        cb->aborted = true;
+        sem_post(&cb->result.sync);
+      }
     } else {
       /* unlink and free the table callback */
       if (next_cb)
@@ -310,20 +318,59 @@ static ovs_callback_t *ovs_db_callback_get(ovs_db_t *pdb, uint64_t uid) {
   return NULL;
 }
 
+/* Acquire the connection for sending a request. Returns a private
+ * duplicate of the socket descriptor, or -1 if the connection is
+ * down. The poll thread may close its own descriptor while the
+ * caller is sending, but that does not affect the duplicate (or the
+ * connection), so a send can never write to a descriptor that has
+ * been closed and possibly reused for something else. It also means
+ * the poll thread never has to wait for a stalled send.
+ * Release the descriptor with ovs_db_sock_release(). */
+static int ovs_db_sock_acquire(ovs_db_t *pdb) {
+  pthread_mutex_lock(&pdb->sock_mutex);
+  int fd = -1;
+  if (pdb->sock >= 0)
+    fd = dup(pdb->sock);
+  pthread_mutex_unlock(&pdb->sock_mutex);
+  return fd;
+}
+
+/* Release a descriptor returned by ovs_db_sock_acquire(). */
+static void ovs_db_sock_release(int fd) { close(fd); }
+
+/* Close the connection. Called by the poll thread when the connection
+ * is lost, and by ovs_db_destroy(). */
+static void ovs_db_sock_close(ovs_db_t *pdb) {
+  pthread_mutex_lock(&pdb->sock_mutex);
+  if (pdb->sock >= 0) {
+    close(pdb->sock);
+    pdb->sock = (-1);
+  }
+  pthread_mutex_unlock(&pdb->sock_mutex);
+}
+
 /* Send all requested data to the socket. Returns 0 if
  * ALL request data has been sent otherwise negative value
  * is returned */
-static int ovs_db_data_send(const ovs_db_t *pdb, const char *data, size_t len) {
+static int ovs_db_data_send(ovs_db_t *pdb, const char *data, size_t len) {
   ssize_t nbytes = 0;
   size_t rem = len;
   size_t off = 0;
+  int fd = ovs_db_sock_acquire(pdb);
+
+  if (fd < 0)
+    return -1;
 
   while (rem > 0) {
-    if ((nbytes = send(pdb->sock, data + off, rem, 0)) <= 0)
+    if ((nbytes = send(fd, data + off, rem, 0)) <= 0) {
+      ovs_db_sock_release(fd);
       return -1;
+    }
     rem -= (size_t)nbytes;
     off += (size_t)nbytes;
   }
+
+  ovs_db_sock_release(fd);
   return 0;
 }
 
@@ -407,7 +454,7 @@ yajl_gen_failure:
  * "echo" request to the client, client should generate
  * "echo" replay with the same content received in the
  * request */
-static int ovs_db_table_echo_cb(const ovs_db_t *pdb, yajl_val jnode) {
+static int ovs_db_table_echo_cb(ovs_db_t *pdb, yajl_val jnode) {
   yajl_val jparams;
   yajl_val jid;
   yajl_gen jgen;
@@ -556,6 +603,9 @@ static int ovs_db_result_cb(ovs_db_t *pdb, yajl_val jnode) {
   if (cb != NULL && cb->is_result && cb->result.call != NULL) {
     /* call registered callback */
     cb->result.call(jresult, jerror);
+    /* record completion so a later disconnect does not turn this
+     * already delivered result into an aborted request */
+    cb->done = true;
     /* unlock owner of the reply */
     sem_post(&cb->result.sync);
   }
@@ -795,7 +845,9 @@ static void ovs_db_reconnect(ovs_db_t *pdb) {
       OVS_DEBUG("connect(): %s [family=%d]", STRERRNO, rp->ai_family);
     } else {
       /* send notification to event thread */
+      pthread_mutex_lock(&pdb->sock_mutex);
       pdb->sock = sock;
+      pthread_mutex_unlock(&pdb->sock_mutex);
       ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_ESTABLISHED);
       break;
     }
@@ -811,10 +863,7 @@ static void ovs_db_reconnect(ovs_db_t *pdb) {
  * callbacks and reset the JSON reader. The POLL thread calls this
  * when the connection is lost. */
 static void ovs_db_disconnect(ovs_db_t *pdb, ovs_json_reader_t *jreader) {
-  if (pdb->sock >= 0) {
-    close(pdb->sock);
-    pdb->sock = (-1);
-  }
+  ovs_db_sock_close(pdb);
   ovs_db_callback_remove_all(pdb);
   ovs_json_reader_reset(jreader);
 }
@@ -854,12 +903,10 @@ static void *ovs_poll_worker(void *arg) {
       continue;
     }
     if (poll_fd.revents & POLLNVAL) {
-      /* invalid file descriptor, clean-up */
-      ovs_db_callback_remove_all(pdb);
-      ovs_json_reader_reset(jreader);
-      /* setting poll FD to -1 tells poll() call to ignore this FD.
-       * In that case poll() call will return timeout all the time */
-      pdb->sock = (-1);
+      /* invalid file descriptor, clean-up. Setting the poll FD to -1
+       * tells poll() call to ignore this FD, so the connection is
+       * re-established on the next timeout. */
+      ovs_db_disconnect(pdb, jreader);
     } else if ((poll_fd.revents & POLLERR) || (poll_fd.revents & POLLHUP)) {
       /* connection is broken */
       ovs_db_disconnect(pdb, jreader);
@@ -1027,8 +1074,10 @@ static int ovs_db_poll_thread_init(ovs_db_t *pdb) {
   return 0;
 }
 
-/* Destroy POLL thread */
-/* XXX: Must hold pdb->mutex when calling! */
+/* Destroy POLL thread. Do not hold pdb->mutex when calling this: the
+ * poll thread may be in a disconnect path waiting for that mutex (see
+ * ovs_db_callback_remove_all()), so joining it while holding the
+ * mutex would deadlock. */
 static int ovs_db_poll_thread_destroy(ovs_db_t *pdb) {
   if (pthread_equal(pdb->poll_thread.tid, (pthread_t){0})) {
     /* already destroyed */
@@ -1052,8 +1101,6 @@ static int ovs_db_poll_thread_destroy(ovs_db_t *pdb) {
 
 ovs_db_t *ovs_db_init(const char *node, const char *service,
                       const char *unix_path, ovs_db_callback_t *cb) {
-  int ret;
-
   /* sanity check */
   if (node == NULL || service == NULL || unix_path == NULL)
     return NULL;
@@ -1097,31 +1144,26 @@ ovs_db_t *ovs_db_init(const char *node, const char *service,
   /* destroy mutex attributes */
   pthread_mutexattr_destroy(&mutex_attr);
 
+  /* init the socket mutex; it orders sends against disconnects */
+  if (pthread_mutex_init(&pdb->sock_mutex, NULL)) {
+    OVS_ERROR("OVS DB socket mutex init failed");
+    pthread_mutex_destroy(&pdb->mutex);
+    sfree(pdb);
+    return NULL;
+  }
+
   /* init event thread */
   if (ovs_db_event_thread_init(pdb) < 0) {
-    ret = ovs_db_destroy(pdb);
-    if (ret > 0)
-      goto failure;
-    else
-      return NULL;
+    ovs_db_destroy(pdb);
+    return NULL;
   }
 
   /* init polling thread */
   if (ovs_db_poll_thread_init(pdb) < 0) {
-    ret = ovs_db_destroy(pdb);
-    if (ret > 0) {
-      ovs_db_event_thread_data_destroy(pdb);
-      goto failure;
-    } else {
-      return NULL;
-    }
+    ovs_db_destroy(pdb);
+    return NULL;
   }
   return pdb;
-
-failure:
-  pthread_mutex_destroy(&pdb->mutex);
-  sfree(pdb);
-  return NULL;
 }
 
 int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
@@ -1250,8 +1292,9 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
   }
 
   /* add new callback to front */
+  uint64_t uid = ovs_uid_generate();
   new_cb->table.call = update_cb;
-  new_cb->uid = ovs_uid_generate();
+  new_cb->uid = uid;
   ovs_db_callback_add(pdb, new_cb);
 
   /* make update notification request
@@ -1261,7 +1304,7 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
     OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, OVS_DB_DEFAULT_DB_NAME);
 
     /* uid string <json-value> */
-    ssnprintf(uid_str, sizeof(uid_str), "%" PRIX64, new_cb->uid);
+    ssnprintf(uid_str, sizeof(uid_str), "%" PRIX64, uid);
     OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, uid_str);
 
     /* <monitor-requests> */
@@ -1326,7 +1369,6 @@ yajl_gen_failure:
 
 int ovs_db_destroy(ovs_db_t *pdb) {
   int ovs_db_ret = 0;
-  int ret = 0;
 
   /* sanity check */
   if (pdb == NULL)
@@ -1338,13 +1380,10 @@ int ovs_db_destroy(ovs_db_t *pdb) {
     ovs_db_ret = -1;
   }
 
-  /* try to lock the structure before releasing */
-  if ((ret = pthread_mutex_lock(&pdb->mutex))) {
-    OVS_ERROR("pthread_mutex_lock() DB mutex lock failed (%d)", ret);
-    return ret;
-  }
-
-  /* stop poll thread and destroy thread's private data */
+  /* Stop the poll thread before taking the DB mutex for cleanup. The
+   * poll thread waits for that mutex when it aborts pending requests
+   * after a connection loss (see ovs_db_disconnect()), so joining it
+   * while holding the mutex would deadlock. */
   if (ovs_db_poll_thread_destroy(pdb) < 0) {
     OVS_ERROR("destroy poll thread failed");
     ovs_db_ret = -1;
@@ -1353,17 +1392,15 @@ int ovs_db_destroy(ovs_db_t *pdb) {
   /* destroy event thread private data */
   ovs_db_event_thread_data_destroy(pdb);
 
-  pthread_mutex_unlock(&pdb->mutex);
-
   /* unsubscribe callbacks */
   ovs_db_callback_remove_all(pdb);
 
   /* close connection */
-  if (pdb->sock >= 0)
-    close(pdb->sock);
+  ovs_db_sock_close(pdb);
 
   /* release DB handler */
   pthread_mutex_destroy(&pdb->mutex);
+  pthread_mutex_destroy(&pdb->sock_mutex);
   sfree(pdb);
   return ovs_db_ret;
 }
