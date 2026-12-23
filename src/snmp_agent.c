@@ -745,7 +745,6 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   ssnprintf(n->message, sizeof(n->message),
             "Removed data row from table %s with index %s", td->name,
             index_str);
-  DEBUG(PLUGIN_NAME ": %s", n->message);
 
   int *val = NULL;
 
@@ -815,9 +814,12 @@ static int snmp_agent_clear_missing(const value_list_t *vl,
 
   /* Dispatch the notification without holding any mutexes: the registered
    * callbacks run synchronously and may write to this plugin, which would
-   * deadlock on the mutexes otherwise. */
-  if (n.severity != 0)
+   * deadlock on the mutexes otherwise. The debug log is emitted here for
+   * the same reason -- log callbacks run synchronously too. */
+  if (n.severity != 0) {
+    DEBUG(PLUGIN_NAME ": %s", n.message);
     plugin_dispatch_notification(&n);
+  }
 
   return status;
 }
@@ -1962,7 +1964,8 @@ static int snmp_agent_update_index(data_definition_t *dd,
     if (ret < 0) {
       DEBUG(PLUGIN_NAME ": Failed to update instance_oids for '%s' table",
             td->name);
-      goto free_value;
+      sfree(value);
+      goto unregister_index;
     }
 
     int keys_processed = 0;
@@ -1983,7 +1986,7 @@ static int snmp_agent_update_index(data_definition_t *dd,
 
         if (ret != 0) {
           ERROR(PLUGIN_NAME ": Could not register OID");
-          goto free_index;
+          goto remove_avl_index_oids;
         }
       }
 
@@ -2003,12 +2006,14 @@ static int snmp_agent_update_index(data_definition_t *dd,
                                            snmp_agent_table_oid_handler);
 
     if (ret < 0)
-      goto free_index;
+      goto remove_avl_index_oids;
     else if (ret == OID_EXISTS)
       break;
     else if (snmp_agent_update_instance_oids(td->instance_oids, index_oid, 1) <
-             0)
-      goto free_index;
+             0) {
+      ret = -1;
+      goto remove_avl_index_oids;
+    }
   }
 
   if (ret != OID_EXISTS) {
@@ -2024,16 +2029,19 @@ static int snmp_agent_update_index(data_definition_t *dd,
     sstrncpy(n->host, hostname_g, sizeof(n->host));
     ssnprintf(n->message, sizeof(n->message),
               "Data added to table %s with index %s", td->name, index_str);
-    DEBUG(PLUGIN_NAME ": %s", n->message);
   }
 
   return 0;
 
-free_value:
+remove_avl_index_oids:
+  /* The instance has already been added to the trees: remove all entries
+   * referencing it, so that no tree is left holding `index', `value' or
+   * `index_oid' when they are freed below and by the caller. */
+  c_avl_remove(td->instance_oids, index_oid, NULL, (void **)&value);
   sfree(value);
 unregister_index:
   if (td->index_oid.oid_len)
-    snmp_agent_unregister_oid_index(index_oid, *index);
+    snmp_agent_unregister_oid_index(&td->index_oid, *index);
 remove_avl_index:
   if (td->index_oid.oid_len)
     c_avl_remove(td->index_instance, index, NULL, NULL);
@@ -2097,18 +2105,21 @@ static int snmp_agent_collect(const data_set_t *ds, const value_list_t *vl,
   pthread_mutex_lock(&g_agent->agentx_lock);
   pthread_mutex_lock(&g_agent->lock);
 
-  snmp_agent_write(vl, &n);
+  int status = snmp_agent_write(vl, &n);
 
   pthread_mutex_unlock(&g_agent->lock);
   pthread_mutex_unlock(&g_agent->agentx_lock);
 
   /* Dispatch the notification without holding any mutexes: the registered
    * callbacks run synchronously and may write to this plugin, which would
-   * deadlock on the mutexes otherwise. */
-  if (n.severity != 0)
+   * deadlock on the mutexes otherwise. The debug log is emitted here for
+   * the same reason -- log callbacks run synchronously too. */
+  if (n.severity != 0) {
+    DEBUG(PLUGIN_NAME ": %s", n.message);
     plugin_dispatch_notification(&n);
+  }
 
-  return 0;
+  return status;
 }
 
 static int snmp_agent_preinit(void) {
