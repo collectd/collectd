@@ -52,6 +52,9 @@ threshold_t *threshold_get(const char *hostname, const char *plugin,
   char name[5 * DATA_MAX_NAME_LEN];
   threshold_t *th = NULL;
 
+  if (threshold_tree == NULL)
+    return NULL;
+
   (void)snprintf(name, sizeof(name), "%s/%s/%s/%s",
                  (hostname == NULL) ? "" : hostname,
                  (plugin == NULL) ? "" : plugin, (type == NULL) ? "" : type,
