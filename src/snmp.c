@@ -1922,7 +1922,13 @@ static int csnmp_read_table(host_definition_t *host, data_definition_t *data) {
              data->name, oid_buffer, snmp_errstring(res->errstat));
 
       /* Get value index from todo list and skip OID found */
-      assert(res->errindex <= oid_list_todo_num);
+      if ((res->errindex < 1) || ((size_t)res->errindex > oid_list_todo_num)) {
+        ERROR("snmp plugin: host %s; data %s: response error index %li is out "
+              "of range (1-%zu).",
+              host->name, data->name, res->errindex, oid_list_todo_num);
+        status = -1;
+        break;
+      }
       i = var_idx[res->errindex - 1];
       assert(i < oid_list_len);
       oid_list_todo[i] = 0;
