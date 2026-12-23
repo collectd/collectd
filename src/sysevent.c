@@ -627,6 +627,7 @@ static void read_ring_buffer() {
 
     cdtime_t timestamp = ring.timestamp[ring.tail];
     char *match_str = NULL;
+    int is_match = 1;
 
 #if HAVE_YAJL_V2
     // Try to parse JSON, and if it fails, fall back to plain string
@@ -644,13 +645,13 @@ static void read_ring_buffer() {
         const char *path[] = {"@message", (const char *)0};
         yajl_val v = yajl_tree_get(node, path, yajl_t_string);
 
-        char json_val[listen_buffer_size];
-        memset(json_val, '\0', listen_buffer_size);
-
-        snprintf(json_val, listen_buffer_size, "%s%c", YAJL_GET_STRING(v),
-                 '\0');
-
-        match_str = (char *)&json_val;
+        if (v == NULL) {
+          // There is no message to match against, so the entry cannot match.
+          is_match = 0;
+        } else {
+          // The node is still alive when the match below runs.
+          match_str = YAJL_GET_STRING(v);
+        }
       }
     } else {
       // non-JSON rsyslog data
@@ -667,8 +668,6 @@ static void read_ring_buffer() {
       match_str = ring.buffer[ring.tail];
 #endif
 
-    int is_match = 1;
-
     // If we care about matching, do that comparison here
     if (match_str != NULL) {
       if (ignorelist_match(ignorelist, match_str) != 0)
@@ -678,11 +677,13 @@ static void read_ring_buffer() {
     }
 
 #if HAVE_YAJL_V2
-    if (is_match == 1 && node != NULL) {
+    if (is_match == 1 && node != NULL)
       sysevent_dispatch_notification(NULL, &node, timestamp);
-      yajl_tree_free(node);
-    } else if (is_match == 1)
+    else if (is_match == 1)
       sysevent_dispatch_notification(ring.buffer[ring.tail], NULL, timestamp);
+
+    if (node != NULL)
+      yajl_tree_free(node);
 #else
     if (is_match == 1)
       sysevent_dispatch_notification(ring.buffer[ring.tail], timestamp);
