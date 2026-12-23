@@ -47,6 +47,10 @@
 
 #define CJO_DEFAULT_HOST "localhost"
 
+/* Clamp the length of a peer-supplied string for use as the precision of
+ * `%.*s' in log messages. */
+#define CJO_LOG_STRLEN(len) ((len) > 256 ? 256 : (len))
+
 struct cjo_attribute_s /* {{{ */
 {
   char *attribute_name;
@@ -103,6 +107,7 @@ struct cjo_s /* {{{ */
   cjo_attribute_values_t *curr_attribute_value; /* points to the pool below. */
   cjo_attribute_values_t *attributepool;
   int attribute_pool_used;
+  _Bool pool_exhausted;
 
   const char *json_key;
   size_t json_key_len;
@@ -133,7 +138,6 @@ struct cjo_s /* {{{ */
   yajl_handle yajl;
   llist_t *bean_configs;
   int max_attribute_count;
-  int max_value_len;
 };
 typedef struct cjo_s cjo_t; /* }}} */
 
@@ -143,24 +147,42 @@ typedef size_t yajl_len_t;
 typedef unsigned int yajl_len_t;
 #endif
 
-static void cjo_init_buffer(cjo_membuffer_t *buf, size_t initial_size) {
-  buf->buffer = calloc(1, initial_size);
+static int cjo_init_buffer(cjo_membuffer_t *buf, size_t initial_size) {
+  char *buffer = calloc(1, initial_size);
+  if (buffer == NULL)
+    return -1;
+
+  buf->buffer = buffer;
   buf->used = 0;
   buf->size = initial_size;
+  return 0;
 }
 
-static void cjo_append_buffer(cjo_membuffer_t *buf, const char *append,
-                              size_t appendlen) {
-  if (buf->used + appendlen + 1 > buf->size) {
-    size_t newsize = buf->size * 2;
+static int cjo_append_buffer(cjo_membuffer_t *buf, const char *append,
+                             size_t appendlen) {
+  while (buf->used + appendlen + 1 > buf->size) {
+    size_t newsize;
+
+    if (buf->size == 0)
+      newsize = 1;
+    else if (buf->size > SIZE_MAX / 2)
+      return -1;
+    else
+      newsize = buf->size * 2;
+
     char *newbuf = calloc(1, newsize);
+    if (newbuf == NULL)
+      return -1;
+
     memcpy(newbuf, buf->buffer, buf->used);
     free(buf->buffer);
     buf->buffer = newbuf;
     buf->size = newsize;
   }
+
   memcpy(buf->buffer + buf->used, append, appendlen);
   buf->used += appendlen;
+  return 0;
 }
 
 static void cjo_release_buffercontent(cjo_membuffer_t *buf) {
@@ -176,7 +198,16 @@ static void cjo_remember_value(cjo_membuffer_t *should_be_in_here,
   if (!((ptr > should_be_in_here->buffer) &&
         (ptr < should_be_in_here->buffer + should_be_in_here->used))) {
     char *tptr = buffer_here_if_not->buffer + buffer_here_if_not->used;
-    cjo_append_buffer(buffer_here_if_not, ptr, len);
+
+    /* The item buffer must never be reallocated: pointers stored in it for
+     * earlier values may point into it. */
+    if ((buffer_here_if_not->used + len + 1 > buffer_here_if_not->size) ||
+        (cjo_append_buffer(buffer_here_if_not, ptr, len) != 0)) {
+      *SetThisOne = NULL;
+      *SetThisLen = 0;
+      return;
+    }
+
     ptr = tptr;
   }
 
@@ -191,7 +222,8 @@ static int cjo_cfg_compare_attribute(llentry_t *match, void *vdb) {
   cjo_t *db = (cjo_t *)vdb;
   cjo_attribute_t *pcfg = (cjo_attribute_t *)match->value;
 
-  if (pcfg->attribute_match_len != db->curr_attribute_value->json_name_len)
+  if ((db->curr_attribute_value->json_name == NULL) ||
+      (pcfg->attribute_match_len != db->curr_attribute_value->json_name_len))
     return -1;
   else
     return strncmp(pcfg->attribute_match, db->curr_attribute_value->json_name,
@@ -240,8 +272,22 @@ static int cjo_get_type(cjo_attribute_t *attribute) {
   return ds->ds[0].type;
 }
 
+/* Forget all attributes that have been parsed so far. */
+static void cjo_reset_pool(cjo_t *db) /* {{{ */
+{
+  db->match_this_bean = NULL;
+  db->curr_attribute_value = NULL;
+  db->attribute_pool_used = 0;
+  db->pool_exhausted = 0;
+
+  memset(db->attributepool, 0,
+         sizeof(*db->attributepool) * (db->max_attribute_count + 1));
+} /* }}} void cjo_reset_pool */
+
 static void cjo_submit(cjo_t *db) /* {{{ */
 {
+  db->pool_exhausted = 0;
+
   if ((db->match_this_bean == NULL) || (db->attribute_pool_used == 0))
     return; /* nothing to do yet. */
 
@@ -249,15 +295,15 @@ static void cjo_submit(cjo_t *db) /* {{{ */
     value_list_t vl = VALUE_LIST_INIT;
     cjo_attribute_values_t *CAV = db->curr_attribute_value =
         &db->attributepool[i];
+    /* json_name may be NULL if storing it failed. */
+    const char *name = (CAV->json_name != NULL) ? CAV->json_name : "";
+    int name_len = CJO_LOG_STRLEN(CAV->json_name_len);
+
     llentry_t *cfgptr = llist_search_custom(db->match_this_bean->attributes,
                                             cjo_cfg_compare_attribute, db);
     if (cfgptr == NULL) {
-      char attribute[CAV->json_name_len + 1];
-
-      memcpy(attribute, CAV->json_name, CAV->json_name_len);
-      attribute[CAV->json_name_len] = '\0';
-      ERROR("curl_jolokia plugin: failed to locate attribute [%s:\"%s\"]",
-            db->match_this_bean->bean_name, attribute);
+      ERROR("curl_jolokia plugin: failed to locate attribute [%s:\"%.*s\"]",
+            db->match_this_bean->bean_name, name_len, name);
 
       continue; /* we don't know this! */
     }
@@ -266,31 +312,27 @@ static void cjo_submit(cjo_t *db) /* {{{ */
     /* Create a null-terminated version of the string. */
     int ds_type = cjo_get_type(curr_attribute);
     if (ds_type < 0) {
-      char attribute[CAV->json_name_len + 1];
-
-      memcpy(attribute, CAV->json_name, CAV->json_name_len);
-      attribute[CAV->json_name_len] = '\0';
-
-      ERROR("curl_jolokia plugin: failed to map type for [%s:%s:%s]",
-            db->match_this_bean->bean_name, attribute, curr_attribute->type);
+      ERROR("curl_jolokia plugin: failed to map type for [%s:%.*s:%s]",
+            db->match_this_bean->bean_name, name_len, name,
+            curr_attribute->type);
       continue;
     }
 
     value_t ret_value = {0};
 
-    char buffer[db->max_value_len + 1];
+    char buffer[DATA_MAX_NAME_LEN];
+    if ((CAV->json_value == NULL) || (CAV->json_value_len >= sizeof(buffer))) {
+      WARNING("curl_jolokia plugin: value missing or too long, skipping.");
+      continue;
+    }
+
     memcpy(buffer, CAV->json_value, CAV->json_value_len);
 
     buffer[CAV->json_value_len] = '\0';
 
     if (parse_value(buffer, &ret_value, ds_type) != 0) {
-      char attribute[CAV->json_name_len + 1];
-
-      memcpy(attribute, CAV->json_name, CAV->json_name_len);
-      attribute[CAV->json_name_len] = '\0';
-
-      WARNING("curl_jolokia plugin: Unable to parse number: [%s:%s:\"%s\"]",
-              db->match_this_bean->bean_name, attribute, buffer);
+      WARNING("curl_jolokia plugin: Unable to parse number: [%s:%.*s:\"%s\"]",
+              db->match_this_bean->bean_name, name_len, name, buffer);
       continue;
     }
 
@@ -321,12 +363,7 @@ static void cjo_submit(cjo_t *db) /* {{{ */
   }
 
   /* flush values */
-  db->match_this_bean = NULL;
-  db->attribute_pool_used = 0;
-
-  memset(db->attributepool, 0,
-         sizeof(*db->attributepool) * db->max_attribute_count);
-
+  cjo_reset_pool(db);
 } /* }}} int cjo_submit */
 
 /* yajl callbacks */
@@ -338,13 +375,12 @@ static int cjo_cb_string(void *ctx, const unsigned char *val, yajl_len_t len) {
 
   switch (db->expect) {
   case eValue:
+    if ((db->attribute_pool_used == 0) || (db->pool_exhausted))
+      break; /* Nowhere to store this value. */
+
     cjo_remember_value(&db->replybuffer, &db->itembuffer, (const char *)val,
                        len, &db->curr_attribute_value->json_value,
                        &db->curr_attribute_value->json_value_len);
-
-    if (len > db->max_value_len)
-      db->max_value_len = len;
-
     break;
   case eMBean:
     db->json_key = (const char *)val;
@@ -371,12 +407,12 @@ static int cjo_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
 
   switch (db->expect) {
   case eValue:
+    if ((db->attribute_pool_used == 0) || (db->pool_exhausted))
+      break; /* Nowhere to store this value. */
+
     cjo_remember_value(&db->replybuffer, &db->itembuffer, number, number_len,
                        &db->curr_attribute_value->json_value,
                        &db->curr_attribute_value->json_value_len);
-
-    if (number_len > db->max_value_len)
-      db->max_value_len = number_len;
     break;
   case eMBean:
   case eNone:
@@ -403,13 +439,13 @@ static int cjo_cb_map_key(void *ctx, unsigned char const *in_name,
       db->curr_attribute_value = &db->attributepool[db->attribute_pool_used];
       db->attribute_pool_used++;
     } else {
-      char buffer[in_name_len + 1];
+      db->pool_exhausted = 1;
 
-      memcpy(buffer, in_name, in_name_len);
-      buffer[in_name_len] = '\0';
-      ERROR("curl_jolokia plugin: attribute pool[%d/%d] [%s] exhausted! We may "
-            "loose values!",
-            db->attribute_pool_used, db->max_attribute_count, buffer);
+      ERROR("curl_jolokia plugin: attribute pool[%d/%d] [%.*s] exhausted! We "
+            "may loose values!",
+            db->attribute_pool_used, db->max_attribute_count,
+            (int)CJO_LOG_STRLEN(in_name_len), (const char *)in_name);
+      return CJO_CB_CONTINUE;
     }
     cjo_remember_value(&db->replybuffer, &db->itembuffer, (const char *)in_name,
                        in_name_len, &db->curr_attribute_value->json_name,
@@ -451,7 +487,8 @@ static size_t cjo_curl_callback(void *buf, /* {{{ */
   if (db == NULL)
     return 0;
 
-  cjo_append_buffer(&db->replybuffer, (char *)buf, len);
+  if (cjo_append_buffer(&db->replybuffer, (char *)buf, len) != 0)
+    return 0;
 
   return len;
 } /* }}} size_t cjo_curl_callback */
@@ -587,8 +624,10 @@ static int cjo_curl_perform(cjo_t *db) /* {{{ */
   if (len < 4096)
     len = 4096;
 
-  cjo_init_buffer(&db->replybuffer, len * 4);
-  cjo_init_buffer(&db->itembuffer, len);
+  if (cjo_init_buffer(&db->replybuffer, len * 4) != 0) {
+    ERROR("curl_jolokia plugin: allocating the reply buffer failed.");
+    return -1;
+  }
 
   int status = curl_easy_perform(db->curl);
   if (status != CURLE_OK) {
@@ -596,6 +635,7 @@ static int cjo_curl_perform(cjo_t *db) /* {{{ */
         "curl_jolokia plugin: curl_easy_perform failed with status %i: %s (%s)",
         status, db->curl_errbuf, (url != NULL) ? url : db->url);
     cjo_release_buffercontent(&db->replybuffer);
+    cjo_release_buffercontent(&db->itembuffer);
 
     if ((status == CURLE_COULDNT_RESOLVE_HOST) ||
         (status == CURLE_COULDNT_RESOLVE_PROXY))
@@ -613,8 +653,24 @@ static int cjo_curl_perform(cjo_t *db) /* {{{ */
           "response code %ld (%s)",
           rc, url);
     cjo_release_buffercontent(&db->replybuffer);
+    cjo_release_buffercontent(&db->itembuffer);
     return -1;
   }
+
+  /* Allocate the item buffer after the transfer: the parse callbacks store
+   * pointers into it, so it must not be reallocated while parsing. Its size
+   * is chosen so that it never has to grow. */
+  if (cjo_init_buffer(&db->itembuffer, db->replybuffer.used + 1) != 0) {
+    ERROR("curl_jolokia plugin: allocating the item buffer failed.");
+    cjo_release_buffercontent(&db->replybuffer);
+    cjo_release_buffercontent(&db->itembuffer);
+    return -1;
+  }
+
+  /* The pool may still hold attributes of the previous response, which point
+   * into buffers that have been freed since. */
+  cjo_reset_pool(db);
+  db->expect = eNone;
 
   yajl_status json_status = yajl_parse(
       db->yajl, (unsigned char *)db->replybuffer.buffer, db->replybuffer.used);
