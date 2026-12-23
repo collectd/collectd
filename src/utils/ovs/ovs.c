@@ -344,6 +344,10 @@ static void ovs_db_sock_release(int fd) { close(fd); }
 static void ovs_db_sock_close(ovs_db_t *pdb) {
   pthread_mutex_lock(&pdb->sock_mutex);
   if (pdb->sock >= 0) {
+    /* Shut the socket down before closing it: this also wakes up
+     * senders that hold a duplicate of the descriptor and are
+     * currently blocked in send(). */
+    shutdown(pdb->sock, SHUT_RDWR);
     close(pdb->sock);
     pdb->sock = (-1);
   }
@@ -697,13 +701,6 @@ static int ovs_json_reader_push_data(ovs_json_reader_t *jreader,
   char *new_buff = NULL;
   size_t available = jreader->buff_size - jreader->buff_offset;
 
-  /* check the maximum message size */
-  if (jreader->buff_offset + data_len > OVS_DB_MAX_MESSAGE_SIZE) {
-    OVS_ERROR("maximum message size of %" PRIsz " bytes exceeded",
-              (size_t)OVS_DB_MAX_MESSAGE_SIZE);
-    return -1;
-  }
-
   /* check/update required memory space */
   if (available < data_len) {
     OVS_DEBUG("Reallocate buffer [size=%d, available=%d required=%d]",
@@ -771,6 +768,25 @@ static int ovs_json_reader_pop(ovs_json_reader_t *jreader,
   }
 
   return -1;
+}
+
+/* Check the size of the incomplete message. Returns 0 if the message
+ * that is currently buffered is within the maximum message size,
+ * otherwise -1 is returned. Must be called after all complete
+ * messages have been extracted by ovs_json_reader_pop(), so only the
+ * data of the incomplete message at the end of the buffer is
+ * counted. This applies the limit to each message individually
+ * instead of rejecting a valid message that shares a receive chunk
+ * with the beginning of the next one. */
+static int ovs_json_reader_check_size(const ovs_json_reader_t *jreader) {
+  size_t json_len = jreader->buff_offset - jreader->json_offset;
+
+  if (json_len > OVS_DB_MAX_MESSAGE_SIZE) {
+    OVS_ERROR("maximum message size of %" PRIsz " bytes exceeded",
+              (size_t)OVS_DB_MAX_MESSAGE_SIZE);
+    return -1;
+  }
+  return 0;
 }
 
 /* Reset JSON reader. It is useful when start processing
@@ -940,6 +956,12 @@ static void *ovs_poll_worker(void *arg) {
       while (!ovs_json_reader_pop(jreader, &json, &json_len))
         /* process JSON data */
         ovs_db_json_data_process(pdb, json, json_len);
+      /* reject a message that exceeds the maximum message size */
+      if (ovs_json_reader_check_size(jreader) != 0) {
+        ovs_db_disconnect(pdb, jreader);
+        ovs_db_event_post(pdb, OVS_DB_EVENT_CONN_TERMINATED);
+        continue;
+      }
     }
   }
 
