@@ -137,8 +137,8 @@ static void end_message_assembly(parser_job_data_t *self) {
           self->message_patterns[i].regex);
       self->messages_storage[self->message_idx] = (message_t){{{{0}}}};
       self->message_item_idx = 0;
-      if (self->message_idx > 0)
-        --(self->message_idx);
+      /* Step back to keep completed messages contiguous from slot 0 */
+      --(self->message_idx);
       return;
     }
   }

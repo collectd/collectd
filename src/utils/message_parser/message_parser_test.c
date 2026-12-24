@@ -35,6 +35,21 @@
 #define TEST_MSG_ITEM_VAL "test_msg_item_value"
 #define TEST_FILENAME "test_filename"
 #define TEST_PATTERNS_LEN 4
+#define TEST_LOG "message_parser_test.log"
+
+static message_pattern_t log_patterns[] = {{"begin", "^BEGIN", -1, "", 1},
+                                           {"item", "^item (.*)", 1, "", 1},
+                                           {"end", "^END", -1, "", 1}};
+
+static int write_log(const char *mode, const char *lines) {
+  FILE *fh = fopen(TEST_LOG, mode);
+  if (fh == NULL)
+    return -1;
+  int status = fputs(lines, fh) < 0 ? -1 : 0;
+  if (fclose(fh) != 0)
+    status = -1;
+  return status;
+}
 
 static int start_message_assembly_mock_error(parser_job_data_t *self) {
   return -1;
@@ -424,6 +439,25 @@ DEF_TEST(msg_parser_read_2) {
   return 0;
 }
 
+DEF_TEST(msg_parser_read_3) {
+  message_t *messages = NULL;
+
+  /* The first message lacks the mandatory item and is discarded */
+  CHECK_ZERO(write_log("w", "BEGIN\nEND\nBEGIN\nitem second\nEND\n"));
+  parser_job_data_t *job = message_parser_init(TEST_LOG, 0, 2, log_patterns,
+                                               STATIC_ARRAY_SIZE(log_patterns));
+  CHECK_NOT_NULL(job);
+
+  EXPECT_EQ_INT(1, message_parser_read(job, &messages, true));
+  OK(messages[0].completed);
+  EXPECT_EQ_STR("second", messages[0].message_items[0].value);
+
+  message_parser_cleanup(job);
+  unlink(TEST_LOG);
+
+  return 0;
+}
+
 int main(void) {
   /* message_item_assembly */
   RUN_TEST(msg_item_assembly);
@@ -446,6 +480,7 @@ int main(void) {
   /* message_parser_read */
   RUN_TEST(msg_parser_read_1);
   RUN_TEST(msg_parser_read_2);
+  RUN_TEST(msg_parser_read_3);
 
   END_TEST;
 }
