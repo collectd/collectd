@@ -23,7 +23,7 @@
 #include "testing.h"
 
 DEF_TEST(append) {
-  g_values_pages = g_values_bytes = g_values_percent = true;
+  g_report_pages = g_report_bytes = g_report_utilization = true;
 
   metric_family_t fams[FAM_MAX];
   memcpy(fams, fams_template, sizeof(fams));
@@ -73,7 +73,7 @@ DEF_TEST(append) {
 }
 
 DEF_TEST(append_empty_pool) {
-  g_values_pages = g_values_percent = true;
+  g_report_pages = g_report_utilization = true;
 
   metric_family_t fams[FAM_MAX];
   memcpy(fams, fams_template, sizeof(fams));

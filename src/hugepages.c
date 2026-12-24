@@ -38,9 +38,9 @@ static const char g_plugin_name[] = "hugepages";
 static bool g_flag_rpt_numa = true;
 static bool g_flag_rpt_mm = true;
 
-static bool g_values_pages = true;
-static bool g_values_bytes;
-static bool g_values_percent;
+static bool g_report_pages = true;
+static bool g_report_bytes;
+static bool g_report_utilization;
 
 static char const *const label_node = "system.memory.linux.numa.node";
 static char const *const label_page_size =
@@ -100,12 +100,17 @@ static int hp_config(oconfig_item_t *ci) {
       cf_util_get_boolean(child, &g_flag_rpt_numa);
     else if (strcasecmp("ReportRootHP", child->key) == 0)
       cf_util_get_boolean(child, &g_flag_rpt_mm);
-    else if (strcasecmp("ValuesPages", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_pages);
-    else if (strcasecmp("ValuesBytes", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_bytes);
-    else if (strcasecmp("ValuesPercentage", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_percent);
+    /* "ValuesPages", "ValuesBytes" and "ValuesPercentage" are accepted for
+     * compatibility with the v5 version of the plugin. */
+    else if (strcasecmp("ReportPages", child->key) == 0 ||
+             strcasecmp("ValuesPages", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_pages);
+    else if (strcasecmp("ReportBytes", child->key) == 0 ||
+             strcasecmp("ValuesBytes", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_bytes);
+    else if (strcasecmp("ReportUtilization", child->key) == 0 ||
+             strcasecmp("ValuesPercentage", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_utilization);
     else
       ERROR("%s: Invalid configuration option: \"%s\".", g_plugin_name,
             child->key);
@@ -127,7 +132,7 @@ static void hp_append(metric_family_t *fams, char const *node,
   ssnprintf(page_size_str, sizeof(page_size_str), "%" PRId64, page_size);
   metric_label_set(&m, label_page_size, page_size_str);
 
-  if (g_values_pages && info.surplus >= 0) {
+  if (g_report_pages && info.surplus >= 0) {
     metric_family_metric_append(&fams[FAM_SURPLUS],
                                 (metric_t){
                                     .label = m.label,
@@ -140,7 +145,6 @@ static void hp_append(metric_family_t *fams, char const *node,
     return;
   }
 
-  /* "nr_hugepages" includes surplus pages. */
   struct {
     char const *state;
     int64_t pages;
@@ -150,16 +154,16 @@ static void hp_append(metric_family_t *fams, char const *node,
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(states); i++) {
-    if (g_values_pages) {
+    if (g_report_pages) {
       metric_family_append(&fams[FAM_USAGE], label_state, states[i].state,
                            (value_t){.up_down = states[i].pages}, &m);
     }
-    if (g_values_bytes) {
+    if (g_report_bytes) {
       metric_family_append(&fams[FAM_BYTES], label_state, states[i].state,
                            (value_t){.up_down = states[i].pages * page_size},
                            &m);
     }
-    if (g_values_percent && info.nr > 0) {
+    if (g_report_utilization && info.nr > 0) {
       gauge_t ratio = (gauge_t)states[i].pages / (gauge_t)info.nr;
       metric_family_append(&fams[FAM_UTILIZATION], label_state, states[i].state,
                            (value_t){.gauge = ratio}, &m);
