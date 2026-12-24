@@ -292,13 +292,11 @@ int message_parser_read(parser_job_data_t *parser_job,
     return -1;
   }
   parser_job->messages_completed = 0;
-  bool incomplete_msg_found = false;
   /* Finish incomplete message assembly in this read */
   if (parser_job->message_idx >= 0 &&
       parser_job->messages_storage[parser_job->message_idx].started &&
       !(parser_job->messages_storage[parser_job->message_idx].completed)) {
     INFO(UTIL_NAME ": Found incomplete message from previous read.");
-    incomplete_msg_found = true;
     message_t tmp_message =
         parser_job->messages_storage[parser_job->message_idx];
     int tmp_message_item_idx = parser_job->message_item_idx;
@@ -326,8 +324,12 @@ int message_parser_read(parser_job_data_t *parser_job,
   }
 
   /* Restore initial message buffer size if there's nothing to parse */
+  bool unfinished_msg =
+      parser_job->message_idx >= 0 &&
+      parser_job->messages_storage[parser_job->message_idx].started &&
+      !(parser_job->messages_storage[parser_job->message_idx].completed);
   if (parser_job->messages_completed == 0 &&
-      parser_job->messages_max_len > MSG_STOR_INIT_LEN && !incomplete_msg_found)
+      parser_job->messages_max_len > MSG_STOR_INIT_LEN && !unfinished_msg)
     parser_job->resize_message_buffer(parser_job, MSG_STOR_INIT_LEN);
 
   *messages_storage = parser_job->messages_storage;
