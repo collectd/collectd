@@ -752,6 +752,34 @@ DEF_TEST(string_trim_right) {
   return 0;
 }
 
+DEF_TEST(string_trim_space) {
+  struct {
+    char const *s;
+    bool want_ok;
+    char const *want;
+  } cases[] = {
+      {"foo bar", false, "foo bar"},
+      {"  foo bar  ", true, "foo bar"},
+      {"\tfoo bar\n", true, "foo bar"},
+      {"  \t\n ", true, ""},
+      {"", false, ""},
+      {"foo", false, "foo"},
+      {"foo  ", true, "foo"},
+      {"  foo", true, "foo"},
+  };
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char s[32];
+    sstrncpy(s, cases[i].s, sizeof(s));
+
+    EXPECT_EQ_INT(cases[i].want_ok, string_trim_space(s));
+    EXPECT_EQ_STR(cases[i].want, s);
+  }
+
+  EXPECT_EQ_INT(false, string_trim_space(NULL));
+
+  return 0;
+}
+
 typedef struct {
   char const *root;
   char *paths[16];
@@ -999,6 +1027,7 @@ int main(void) {
   RUN_TEST(string_has_suffix);
   RUN_TEST(string_trim_suffix);
   RUN_TEST(string_trim_right);
+  RUN_TEST(string_trim_space);
   RUN_TEST(walk_directory);
 
   END_TEST;

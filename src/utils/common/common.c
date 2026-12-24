@@ -492,6 +492,41 @@ bool string_trim_right(char *s, char const *cutset) {
   return len != orig_len;
 }
 
+bool string_trim_space(char *s) {
+  if (s == NULL) {
+    return false;
+  }
+
+  size_t len = strlen(s);
+  if (len == 0) {
+    return false;
+  }
+
+  size_t prefix_len = 0;
+  while (prefix_len < len && isspace((int)s[prefix_len])) {
+    prefix_len++;
+  }
+
+  if (prefix_len == len) {
+    s[0] = 0;
+    return true;
+  }
+
+  memmove(s, s + prefix_len, len + 1 - prefix_len);
+  len = len - prefix_len;
+
+  size_t suffix_len = 0;
+  while (suffix_len < len && isspace((int)s[len - (suffix_len + 1)])) {
+    suffix_len++;
+  }
+
+  assert(suffix_len < len);
+  len = len - suffix_len;
+  s[len] = 0;
+
+  return prefix_len != 0 || suffix_len != 0;
+}
+
 int escape_string(char *buffer, size_t buffer_size) {
   char *temp;
   size_t j;

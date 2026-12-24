@@ -206,6 +206,11 @@ bool string_trim_suffix(char *s, char const *suffix);
  * Returns true if any characters were cut and false otherwise. Modifies "s". */
 bool string_trim_right(char *s, char const *cutset);
 
+/* string_trim_space removes all leading and trailing white space from s.
+ * Returns true if any characters were removed and false otherwise. Modifies
+ * "s". */
+bool string_trim_space(char *s);
+
 /*
  * NAME
  *   escape_slashes
