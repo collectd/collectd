@@ -3480,6 +3480,8 @@ note that there are 1000 bytes in a kilobyte, not 1024.
 =item B<Recursive> I<true>|I<false>
 
 Controls whether or not to recurse into subdirectories. Enabled by default.
+At most 256 levels of subdirectories are read. Deeper directories are ignored
+and a warning is logged once per read.
 
 =item B<IncludeHidden> I<true>|I<false>
 
