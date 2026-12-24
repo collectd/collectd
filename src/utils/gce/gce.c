@@ -30,6 +30,11 @@
 
 #include <curl/curl.h>
 
+/* Limits for requests to the metadata server, the timeouts in seconds. */
+#define GCE_MAX_RESPONSE_SIZE (64 * 1024)
+#define GCE_CONNECT_TIMEOUT 5L
+#define GCE_TIMEOUT 10L
+
 #ifndef GCP_METADATA_PREFIX
 #define GCP_METADATA_PREFIX "http://metadata.google.internal/computeMetadata/v1"
 #endif
@@ -82,8 +87,10 @@ static size_t write_callback(void *contents, size_t size, size_t nmemb,
   size_t realsize = size * nmemb;
   blob_t *blob = ud;
 
-  if ((0x7FFFFFF0 < blob->size) || (0x7FFFFFF0 - blob->size < realsize)) {
-    ERROR("utils_gce: write_callback: integer overflow");
+  if (realsize > GCE_MAX_RESPONSE_SIZE - blob->size) {
+    ERROR("utils_gce: write_callback: response exceeds %i bytes, "
+          "aborting transfer.",
+          GCE_MAX_RESPONSE_SIZE);
     return 0;
   }
 
@@ -120,6 +127,8 @@ static char *read_url(char const *url) /* {{{ */
   blob_t blob = {0};
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, GCE_CONNECT_TIMEOUT);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, GCE_TIMEOUT);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &blob);
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -169,6 +178,8 @@ _Bool gce_check(void) /* {{{ */
   blob_t blob = {NULL, 0};
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, GCE_CONNECT_TIMEOUT);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, GCE_TIMEOUT);
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, write_callback);
   curl_easy_setopt(curl, CURLOPT_WRITEHEADER, &blob);
@@ -179,10 +190,9 @@ _Bool gce_check(void) /* {{{ */
   if ((status != CURLE_OK) || (blob.data == NULL) ||
       (strstr(blob.data, "Metadata-Flavor: Google") == NULL)) {
     DEBUG("utils_gce: ... no (%s)",
-          (status != CURLE_OK)
-              ? "curl_easy_perform failed"
-              : (blob.data == NULL) ? "blob.data == NULL"
-                                    : "Metadata-Flavor header not found");
+          (status != CURLE_OK)  ? "curl_easy_perform failed"
+          : (blob.data == NULL) ? "blob.data == NULL"
+                                : "Metadata-Flavor header not found");
     sfree(blob.data);
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
