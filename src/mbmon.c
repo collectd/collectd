@@ -110,6 +110,17 @@ static int mbmon_query_daemon(char *buffer, int buffer_size) {
       continue;
     }
 
+    /* Set a timeout so that a stalled server cannot block us forever. */
+    struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("mbmon plugin: setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+    }
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("mbmon plugin: setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+    }
+
     /* connect to the mbmon daemon */
     if (connect(fd, (struct sockaddr *)ai_ptr->ai_addr, ai_ptr->ai_addrlen)) {
       INFO("mbmon: connect (%s, %s): %s", host, port, STRERRNO);
@@ -138,7 +149,8 @@ static int mbmon_query_daemon(char *buffer, int buffer_size) {
          0) {
     if (status == -1) {
 
-      if ((errno == EAGAIN) || (errno == EINTR))
+      /* EAGAIN means that the receive timeout expired. */
+      if (errno == EINTR)
         continue;
 
       ERROR("mbmon: Error reading from socket: %s", STRERRNO);
