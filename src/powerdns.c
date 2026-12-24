@@ -409,18 +409,17 @@ static int powerdns_get_data_dgram(list_item_t *item, char **ret_buffer) {
 
   do /* while (0) */
   {
+    /* Until the socket is connected, anyone who may write to it can queue a
+     * reply. The mode of the file created by bind() is taken from the socket,
+     * so restrict it to the owner instead of relying on the umask. This is
+     * best effort: not all systems support fchmod() on sockets. */
+    (void)fchmod(sd, 0600);
+
     /* We need to bind to a specific path, because this is a datagram socket
      * and otherwise the daemon cannot answer. */
     status = bind(sd, (struct sockaddr *)&sa_unix, sizeof(sa_unix));
     if (status != 0) {
       SOCK_ERROR("bind", sa_unix.sun_path);
-      break;
-    }
-
-    /* Make the socket writeable by the daemon.. */
-    status = chmod(sa_unix.sun_path, 0666);
-    if (status != 0) {
-      SOCK_ERROR("chmod", sa_unix.sun_path);
       break;
     }
 
@@ -440,6 +439,14 @@ static int powerdns_get_data_dgram(list_item_t *item, char **ret_buffer) {
         connect(sd, (struct sockaddr *)&item->sockaddr, sizeof(item->sockaddr));
     if (status != 0) {
       SOCK_ERROR("connect", sa_unix.sun_path);
+      break;
+    }
+
+    /* Make the socket writeable by the daemon. This must happen after
+     * connect(): a connected socket only accepts datagrams from its peer. */
+    status = chmod(sa_unix.sun_path, 0666);
+    if (status != 0) {
+      SOCK_ERROR("chmod", sa_unix.sun_path);
       break;
     }
 
