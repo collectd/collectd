@@ -707,6 +707,9 @@ plugin_value_list_clone(value_list_t const *vl_orig) /* {{{ */
   if (vl == NULL)
     return NULL;
   memcpy(vl, vl_orig, sizeof(*vl));
+  /* Drop the caller's pointers so a failure below cannot free them. */
+  vl->values = NULL;
+  vl->meta = NULL;
 
   if (vl->host[0] == 0)
     sstrncpy(vl->host, hostname_g, sizeof(vl->host));
@@ -719,7 +722,7 @@ plugin_value_list_clone(value_list_t const *vl_orig) /* {{{ */
   memcpy(vl->values, vl_orig->values,
          vl_orig->values_len * sizeof(*vl->values));
 
-  vl->meta = meta_data_clone(vl->meta);
+  vl->meta = meta_data_clone(vl_orig->meta);
   if ((vl_orig->meta != NULL) && (vl->meta == NULL)) {
     plugin_value_list_free(vl);
     return NULL;
