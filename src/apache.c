@@ -31,6 +31,8 @@
 
 #include <curl/curl.h>
 
+#define APACHE_MAX_RESPONSE_SIZE (4 * 1024 * 1024)
+
 enum server_enum { APACHE = 0, LIGHTTPD };
 
 struct apache_s {
@@ -92,6 +94,13 @@ static size_t apache_curl_callback(void *buf, size_t size, size_t nmemb,
   size_t len = size * nmemb;
   if (len == 0)
     return len;
+
+  if ((st->apache_buffer_fill + len) > APACHE_MAX_RESPONSE_SIZE) {
+    ERROR("apache plugin: server status response exceeds %i bytes, "
+          "aborting transfer.",
+          APACHE_MAX_RESPONSE_SIZE);
+    return 0;
+  }
 
   if ((st->apache_buffer_fill + len) >= st->apache_buffer_size) {
     char *temp = realloc(st->apache_buffer, st->apache_buffer_fill + len + 1);
