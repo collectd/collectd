@@ -101,9 +101,8 @@ static int set_option(notification_t *n, const char *option,
   return 0;
 } /* int set_option */
 
-int handle_putnotif(FILE *fh, char *buffer) {
+static int parse_and_dispatch(FILE *fh, char *buffer, notification_t *n) {
   char *command;
-  notification_t n = {0};
   int status;
 
   if ((fh == NULL) || (buffer == NULL))
@@ -136,7 +135,7 @@ int handle_putnotif(FILE *fh, char *buffer) {
       break;
     }
 
-    status = set_option(&n, key, value);
+    status = set_option(n, key, value);
     if (status != 0) {
       print_to_socket(fh, "-1 Error parsing option `%s'\n", key);
       break;
@@ -144,15 +143,15 @@ int handle_putnotif(FILE *fh, char *buffer) {
   } /* for (i) */
 
   /* Check for required fields and complain if anything is missing. */
-  if ((status == 0) && (n.severity == 0)) {
+  if ((status == 0) && (n->severity == 0)) {
     print_to_socket(fh, "-1 Option `severity' missing.\n");
     status = -1;
   }
-  if ((status == 0) && (n.time == 0)) {
+  if ((status == 0) && (n->time == 0)) {
     print_to_socket(fh, "-1 Option `time' missing.\n");
     status = -1;
   }
-  if ((status == 0) && (strlen(n.message) == 0)) {
+  if ((status == 0) && (strlen(n->message) == 0)) {
     print_to_socket(fh, "-1 No message or message of length 0 given.\n");
     status = -1;
   }
@@ -160,9 +159,20 @@ int handle_putnotif(FILE *fh, char *buffer) {
   /* If status is still zero the notification is fine and we can finally
    * dispatch it. */
   if (status == 0) {
-    plugin_dispatch_notification(&n);
+    plugin_dispatch_notification(n);
     print_to_socket(fh, "0 Success\n");
   }
 
   return 0;
+} /* int parse_and_dispatch */
+
+int handle_putnotif(FILE *fh, char *buffer) {
+  notification_t n = {0};
+  int status = parse_and_dispatch(fh, buffer, &n);
+
+  /* Dispatching does not take ownership of the meta data. */
+  if (n.meta != NULL)
+    plugin_notification_meta_free(n.meta);
+
+  return status;
 } /* int handle_putnotif */
