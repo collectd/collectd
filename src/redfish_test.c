@@ -184,6 +184,19 @@ DEF_TEST(redfish_preconfig) {
   return 0;
 }
 
+/* Cleanup must work if the worker thread was never created, and a second call
+ * must not free anything again. */
+DEF_TEST(cleanup_without_init) {
+  EXPECT_EQ_INT(0, redfish_preconfig());
+
+  EXPECT_EQ_INT(0, redfish_cleanup());
+  OK(ctx.services == NULL);
+  OK(ctx.queries == NULL);
+  EXPECT_EQ_INT(0, redfish_cleanup());
+
+  return 0;
+}
+
 /* Testing correct input of properties from conf file */
 DEF_TEST(config_property) {
   redfish_resource_t *resource = calloc(1, sizeof(*resource));
@@ -603,6 +616,7 @@ int main(void) {
   RUN_TEST(read_queries);
   RUN_TEST(convert_val);
   RUN_TEST(redfish_preconfig);
+  RUN_TEST(cleanup_without_init);
   RUN_TEST(config_property);
   RUN_TEST(config_resource);
   RUN_TEST(config_query);
