@@ -257,6 +257,8 @@ static void get_via_generic_iokit(double *ret_capacity_full, /* {{{ */
     status = IORegistryEntryCreateCFProperties(
         io_obj, (CFMutableDictionaryRef *)&bat_root_dict, kCFAllocatorDefault,
         kNilOptions);
+    /* The properties are a copy, the object itself is not needed anymore. */
+    IOObjectRelease(io_obj);
     if (status != kIOReturnSuccess) {
       DEBUG("IORegistryEntryCreateCFProperties failed.");
       continue;
@@ -336,7 +338,7 @@ static int battery_read(void) /* {{{ */
 
   return 0;
 } /* }}} int battery_read */
-  /* #endif HAVE_IOKIT_IOKITLIB_H || HAVE_IOKIT_PS_IOPOWERSOURCES_H */
+/* #endif HAVE_IOKIT_IOKITLIB_H || HAVE_IOKIT_PS_IOPOWERSOURCES_H */
 
 #elif KERNEL_LINUX
 /* Reads a file which contains only a number (and optionally a trailing

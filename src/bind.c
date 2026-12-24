@@ -438,6 +438,7 @@ static int bind_xml_read_timestamp(const char *xpath_expression, /* {{{ */
   time_t t = timegm(&tm);
   if (t == ((time_t)-1)) {
     ERROR("bind plugin: timegm() failed: %s", STRERRNO);
+    xmlXPathFreeObject(xpathObj);
     return -1;
   }
   *ret_value = t;
@@ -445,6 +446,7 @@ static int bind_xml_read_timestamp(const char *xpath_expression, /* {{{ */
   time_t t = mktime(&tm);
   if (t == ((time_t)-1)) {
     ERROR("bind plugin: mktime() failed: %s", STRERRNO);
+    xmlXPathFreeObject(xpathObj);
     return -1;
   }
   /* mktime assumes that tm is local time. Luckily, it also sets timezone to
