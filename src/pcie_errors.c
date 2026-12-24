@@ -48,6 +48,11 @@
 
 #define PCIE_ECAP_OFFSET 0x100 /* ECAP always begin at offset 0x100 */
 
+/* Upper bounds for the number of entries in the capability lists, so that a
+ * cyclic list cannot loop forever. The same limits as in the Linux kernel. */
+#define PCIE_CAP_MAX 48
+#define PCIE_ECAP_MAX ((4096 - PCIE_ECAP_OFFSET) / 8)
+
 typedef struct pcie_config_s {
   bool use_sysfs;
   bool notif_masked;
@@ -496,7 +501,7 @@ static void pcie_dispatch_uncorrectable_errors(pcie_device_t *dev,
 static int pcie_find_cap_exp(pcie_device_t *dev) {
   int pos = pcie_read8(dev, PCI_CAPABILITY_LIST) & ~3;
 
-  while (pos) {
+  for (int i = 0; pos && i < PCIE_CAP_MAX; i++) {
     uint8_t id = pcie_read8(dev, pos + PCI_CAP_LIST_ID);
 
     if (id == 0xff)
@@ -528,7 +533,8 @@ static int pcie_find_ecap_aer(pcie_device_t *dev) {
   if (id == PCI_EXT_CAP_ID_ERR)
     return pos;
 
-  while (next) {
+  /* The first entry has been checked above. */
+  for (int i = 1; next && i < PCIE_ECAP_MAX; i++) {
     if (next <= PCIE_ECAP_OFFSET)
       break;
 
@@ -556,11 +562,10 @@ static void pcie_check_dev_status(pcie_device_t *dev, int pos) {
   /* Report errors found in Device Status register */
   for (int i = 0; i < pcie_base_errors_num; i++) {
     const pcie_error_t *err = pcie_base_errors + i;
-    const char *type_instance = (err->mask == PCI_EXP_DEVSTA_FED)
-                                    ? PCIE_SEV_FATAL
-                                    : (err->mask == PCI_EXP_DEVSTA_CED)
-                                          ? PCIE_SEV_CE
-                                          : PCIE_SEV_NOFATAL;
+    const char *type_instance =
+        (err->mask == PCI_EXP_DEVSTA_FED)   ? PCIE_SEV_FATAL
+        : (err->mask == PCI_EXP_DEVSTA_CED) ? PCIE_SEV_CE
+                                            : PCIE_SEV_NOFATAL;
     int severity =
         (err->mask == PCI_EXP_DEVSTA_FED) ? NOTIF_FAILURE : NOTIF_WARNING;
     notification_t n = {.severity = severity,
