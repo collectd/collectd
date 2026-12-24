@@ -60,7 +60,7 @@ DEF_TEST(conn_append_all) {
   conn_reset_port_entry();
 
   uint8_t established = 0;
-  for (int i = 1; i <= TCP_STATE_MAX; i++) {
+  for (int i = TCP_STATE_MIN; i <= TCP_STATE_MAX; i++) {
     if (strcmp(tcp_state[i], "established") == 0)
       established = (uint8_t)i;
   }
@@ -77,7 +77,7 @@ DEF_TEST(conn_append_all) {
   conn_append_all(&fam);
 
   /* summary, local port 22, remote port 443 */
-  EXPECT_EQ_INT(3 * TCP_STATE_MAX, (int)fam.metric.num);
+  EXPECT_EQ_INT(3 * (TCP_STATE_MAX - TCP_STATE_MIN + 1), (int)fam.metric.num);
   for (size_t i = 0; i < fam.metric.num; i++) {
     EXPECT_EQ_STR("tcp",
                   metric_label_get(fam.metric.ptr + i, "network.transport"));

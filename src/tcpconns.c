@@ -288,7 +288,7 @@ static void conn_append_states(metric_family_t *fam, uint32_t const *count,
     metric_label_set(&m, port_label, buffer);
   }
 
-  for (int i = 1; i <= TCP_STATE_MAX; i++) {
+  for (int i = TCP_STATE_MIN; i <= TCP_STATE_MAX; i++) {
     metric_family_append(fam, "network.connection.state", tcp_state[i],
                          (value_t){.up_down = count[i]}, &m);
   }
