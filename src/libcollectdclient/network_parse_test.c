@@ -488,6 +488,67 @@ static int test_decrypt_aes256(void) {
 }
 #endif
 
+#if HAVE_GCRYPT_H
+static int round_trip_writes;
+
+static int round_trip_writer(lcc_value_list_t const *vl) {
+  if ((strcmp(vl->identifier.host, "example.com") == 0) &&
+      (vl->values_len == 1) && (vl->values[0].gauge == 42.0))
+    round_trip_writes++;
+  return 0;
+}
+
+static char const *round_trip_password(char const *username) {
+  return (strcmp(username, "alice") == 0) ? "secret" : NULL;
+}
+
+/* Parses a packet created by lcc_network_buffer_*(). */
+static int test_round_trip(lcc_security_level_t level) {
+  lcc_value_list_t vl = {
+      .values = &(value_t){.gauge = 42.0},
+      .values_types = &(int){LCC_TYPE_GAUGE},
+      .values_len = 1,
+      .time = 1500000000.0,
+      .interval = 10.0,
+      .identifier = {.host = "example.com", .plugin = "test", .type = "gauge"},
+  };
+
+  lcc_network_buffer_t *nb = lcc_network_buffer_create(0);
+  if (nb == NULL) {
+    fprintf(stderr, "lcc_network_buffer_create() failed\n");
+    return -1;
+  }
+
+  uint8_t packet[LCC_NETWORK_BUFFER_SIZE_DEFAULT];
+  size_t packet_size = sizeof(packet);
+  if (lcc_network_buffer_set_security_level(nb, level, "alice", "secret") ||
+      lcc_network_buffer_add_value(nb, &vl) ||
+      lcc_network_buffer_finalize(nb) ||
+      lcc_network_buffer_get(nb, packet, &packet_size)) {
+    fprintf(stderr, "test_round_trip(%d): creating the packet failed\n",
+            (int)level);
+    lcc_network_buffer_destroy(nb);
+    return -1;
+  }
+  lcc_network_buffer_destroy(nb);
+
+  round_trip_writes = 0;
+  int status = lcc_network_parse(packet, packet_size,
+                                 (lcc_network_parse_options_t){
+                                     .writer = round_trip_writer,
+                                     .password_lookup = round_trip_password,
+                                     .security_level = level,
+                                 });
+  if ((status != 0) || (round_trip_writes != 1)) {
+    fprintf(stderr, "test_round_trip(%d) = %d with %d values, want 0 with 1\n",
+            (int)level, status, round_trip_writes);
+    return -1;
+  }
+
+  return 0;
+}
+#endif
+
 int main(void) {
   int ret = 0;
 
@@ -510,6 +571,12 @@ int main(void) {
     ret = status;
   }
   if ((status = test_decrypt_aes256())) {
+    ret = status;
+  }
+  if ((status = test_round_trip(SIGN))) {
+    ret = status;
+  }
+  if ((status = test_round_trip(ENCRYPT))) {
     ret = status;
   }
 #endif
