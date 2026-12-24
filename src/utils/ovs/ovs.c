@@ -638,7 +638,7 @@ static int ovs_db_json_data_process(ovs_db_t *pdb, const char *data,
   if ((sjson = calloc(1, len + 1)) == NULL)
     return -1;
 
-  sstrncpy(sjson, data, len + 1);
+  memcpy(sjson, data, len);
   OVS_DEBUG("[len=%" PRIsz "] %s", len, sjson);
 
   /* parse json data */
