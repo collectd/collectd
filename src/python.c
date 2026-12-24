@@ -361,12 +361,10 @@ void cpy_log_exception(const char *context) {
     line = PyList_GET_ITEM(list, i); /* Borrowed reference. */
     Py_INCREF(line);
 
+    /* "msg" points into "line", so copy it before releasing "line". */
     msg = cpy_unicode_or_bytes_to_string(&line);
+    cpy = (msg != NULL) ? strdup(msg) : NULL;
     Py_DECREF(line);
-    if (msg == NULL)
-      continue;
-
-    cpy = strdup(msg);
     if (cpy == NULL)
       continue;
 
@@ -698,11 +696,12 @@ static PyObject *cpy_get_dataset(PyObject *self, PyObject *args) {
   if (PyArg_ParseTuple(args, "et", NULL, &name) == 0)
     return NULL;
   ds = plugin_get_ds(name);
-  PyMem_Free(name);
   if (ds == NULL) {
     PyErr_Format(PyExc_TypeError, "Dataset %s not found", name);
+    PyMem_Free(name);
     return NULL;
   }
+  PyMem_Free(name);
   list = PyList_New(ds->ds_num); /* New reference. */
   for (size_t i = 0; i < ds->ds_num; ++i) {
     tuple = PyTuple_New(4);
@@ -941,12 +940,13 @@ static PyObject *cpy_unregister_generic(cpy_callback_t **list_head,
     if (strcmp(name, tmp->name) == 0)
       break;
 
-  Py_DECREF(arg);
   if (tmp == NULL) {
     PyErr_Format(PyExc_RuntimeError, "Unable to unregister %s callback '%s'.",
                  desc, name);
+    Py_DECREF(arg);
     return NULL;
   }
+  Py_DECREF(arg);
   /* Yes, this is actually safe. To call this function the caller has to
    * hold the GIL. Well, safe as long as there is only one GIL anyway ... */
   if (prev == NULL)

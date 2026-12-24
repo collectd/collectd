@@ -101,12 +101,15 @@ struct redfish_ctx_s {
   llist_t *services;
   c_avl_tree_t *queries;
   pthread_t worker_thread;
+  bool worker_thread_running;
   redfish_job_list_t jobs;
 };
 typedef struct redfish_ctx_s redfish_ctx_t;
 
 /* Globals */
 static redfish_ctx_t ctx;
+/* Protects ctx.jobs */
+static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int redfish_cleanup(void);
 static int redfish_validate_config(void);
@@ -209,7 +212,10 @@ static int redfish_init(void) {
     ERROR(PLUGIN_NAME ": Creation of thread failed");
     return ret;
   }
+  ctx.worker_thread_running = true;
 
+  /* The services are not freed if something fails below. redfish_cleanup(),
+   * which is also called after a failed init, takes care of that. */
   for (llentry_t *le = llist_head(ctx.services); le != NULL; le = le->next) {
     redfish_service_t *service = (redfish_service_t *)le->value;
     /* Ignore redfish version */
@@ -234,7 +240,7 @@ static int redfish_init(void) {
     service->query_ptrs = llist_create();
     if (service->query_ptrs == NULL) {
       ERROR(PLUGIN_NAME ": Failed to allocate memory for service query list");
-      goto error;
+      return -ENOMEM;
     }
 
     /* Preparing query pointers list for every service */
@@ -243,7 +249,7 @@ static int redfish_init(void) {
       if (c_avl_get(ctx.queries, (void *)service->queries[i], (void *)&ptr) !=
           0) {
         ERROR(PLUGIN_NAME ": Cannot find a service query in a context");
-        goto error;
+        return -ENOMEM;
       }
 
       llentry_t *entry = llentry_create(ptr->name, ptr);
@@ -251,21 +257,12 @@ static int redfish_init(void) {
         llist_append(service->query_ptrs, entry);
       else {
         ERROR(PLUGIN_NAME ": Failed to allocate memory for a query list entry");
-        goto error;
+        return -ENOMEM;
       }
     }
   }
 
   return 0;
-
-error:
-  /* Freeing libredfish resources & llists */
-  for (llentry_t *le = llist_head(ctx.services); le != NULL; le = le->next) {
-    redfish_service_t *service = (redfish_service_t *)le->value;
-
-    redfish_service_destroy(service);
-  }
-  return -ENOMEM;
 }
 
 static int redfish_preconfig(void) {
@@ -867,16 +864,26 @@ static void *redfish_worker_thread(void __attribute__((unused)) * args) {
   for (;;) {
     usleep(10);
 
-    if (DEQ_IS_EMPTY(ctx.jobs))
-      continue;
-
+    /* The thread must not be cancelled while it holds the lock or owns a job
+     * which is not in the queue. */
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
 
+    pthread_mutex_lock(&jobs_lock);
     redfish_job_t *job = DEQ_HEAD(ctx.jobs);
-    getPayloadByPathAsync(job->service_query->service->redfish,
-                          job->service_query->query->endpoint, NULL,
-                          redfish_process_payload, job);
-    DEQ_REMOVE_HEAD(ctx.jobs);
+    if (job != NULL)
+      DEQ_REMOVE_HEAD(ctx.jobs);
+    pthread_mutex_unlock(&jobs_lock);
+
+    /* On success redfish_process_payload() owns the job and may already have
+     * freed it. If the request could not be started, it is never called. */
+    if (job != NULL &&
+        !getPayloadByPathAsync(job->service_query->service->redfish,
+                               job->service_query->query->endpoint, NULL,
+                               redfish_process_payload, job)) {
+      WARNING(PLUGIN_NAME ": Failed to start query for service name \"%s\"",
+              job->service_query->service->name);
+      redfish_job_destroy(job);
+    }
 
     pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
   }
@@ -913,7 +920,9 @@ static int redfish_read(__attribute__((unused)) user_data_t *ud) {
       serv_res->service = service;
       job->service_query = serv_res;
 
+      pthread_mutex_lock(&jobs_lock);
       DEQ_INSERT_TAIL(ctx.jobs, job);
+      pthread_mutex_unlock(&jobs_lock);
     }
   }
   return 0;
@@ -921,19 +930,25 @@ static int redfish_read(__attribute__((unused)) user_data_t *ud) {
 
 static int redfish_cleanup(void) {
   INFO(PLUGIN_NAME ": Cleaning up");
-  /* Shutting down a worker thread */
-  if (pthread_cancel(ctx.worker_thread) != 0)
-    ERROR(PLUGIN_NAME ": Failed to cancel the worker thread");
+  /* Shutting down a worker thread, if init got far enough to create it */
+  if (ctx.worker_thread_running) {
+    if (pthread_cancel(ctx.worker_thread) != 0)
+      ERROR(PLUGIN_NAME ": Failed to cancel the worker thread");
 
-  if (pthread_join(ctx.worker_thread, NULL) != 0)
-    ERROR(PLUGIN_NAME ": Failed to join the worker thread");
+    if (pthread_join(ctx.worker_thread, NULL) != 0)
+      ERROR(PLUGIN_NAME ": Failed to join the worker thread");
+
+    ctx.worker_thread_running = false;
+  }
 
   /* Cleaning worker's queue */
+  pthread_mutex_lock(&jobs_lock);
   while (!DEQ_IS_EMPTY(ctx.jobs)) {
     redfish_job_t *job = DEQ_HEAD(ctx.jobs);
     DEQ_REMOVE_HEAD(ctx.jobs);
     redfish_job_destroy(job);
   }
+  pthread_mutex_unlock(&jobs_lock);
 
   for (llentry_t *le = llist_head(ctx.services); le; le = le->next) {
     redfish_service_t *service = (redfish_service_t *)le->value;
@@ -941,6 +956,7 @@ static int redfish_cleanup(void) {
     redfish_service_destroy(service);
   }
   llist_destroy(ctx.services);
+  ctx.services = NULL;
 
   c_avl_iterator_t *i = c_avl_get_iterator(ctx.queries);
 
@@ -972,6 +988,7 @@ static int redfish_cleanup(void) {
 
   c_avl_iterator_destroy(i);
   c_avl_destroy(ctx.queries);
+  ctx.queries = NULL;
 
   return 0;
 }
