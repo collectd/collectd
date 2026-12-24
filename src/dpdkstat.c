@@ -480,6 +480,7 @@ static int dpdk_stats_read(user_data_t *ud) {
     dpdk_stats_reinit_helper();
   } else if (result == -ENODEV) {
     dpdk_helper_shutdown(g_hc);
+    g_hc = NULL;
   } else if (result == 0) {
     dpdk_stats_counters_dispatch(g_hc);
   }

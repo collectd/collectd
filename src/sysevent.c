@@ -1126,14 +1126,21 @@ static int sysevent_shutdown(void) /* {{{ */
   }
 
   free(listen_ip);
+  listen_ip = NULL;
   free(listen_port);
+  listen_port = NULL;
 
-  for (int i = 0; i < buffer_length; i++) {
-    free(ring.buffer[i]);
+  /* ring.buffer is NULL if its allocation failed or init never ran */
+  if (ring.buffer != NULL) {
+    for (int i = 0; i < buffer_length; i++) {
+      free(ring.buffer[i]);
+    }
   }
 
   free(ring.buffer);
+  ring.buffer = NULL;
   free(ring.timestamp);
+  ring.timestamp = NULL;
 
   if (status != 0)
     return status;
