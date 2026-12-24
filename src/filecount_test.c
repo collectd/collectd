@@ -194,12 +194,55 @@ DEF_TEST(read_dir_recursive) {
   return 0;
 }
 
+DEF_TEST(read_dir_depth_limit) {
+  char root[] = "/tmp/collectd_filecount.XXXXXX";
+  CHECK_NOT_NULL(mkdtemp(root));
+
+  // one file in the deepest directory which is read and one below it
+  char path[PATH_MAX];
+  sstrncpy(path, root, sizeof(path));
+  size_t len = strlen(path);
+  for (int i = 1; i <= FC_MAX_DEPTH + 1; i++) {
+    ssnprintf(path + len, sizeof(path) - len, "/d");
+    len += strlen("/d");
+    CHECK_ZERO(mkdir(path, 0700));
+    if (i >= FC_MAX_DEPTH)
+      CHECK_ZERO(write_file(path, "f"));
+  }
+
+  fc_directory_conf_t dir = {.path = root, .options = FC_RECURSIVE};
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  CHECK_ZERO(fc_read_dir(&dir, fams));
+  EXPECT_EQ_INT(1, (int)dir.files_num);
+  OK(dir.depth_exceeded);
+
+  for (size_t j = 0; j < FAM_MAX; j++)
+    metric_family_metric_reset(&fams[j]);
+
+  for (int i = FC_MAX_DEPTH + 1; i >= 1; i--) {
+    if (i >= FC_MAX_DEPTH) {
+      char file[PATH_MAX];
+      ssnprintf(file, sizeof(file), "%s/f", path);
+      CHECK_ZERO(unlink(file));
+    }
+    CHECK_ZERO(rmdir(path));
+    len -= strlen("/d");
+    path[len] = '\0';
+  }
+  CHECK_ZERO(rmdir(root));
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(append_dir_default);
   RUN_TEST(append_dir_labels);
   RUN_TEST(config_dir_rejects_duplicate_label);
   RUN_TEST(config_fails_on_invalid_option);
   RUN_TEST(read_dir_recursive);
+  RUN_TEST(read_dir_depth_limit);
 
   END_TEST;
 }
