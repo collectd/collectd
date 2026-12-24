@@ -36,6 +36,10 @@
 #define FC_HIDDEN 2
 #define FC_REGULAR 4
 
+/* How many levels below the configured directory are read. Limits the stack
+ * used by the recursion. */
+#define FC_MAX_DEPTH 256
+
 enum {
   FAM_COUNT,
   FAM_SIZE,
@@ -79,6 +83,8 @@ struct fc_directory_conf_s {
 
   /* Helper for the recursive functions */
   time_t now;
+  int depth;
+  bool depth_exceeded;
 };
 typedef struct fc_directory_conf_s fc_directory_conf_t;
 
@@ -397,10 +403,6 @@ static int fc_init(void) {
 static unsigned int fc_walk_opts(fc_directory_conf_t const *dir) {
   unsigned int opts = 0;
 
-  if (dir->options & FC_RECURSIVE) {
-    opts |= WALK_DIR_RECURSIVELY;
-  }
-
   if (dir->options & FC_HIDDEN) {
     opts |= WALK_DIR_INCLUDE_HIDDEN;
   }
@@ -417,12 +419,38 @@ static int fc_read_dir_callback(const char *dirname, const char *filename,
   if (dir == NULL)
     return -1;
 
-  snprintf(abs_path, sizeof(abs_path), "%s/%s", dirname, filename);
+  int status = snprintf(abs_path, sizeof(abs_path), "%s/%s", dirname, filename);
+  if ((status < 0) || ((size_t)status >= sizeof(abs_path))) {
+    /* Walking a truncated path could visit a parent directory again. */
+    ERROR("filecount plugin: Path of \"%s\" in \"%s\" is too long.", filename,
+          dirname);
+    return -1;
+  }
 
-  int status = lstat(abs_path, &statbuf);
+  status = lstat(abs_path, &statbuf);
   if (status != 0) {
     ERROR("filecount plugin: stat (%s) failed.", abs_path);
     return -1;
+  }
+
+  /* The recursion is done here rather than with WALK_DIR_RECURSIVELY, so that
+   * its depth can be limited. */
+  if (S_ISDIR(statbuf.st_mode) && (dir->options & FC_RECURSIVE)) {
+    if (dir->depth >= FC_MAX_DEPTH) {
+      if (!dir->depth_exceeded)
+        WARNING("filecount plugin: \"%s\" has directories more than %d levels "
+                "deep. These are ignored.",
+                dir->path, FC_MAX_DEPTH);
+      dir->depth_exceeded = true;
+      return 0;
+    }
+
+    dir->depth++;
+    status =
+        walk_directory(abs_path, fc_read_dir_callback, dir, fc_walk_opts(dir));
+    dir->depth--;
+    /* The directory vanished. */
+    return (status == ENOENT) ? 0 : status;
   }
 
   if ((dir->options & FC_REGULAR) && !S_ISREG(statbuf.st_mode)) {
@@ -478,6 +506,8 @@ static int fc_read_dir_callback(const char *dirname, const char *filename,
 static int fc_read_dir(fc_directory_conf_t *dir, metric_family_t *fams) {
   dir->files_num = 0;
   dir->files_size = 0;
+  dir->depth = 0;
+  dir->depth_exceeded = false;
 
   if (dir->mtime != 0)
     dir->now = time(NULL);
