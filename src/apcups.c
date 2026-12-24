@@ -139,6 +139,15 @@ static int net_open(char const *node, char const *service) {
     return -1;
   }
 
+  /* Set a timeout so that a stalled server cannot block us forever. */
+  struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+  if (setsockopt(sd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+    WARNING("apcups plugin: setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+  }
+  if (setsockopt(sd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+    WARNING("apcups plugin: setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+  }
+
   status = connect(sd, ai_list->ai_addr, ai_list->ai_addrlen);
 
   freeaddrinfo(ai_return);
@@ -155,6 +164,26 @@ static int net_open(char const *node, char const *service) {
   return sd;
 } /* int net_open */
 
+/* Like sread(), but a receive timeout (EAGAIN) is an error. */
+static int net_read(int fd, void *buf, size_t count) {
+  char *ptr = buf;
+
+  while (count > 0) {
+    ssize_t status = read(fd, ptr, count);
+
+    if ((status < 0) && (errno == EINTR))
+      continue;
+
+    if (status <= 0)
+      return -1;
+
+    ptr += status;
+    count -= (size_t)status;
+  }
+
+  return 0;
+} /* int net_read */
+
 /*
  * Receive a message from the other end. Each message consists of
  * two packets. The first is a header that contains the size
@@ -168,7 +197,7 @@ static int net_recv(int *sockfd, char *buf, int buflen) {
   uint16_t packet_size;
 
   /* get data size -- in short */
-  if (sread(*sockfd, (void *)&packet_size, sizeof(packet_size)) != 0) {
+  if (net_read(*sockfd, (void *)&packet_size, sizeof(packet_size)) != 0) {
     close(*sockfd);
     *sockfd = -1;
     return -1;
@@ -188,7 +217,7 @@ static int net_recv(int *sockfd, char *buf, int buflen) {
     return 0;
 
   /* now read the actual data */
-  if (sread(*sockfd, (void *)buf, packet_size) != 0) {
+  if (net_read(*sockfd, (void *)buf, packet_size) != 0) {
     close(*sockfd);
     *sockfd = -1;
     return -1;
@@ -236,8 +265,7 @@ static int apc_query_server(char const *node, char const *service,
   char recvline[1024];
   char *tokptr;
   char *toksaveptr;
-  int try
-    = 0;
+  int try = 0;
   int status;
 
 #if APCMAIN
@@ -262,8 +290,7 @@ static int apc_query_server(char const *node, char const *service,
       /* net_send closes the socket on error. */
       assert(global_sockfd < 0);
       if (try == 0) {
-        try
-          ++;
+        try++;
         count_retries++;
         continue;
       }
