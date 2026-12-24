@@ -138,6 +138,9 @@ def decode_network_packet(buf):
     while off < blen:
         ptype, plen = header.unpack_from(buf, off)
 
+        if plen < header.size:
+            raise ValueError("Packet shorter than its header")
+
         if plen > blen - off:
             raise ValueError("Packet longer than amount of data in buffer")
 
