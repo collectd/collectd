@@ -684,9 +684,8 @@ static int cdbi_connect_database(cdbi_database_t *db) /* {{{ */
       if (status != 0) {
         char errbuf[1024];
         ERROR("dbi plugin: cdbi_connect_database (%s): "
-              "dbi_conn_set_option (\"%s\", \"%s\") failed: %s.",
+              "dbi_conn_set_option (\"%s\") failed: %s.",
               db->name, db->driver_options[i].key,
-              db->driver_options[i].value.string,
               cdbi_strerror(connection, errbuf, sizeof(errbuf)));
       }
     }
