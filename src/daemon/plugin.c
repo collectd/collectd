@@ -2191,7 +2191,9 @@ EXPORT int plugin_dispatch_notification(const notification_t *notif) {
   return 0;
 } /* int plugin_dispatch_notification */
 
-static void plugin_log_string(int level, char const *msg) {
+static void plugin_log_string(int level, char *msg) {
+  sanitize_log_message(msg);
+
   if (list_log == NULL) {
     fprintf(stderr, "%s\n", msg);
     return;

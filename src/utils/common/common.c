@@ -585,6 +585,18 @@ size_t strstripnewline(char *buffer) {
   return buffer_len;
 } /* size_t strstripnewline */
 
+void sanitize_log_message(char *msg) {
+  if (msg == NULL)
+    return;
+
+  size_t len = strstripnewline(msg);
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)msg[i];
+    if (((c < 0x20) && (c != '\t')) || (c == 0x7F))
+      msg[i] = ' ';
+  }
+} /* void sanitize_log_message */
+
 int escape_slashes(char *buffer, size_t buffer_size) {
   size_t buffer_len;
 
