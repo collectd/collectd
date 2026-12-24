@@ -30,7 +30,7 @@
 
 #include "collectd.h"
 
-#include "plugin.h"              /* plugin_register_*, plugin_dispatch_values */
+#include "plugin.h" /* plugin_register_*, plugin_dispatch_metric_family */
 #include "utils/common/common.h" /* auxiliary functions */
 
 static const char g_plugin_name[] = "hugepages";
@@ -38,24 +38,59 @@ static const char g_plugin_name[] = "hugepages";
 static bool g_flag_rpt_numa = true;
 static bool g_flag_rpt_mm = true;
 
-static bool g_values_pages = true;
-static bool g_values_bytes;
-static bool g_values_percent;
+static bool g_report_pages = true;
+static bool g_report_bytes;
+static bool g_report_utilization;
 
-#define HP_HAVE_NR 0x01
-#define HP_HAVE_SURPLUS 0x02
-#define HP_HAVE_FREE 0x04
-#define HP_HAVE_ALL 0x07
+static char const *const label_node = "system.memory.linux.numa.node";
+static char const *const label_page_size =
+    "system.memory.linux.hugepages.page_size";
+static char const *const label_state = "system.memory.linux.hugepages.state";
 
+enum {
+  FAM_USAGE,
+  FAM_SURPLUS,
+  FAM_BYTES,
+  FAM_UTILIZATION,
+  FAM_MAX,
+};
+
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_USAGE] =
+        {
+            .name = "system.memory.linux.hugepages.usage",
+            .help = "Number of hugepages in use by state.",
+            .unit = "{page}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_SURPLUS] =
+        {
+            .name = "system.memory.linux.hugepages.surplus",
+            .help = "Number of surplus hugepages.",
+            .unit = "{page}",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_BYTES] =
+        {
+            .name = "system.memory.linux.hugepages.memory.usage",
+            .help = "Memory in hugepages by state.",
+            .unit = "By",
+            .type = METRIC_TYPE_UP_DOWN,
+        },
+    [FAM_UTILIZATION] =
+        {
+            .name = "system.memory.linux.hugepages.utilization",
+            .help = "Fraction of hugepages in use by state.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+};
+
+/* Page counts of one "hugepages-<size>kB" directory; -1 means unavailable. */
 struct entry_info {
-  char *d_name;
-  const char *node;
-  size_t page_size_kb;
-
-  gauge_t nr;
-  gauge_t surplus;
-  gauge_t free;
-  uint8_t flags;
+  int64_t nr;
+  int64_t surplus;
+  int64_t free;
 };
 
 static int hp_config(oconfig_item_t *ci) {
@@ -65,12 +100,17 @@ static int hp_config(oconfig_item_t *ci) {
       cf_util_get_boolean(child, &g_flag_rpt_numa);
     else if (strcasecmp("ReportRootHP", child->key) == 0)
       cf_util_get_boolean(child, &g_flag_rpt_mm);
-    else if (strcasecmp("ValuesPages", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_pages);
-    else if (strcasecmp("ValuesBytes", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_bytes);
-    else if (strcasecmp("ValuesPercentage", child->key) == 0)
-      cf_util_get_boolean(child, &g_values_percent);
+    /* "ValuesPages", "ValuesBytes" and "ValuesPercentage" are accepted for
+     * compatibility with the v5 version of the plugin. */
+    else if (strcasecmp("ReportPages", child->key) == 0 ||
+             strcasecmp("ValuesPages", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_pages);
+    else if (strcasecmp("ReportBytes", child->key) == 0 ||
+             strcasecmp("ValuesBytes", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_bytes);
+    else if (strcasecmp("ReportUtilization", child->key) == 0 ||
+             strcasecmp("ValuesPercentage", child->key) == 0)
+      cf_util_get_boolean(child, &g_report_utilization);
     else
       ERROR("%s: Invalid configuration option: \"%s\".", g_plugin_name,
             child->key);
@@ -79,61 +119,78 @@ static int hp_config(oconfig_item_t *ci) {
   return 0;
 }
 
-static void submit_hp(const struct entry_info *info) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.gauge = NAN};
-  vl.values_len = 1;
-
-  sstrncpy(vl.plugin, g_plugin_name, sizeof(vl.plugin));
-  if (info->node) {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%s-%zuKb",
-             info->node, info->page_size_kb);
-  } else {
-    snprintf(vl.plugin_instance, sizeof(vl.plugin_instance), "%zuKb",
-             info->page_size_kb);
+/* hp_append adds the metrics for one page size to "fams". "node" is the NUMA
+ * node number, or NULL for the system-wide counters. */
+static void hp_append(metric_family_t *fams, char const *node,
+                      int64_t page_size, struct entry_info info) {
+  metric_t m = {0};
+  if (node != NULL) {
+    metric_label_set(&m, label_node, node);
   }
 
-  /* ensure all metrics have the same timestamp */
-  vl.time = cdtime();
+  char page_size_str[32];
+  ssnprintf(page_size_str, sizeof(page_size_str), "%" PRId64, page_size);
+  metric_label_set(&m, label_page_size, page_size_str);
 
-  gauge_t free = info->free;
-  gauge_t used = (info->nr + info->surplus) - info->free;
+  if (g_report_pages && info.surplus >= 0) {
+    metric_family_metric_append(&fams[FAM_SURPLUS],
+                                (metric_t){
+                                    .label = m.label,
+                                    .value.up_down = info.surplus,
+                                });
+  }
 
-  if (g_values_pages) {
-    sstrncpy(vl.type, "vmpage_number", sizeof(vl.type));
-    plugin_dispatch_multivalue(&vl, /* store_percentage = */ false,
-                               DS_TYPE_GAUGE, "free", free, "used", used, NULL);
+  if (info.nr < 0 || info.free < 0) {
+    metric_reset(&m);
+    return;
   }
-  if (g_values_bytes) {
-    gauge_t page_size = (gauge_t)(1024 * info->page_size_kb);
-    sstrncpy(vl.type, "memory", sizeof(vl.type));
-    plugin_dispatch_multivalue(&vl, /* store_percentage = */ false,
-                               DS_TYPE_GAUGE, "free", free * page_size, "used",
-                               used * page_size, NULL);
+
+  struct {
+    char const *state;
+    int64_t pages;
+  } states[] = {
+      {"used", info.nr - info.free},
+      {"free", info.free},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(states); i++) {
+    if (g_report_pages) {
+      metric_family_append(&fams[FAM_USAGE], label_state, states[i].state,
+                           (value_t){.up_down = states[i].pages}, &m);
+    }
+    if (g_report_bytes) {
+      metric_family_append(&fams[FAM_BYTES], label_state, states[i].state,
+                           (value_t){.up_down = states[i].pages * page_size},
+                           &m);
+    }
+    if (g_report_utilization && info.nr > 0) {
+      gauge_t ratio = (gauge_t)states[i].pages / (gauge_t)info.nr;
+      metric_family_append(&fams[FAM_UTILIZATION], label_state, states[i].state,
+                           (value_t){.gauge = ratio}, &m);
+    }
   }
-  if (g_values_percent) {
-    sstrncpy(vl.type, "percent", sizeof(vl.type));
-    plugin_dispatch_multivalue(&vl, /* store_percentage = */ true,
-                               DS_TYPE_GAUGE, "free", free, "used", used, NULL);
-  }
+
+  metric_reset(&m);
 }
 
 static int read_hugepage_entry(const char *path, const char *entry,
                                void *e_info) {
-  char path2[PATH_MAX];
   struct entry_info *info = e_info;
-  double value;
 
-  /**
-   * Since demote is a write-only file, do not attempt to open it.
-   * https://docs.kernel.org/admin-guide/mm/hugetlbpage.html
-   */
-  if (strcmp(entry, "demote") == 0) {
-    return -1;
+  /* Only open the files we need; some others, e.g. "demote", are write-only. */
+  int64_t *value = NULL;
+  if (strcmp(entry, "nr_hugepages") == 0) {
+    value = &info->nr;
+  } else if (strcmp(entry, "surplus_hugepages") == 0) {
+    value = &info->surplus;
+  } else if (strcmp(entry, "free_hugepages") == 0) {
+    value = &info->free;
+  } else {
+    return 0;
   }
 
-  snprintf(path2, sizeof(path2), "%s/%s", path, entry);
+  char path2[PATH_MAX];
+  ssnprintf(path2, sizeof(path2), "%s/%s", path, entry);
 
   FILE *fh = fopen(path2, "rt");
   if (fh == NULL) {
@@ -141,36 +198,18 @@ static int read_hugepage_entry(const char *path, const char *entry,
     return -1;
   }
 
-  if (fscanf(fh, "%lf", &value) != 1) {
+  if (fscanf(fh, "%" SCNd64, value) != 1) {
     ERROR("%s: cannot parse file %s", g_plugin_name, path2);
     fclose(fh);
     return -1;
   }
   fclose(fh);
 
-  if (strcmp(entry, "nr_hugepages") == 0) {
-    info->nr = value;
-    info->flags |= HP_HAVE_NR;
-  } else if (strcmp(entry, "surplus_hugepages") == 0) {
-    info->surplus = value;
-    info->flags |= HP_HAVE_SURPLUS;
-  } else if (strcmp(entry, "free_hugepages") == 0) {
-    info->free = value;
-    info->flags |= HP_HAVE_FREE;
-  }
-
-  if (info->flags != HP_HAVE_ALL) {
-    return 0;
-  }
-
-  submit_hp(info);
-
-  /* Reset flags so subsequent calls don't submit again. */
-  info->flags = 0;
   return 0;
 }
 
-static int read_syshugepages(const char *path, const char *node) {
+static int read_syshugepages(metric_family_t *fams, const char *path,
+                             const char *node) {
   static const char hugepages_dir[] = "hugepages-";
   DIR *dir;
   struct dirent *result;
@@ -201,13 +240,9 @@ static int read_syshugepages(const char *path, const char *node) {
     /* /sys/devices/system/node/node?/hugepages/ */
     snprintf(path2, sizeof(path2), "%s/%s", path, result->d_name);
 
-    walk_directory(path2, read_hugepage_entry,
-                   &(struct entry_info){
-                       .d_name = result->d_name,
-                       .node = node,
-                       .page_size_kb = (size_t)page_size,
-                   },
-                   /* opts = */ 0);
+    struct entry_info info = {.nr = -1, .surplus = -1, .free = -1};
+    walk_directory(path2, read_hugepage_entry, &info, /* opts = */ 0);
+    hp_append(fams, node, (int64_t)page_size * 1024, info);
     errno = 0;
   }
 
@@ -222,7 +257,7 @@ static int read_syshugepages(const char *path, const char *node) {
   return 0;
 }
 
-static int read_nodes(void) {
+static int read_nodes(metric_family_t *fams) {
   static const char node_string[] = "node";
   DIR *dir;
   struct dirent *result;
@@ -254,7 +289,7 @@ static int read_nodes(void) {
       continue;
     }
 
-    read_syshugepages(path, result->d_name);
+    read_syshugepages(fams, path, result->d_name + strlen(node_string));
     errno = 0;
   }
 
@@ -270,22 +305,32 @@ static int read_nodes(void) {
 }
 
 static int huge_read(void) {
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  int status = 0;
   if (g_flag_rpt_mm) {
     char sys_kernel_mm_hugepages[PATH_MAX] = {0};
     ssnprintf(sys_kernel_mm_hugepages, sizeof(sys_kernel_mm_hugepages),
               "%s/kernel/mm/hugepages", sys_dir());
 
-    if (read_syshugepages(sys_kernel_mm_hugepages, "mm") != 0) {
-      return -1;
-    }
+    status = read_syshugepages(fams, sys_kernel_mm_hugepages, NULL);
   }
-  if (g_flag_rpt_numa) {
-    if (read_nodes() != 0) {
-      return -1;
-    }
+  if (status == 0 && g_flag_rpt_numa) {
+    status = read_nodes(fams);
   }
 
-  return 0;
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    int err = plugin_dispatch_metric_family(&fams[i]);
+    if (err != 0) {
+      ERROR("%s: plugin_dispatch_metric_family failed: %s", g_plugin_name,
+            STRERROR(err));
+      status = -1;
+    }
+    metric_family_metric_reset(&fams[i]);
+  }
+
+  return status == 0 ? 0 : -1;
 }
 
 void module_register(void) {

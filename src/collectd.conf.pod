@@ -3923,6 +3923,11 @@ To collect B<hugepages> information, collectd reads directories
 Reading of these directories can be disabled by the following
 options (default is enabled).
 
+All metrics have the C<system.memory.linux.hugepages.page_size> label holding
+the page size in bytes. Per-node metrics additionally have the
+C<system.memory.linux.numa.node> label; system-wide metrics do not. If both are
+enabled, filter on this label before summing, to avoid counting pages twice.
+
 =over 4
 
 =item B<ReportPerNodeHP> B<true>|B<false>
@@ -3939,19 +3944,25 @@ counters in "/sys/kernel/mm/hugepages".
 This can be used on both NUMA and non-NUMA systems to check
 the overall hugepage statistics.
 
-=item B<ValuesPages> B<true>|B<false>
+=item B<ReportPages> B<false>|B<true>
 
-Whether to report hugepages metrics in number of pages.
+Whether to report the number of pages as
+C<system.memory.linux.hugepages.usage>, by
+C<system.memory.linux.hugepages.state> (C<used> or C<free>), and the number of
+surplus pages as C<system.memory.linux.hugepages.surplus>. Surplus pages are
+also included in C<used> and C<free>.
 Defaults to B<true>.
 
-=item B<ValuesBytes> B<false>|B<true>
+=item B<ReportBytes> B<false>|B<true>
 
-Whether to report hugepages metrics in bytes.
+Whether to report C<system.memory.linux.hugepages.memory.usage>, i.e. the
+memory in hugepages in bytes, by state.
 Defaults to B<false>.
 
-=item B<ValuesPercentage> B<false>|B<true>
+=item B<ReportUtilization> B<false>|B<true>
 
-Whether to report hugepages metrics as percentage.
+Whether to report C<system.memory.linux.hugepages.utilization>, i.e. the
+fraction of hugepages by state, as a ratio between zero and one.
 Defaults to B<false>.
 
 =back

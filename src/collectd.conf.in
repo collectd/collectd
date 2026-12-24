@@ -749,11 +749,11 @@
 #</Plugin>
 
 #<Plugin hugepages>
-#    ReportPerNodeHP  true
-#    ReportRootHP     true
-#    ValuesPages      true
-#    ValuesBytes      false
-#    ValuesPercentage false
+#    ReportPerNodeHP   true
+#    ReportRootHP      true
+#    ReportPages       true
+#    ReportBytes       false
+#    ReportUtilization false
 #</Plugin>
 
 #<Plugin intel_pmu>
