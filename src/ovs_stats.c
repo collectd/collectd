@@ -203,6 +203,14 @@ static ovs_stats_config_t ovs_stats_cfg = {
 /* flag indicating whether or not to publish individual interface statistics */
 static bool interface_stats = false;
 
+/* Get an element of a YAJL array. Returns NULL if the value is not
+ * an array or the index is out of bounds. */
+static yajl_val ovs_stats_array_get(yajl_val array, size_t index) {
+  if (!YAJL_IS_ARRAY(array) || index >= YAJL_GET_ARRAY(array)->len)
+    return NULL;
+  return YAJL_GET_ARRAY(array)->values[index];
+}
+
 static iface_counter ovs_stats_counter_name_to_type(const char *counter) {
   iface_counter index = not_supported;
 
@@ -266,6 +274,10 @@ static void ovs_stats_submit_two(const char *dev, const char *type,
 
 static void ovs_stats_submit_interfaces(port_list_t *port) {
   char devname[PORT_NAME_SIZE_MAX * 2];
+
+  /* skip the port if its bridge has been deleted */
+  if (port->br == NULL)
+    return;
 
   bridge_list_t *bridge = port->br;
   for (interface_list_t *iface = port->iface; iface != NULL;
@@ -388,6 +400,10 @@ static int ovs_stats_get_port_stat_value(port_list_t *port,
 
 static void ovs_stats_submit_port(port_list_t *port) {
   char devname[PORT_NAME_SIZE_MAX * 2];
+
+  /* skip the port if its bridge has been deleted */
+  if (port->br == NULL)
+    return;
 
   meta_data_t *meta = meta_data_create();
   if (meta != NULL) {
@@ -676,6 +692,13 @@ static int ovs_stats_del_bridge(yajl_val bridge) {
         g_bridge_list_head = br->next;
       else
         prev_br->next = br->next;
+
+      /* the ports of this bridge must not reference it any more */
+      for (port_list_t *port = g_port_list_head; port != NULL;
+           port = port->next)
+        if (port->br == br)
+          port->br = NULL;
+
       sfree(br->name);
       sfree(br);
       break;
@@ -731,18 +754,14 @@ static int ovs_stats_update_bridge(yajl_val bridge) {
   if (!br_ports || !YAJL_IS_ARRAY(br_ports))
     return 0;
 
-  char *tmp = YAJL_GET_STRING(br_ports->u.array.values[0]);
+  char *tmp = YAJL_GET_STRING(ovs_stats_array_get(br_ports, 0));
   if (tmp != NULL && strcmp("set", tmp) == 0) {
-    yajl_val *array = YAJL_GET_ARRAY(br_ports)->values;
-    size_t array_len = YAJL_GET_ARRAY(br_ports)->len;
-    if (array != NULL && array_len > 0 && YAJL_IS_ARRAY(array[1])) {
-      if (YAJL_GET_ARRAY(array[1]) == NULL)
-        goto failure;
-
-      yajl_val *ports_arr = YAJL_GET_ARRAY(array[1])->values;
-      size_t ports_num = YAJL_GET_ARRAY(array[1])->len;
+    yajl_val jports = ovs_stats_array_get(br_ports, 1);
+    if (YAJL_IS_ARRAY(jports)) {
+      yajl_val *ports_arr = YAJL_GET_ARRAY(jports)->values;
+      size_t ports_num = YAJL_GET_ARRAY(jports)->len;
       for (size_t i = 0; i < ports_num && ports_arr != NULL; i++) {
-        tmp = YAJL_GET_STRING(ports_arr[i]->u.array.values[1]);
+        tmp = YAJL_GET_STRING(ovs_stats_array_get(ports_arr[i], 1));
         if (tmp != NULL)
           ovs_stats_new_port(br, tmp);
         else
@@ -750,7 +769,7 @@ static int ovs_stats_update_bridge(yajl_val bridge) {
       }
     }
   } else {
-    ovs_stats_new_port(br, YAJL_GET_STRING(br_ports->u.array.values[1]));
+    ovs_stats_new_port(br, YAJL_GET_STRING(ovs_stats_array_get(br_ports, 1)));
   }
 
   return 0;
@@ -852,13 +871,17 @@ static int ovs_stats_update_port(const char *uuid, yajl_val port) {
            sizeof(portentry->name));
 
   yajl_val ifaces_root = ovs_utils_get_value_by_key(row, "interfaces");
-  char *ifaces_root_key =
-      YAJL_GET_STRING(YAJL_GET_ARRAY(ifaces_root)->values[0]);
+
+  char *ifaces_root_key = YAJL_GET_STRING(ovs_stats_array_get(ifaces_root, 0));
+  if (ifaces_root_key == NULL)
+    return 0;
 
   if (strcmp("set", ifaces_root_key) == 0) {
     // ifaces_root is ["set", [[ "uuid", "<some_uuid>" ], [ "uuid",
     // "<another_uuid>" ], ... ]]
-    yajl_val ifaces_list = YAJL_GET_ARRAY(ifaces_root)->values[1];
+    yajl_val ifaces_list = ovs_stats_array_get(ifaces_root, 1);
+    if (!YAJL_IS_ARRAY(ifaces_list))
+      return 0;
 
     // ifaces_list is [[ "uuid", "<some_uuid>" ], [ "uuid",
     // "<another_uuid>" ], ... ]]
@@ -867,15 +890,14 @@ static int ovs_stats_update_port(const char *uuid, yajl_val port) {
 
       // iface_tuple is [ "uuid", "<some_uuid>" ]
       char *iface_uuid_str =
-          YAJL_GET_STRING(YAJL_GET_ARRAY(iface_tuple)->values[1]);
+          YAJL_GET_STRING(ovs_stats_array_get(iface_tuple, 1));
 
       // Also checks if interface already registered
       ovs_stats_new_port_interface(portentry, iface_uuid_str);
     }
   } else {
     // ifaces_root is [ "uuid", "<some_uuid>" ]
-    char *iface_uuid_str =
-        YAJL_GET_STRING(YAJL_GET_ARRAY(ifaces_root)->values[1]);
+    char *iface_uuid_str = YAJL_GET_STRING(ovs_stats_array_get(ifaces_root, 1));
 
     // Also checks if interface already registered
     ovs_stats_new_port_interface(portentry, iface_uuid_str);
@@ -976,13 +998,16 @@ static int ovs_stats_update_iface_stats(interface_list_t *iface,
     if (!YAJL_IS_ARRAY(stat))
       return -1;
 
-    char *counter_name = YAJL_GET_STRING(YAJL_GET_ARRAY(stat)->values[0]);
+    char *counter_name = YAJL_GET_STRING(ovs_stats_array_get(stat, 0));
     iface_counter counter_index = ovs_stats_counter_name_to_type(counter_name);
-    int64_t counter_value = YAJL_GET_INTEGER(YAJL_GET_ARRAY(stat)->values[1]);
     if (counter_index == not_supported)
       continue;
 
-    iface->stats[counter_index] = counter_value;
+    yajl_val counter_value = ovs_stats_array_get(stat, 1);
+    if (!YAJL_IS_INTEGER(counter_value))
+      continue;
+
+    iface->stats[counter_index] = YAJL_GET_INTEGER(counter_value);
   }
 
   return 0;
@@ -1000,8 +1025,8 @@ static int ovs_stats_update_iface_ext_ids(interface_list_t *iface,
     if (!YAJL_IS_ARRAY(ext_id))
       return -1;
 
-    char *key = YAJL_GET_STRING(YAJL_GET_ARRAY(ext_id)->values[0]);
-    char *value = YAJL_GET_STRING(YAJL_GET_ARRAY(ext_id)->values[1]);
+    char *key = YAJL_GET_STRING(ovs_stats_array_get(ext_id, 0));
+    char *value = YAJL_GET_STRING(ovs_stats_array_get(ext_id, 1));
     if (key && value) {
       if (strncmp(key, "iface-id", strlen(key)) == 0) {
         sstrncpy(iface->ex_iface_id, value, sizeof(iface->ex_iface_id));
@@ -1034,7 +1059,7 @@ static int ovs_stats_update_iface(yajl_val iface_obj) {
       YAJL_GET_ARRAY(iface_uuid)->len != 2)
     return 0;
 
-  char *iface_uuid_str = YAJL_GET_STRING(YAJL_GET_ARRAY(iface_uuid)->values[1]);
+  char *iface_uuid_str = YAJL_GET_STRING(ovs_stats_array_get(iface_uuid, 1));
   if (iface_uuid_str == NULL) {
     ERROR("ovs_stats plugin: incorrect JSON interface data");
     return -1;
@@ -1071,11 +1096,11 @@ static int ovs_stats_update_iface(yajl_val iface_obj) {
 
   if (iface_stats && YAJL_IS_ARRAY(iface_stats) &&
       YAJL_GET_ARRAY(iface_stats)->len == 2)
-    ovs_stats_update_iface_stats(iface, YAJL_GET_ARRAY(iface_stats)->values[1]);
+    ovs_stats_update_iface_stats(iface, ovs_stats_array_get(iface_stats, 1));
 
   if (iface_ext_ids && YAJL_IS_ARRAY(iface_ext_ids))
     ovs_stats_update_iface_ext_ids(iface,
-                                   YAJL_GET_ARRAY(iface_ext_ids)->values[1]);
+                                   ovs_stats_array_get(iface_ext_ids, 1));
 
   return 0;
 }
