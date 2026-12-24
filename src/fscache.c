@@ -164,20 +164,23 @@ static void fscache_append(metric_family_t *fams, char const *section,
 /* fscache_parse_line appends the fields of one line of the statistics file to
  * "fams". The line is modified in the process. */
 static void fscache_parse_line(metric_family_t *fams, char *line) {
-  char *colon = strchr(line, ':');
-  if (colon == NULL)
+  char *section = line;
+
+  char *counters = strchr(line, ':');
+  if (counters == NULL)
     return;
-  *colon = 0;
+  *counters = 0;
+  counters++;
 
-  // Remove the padding between the section name and the colon.
-  for (size_t len = strlen(line); len > 0 && isspace((int)line[len - 1]); len--)
-    line[len - 1] = 0;
+  string_trim_space(section);
 
-  char *fields[32];
-  int fields_num = strsplit(colon + 1, fields, STATIC_ARRAY_SIZE(fields));
+  char *fields[32] = {0};
+  int fields_num = strsplit(counters, fields, STATIC_ARRAY_SIZE(fields));
 
   for (int i = 0; i < fields_num; i++) {
-    char *value_str = strchr(fields[i], '=');
+    char *key = fields[i];
+
+    char *value_str = strchr(key, '=');
     if (value_str == NULL)
       continue;
     *value_str = 0;
@@ -189,7 +192,7 @@ static void fscache_parse_line(metric_family_t *fams, char *line) {
     if (endptr == value_str || *endptr != 0)
       continue;
 
-    fscache_append(fams, line, fields[i], value);
+    fscache_append(fams, section, key, value);
   }
 }
 
