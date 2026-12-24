@@ -153,6 +153,7 @@ static api_error_t *parse_api_error(char const *body) {
     }
   }
 
+  yajl_tree_free(root);
   return err;
 }
 
@@ -238,8 +239,13 @@ static int do_post(wg_callback_t *cb, char const *url, void const *payload,
 
   if (ret_content != NULL) {
     if ((http_code >= 400) && (http_code < 500)) {
+      api_error_t *err = parse_api_error(ret_content->memory);
       ERROR("write_stackdriver plugin: POST %s: %s", url,
-            API_ERROR_STRING(parse_api_error(ret_content->memory)));
+            API_ERROR_STRING(err));
+      if (err != NULL) {
+        sfree(err->message);
+        sfree(err);
+      }
     } else if (http_code >= 500) {
       WARNING("write_stackdriver plugin: POST %s: %s", url,
               ret_content->memory);
