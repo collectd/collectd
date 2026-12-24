@@ -454,9 +454,19 @@ static int wt_send_message(const char *key, const char *value, cdtime_t time,
     }
   }
 
+  /* The host name is not quoted: replace control characters and spaces by
+   * underscores, leave everything else as it is. */
+  char hostname[2 * DATA_MAX_NAME_LEN];
+  sstrncpy(hostname, host, sizeof(hostname));
+  for (size_t i = 0; hostname[i] != 0; i++) {
+    unsigned char c = (unsigned char)hostname[i];
+    if ((c < 0x20) || (c == 0x7F) || (c == ' '))
+      hostname[i] = '_';
+  }
+
   status =
       snprintf(message, sizeof(message), "put %s %.0f %s fqdn=%s %s %s\r\n",
-               key, CDTIME_T_TO_DOUBLE(time), value, host, tags, host_tags);
+               key, CDTIME_T_TO_DOUBLE(time), value, hostname, tags, host_tags);
   sfree(temp);
   if (status < 0)
     return -1;
