@@ -132,6 +132,29 @@ typedef struct {
   bool have_major;
 } vmem_faults_t;
 
+/* Event counters: the number of pages that entered this state, not the
+ * number of pages currently in it. */
+static char const *const page_events_values[] = {
+    "dirtied",
+    "written",
+    "throttled_written",
+    "vmscan_write",
+    "vmscan_immediate_reclaim",
+    "foll_pin_acquired",
+    "foll_pin_released",
+};
+static strset_t *page_events;
+
+/* The kernel reports these in units of huge pages. */
+static char const *const hugepage_items_values[] = {
+    "anon_transparent_hugepages",
+    "shmem_hugepages",
+    "shmem_pmdmapped",
+    "file_hugepages",
+    "file_pmdmapped",
+};
+static strset_t *hugepage_items;
+
 static int vmem_config(const char *key, const char *value) {
   if (strcasecmp("Verbose", key) == 0) {
     verbose_output = IS_TRUE(value);
@@ -152,30 +175,7 @@ static char const *vmem_trim_prefix(char const *str, char const *prefix) {
  * of pages in some state, but a few count events. */
 static void vmem_append_nr(metric_family_t *fams, char const *item,
                            counter_t value, int64_t pagesize) {
-  /* Event counters: the number of pages that entered this state, not the
-   * number of pages currently in it. */
-  static char const *const page_events[] = {
-      "dirtied",
-      "written",
-      "throttled_written",
-      "vmscan_write",
-      "vmscan_immediate_reclaim",
-      "foll_pin_acquired",
-      "foll_pin_released",
-  };
-  static strset_t *page_events_set;
-  if (page_events_set == NULL) {
-    page_events_set = strset_create();
-    if (page_events_set == NULL ||
-        strset_add_array(page_events_set, page_events,
-                         STATIC_ARRAY_SIZE(page_events)) != 0) {
-      ERROR("vmem plugin: Failed to initialize the page events set.");
-      strset_destroy(page_events_set);
-      page_events_set = NULL;
-      return;
-    }
-  }
-  if (strset_contains(page_events_set, item)) {
+  if (strset_contains(page_events, item)) {
     metric_family_append(&fams[FAM_ACTIVITY], label_action, item,
                          (value_t){.counter = value * pagesize}, NULL);
     return;
@@ -188,27 +188,7 @@ static void vmem_append_nr(metric_family_t *fams, char const *item,
     return;
   }
 
-  /* The kernel reports these in units of huge pages. */
-  static char const *const hugepage_items[] = {
-      "anon_transparent_hugepages",
-      "shmem_hugepages",
-      "shmem_pmdmapped",
-      "file_hugepages",
-      "file_pmdmapped",
-  };
-  static strset_t *hugepage_items_set;
-  if (hugepage_items_set == NULL) {
-    hugepage_items_set = strset_create();
-    if (hugepage_items_set == NULL ||
-        strset_add_array(hugepage_items_set, hugepage_items,
-                         STATIC_ARRAY_SIZE(hugepage_items)) != 0) {
-      ERROR("vmem plugin: Failed to initialize the hugepage items set.");
-      strset_destroy(hugepage_items_set);
-      hugepage_items_set = NULL;
-      return;
-    }
-  }
-  if (strset_contains(hugepage_items_set, item)) {
+  if (strset_contains(hugepage_items, item)) {
     metric_family_append(&fams[FAM_HUGEPAGES], label_item, item,
                          (value_t){.gauge = (gauge_t)value}, NULL);
     return;
@@ -353,6 +333,44 @@ static void vmem_append_faults(metric_family_t *fams,
                        (value_t){.counter = faults->major}, NULL);
 } /* void vmem_append_faults */
 
+static int vmem_init(void) {
+  if (page_events == NULL) {
+    page_events = strset_create();
+    if (page_events == NULL ||
+        strset_add_array(page_events, page_events_values,
+                         STATIC_ARRAY_SIZE(page_events_values)) != 0) {
+      ERROR("vmem plugin: Failed to initialize the page events set.");
+      strset_destroy(page_events);
+      page_events = NULL;
+      return -1;
+    }
+  }
+
+  if (hugepage_items == NULL) {
+    hugepage_items = strset_create();
+    if (hugepage_items == NULL ||
+        strset_add_array(hugepage_items, hugepage_items_values,
+                         STATIC_ARRAY_SIZE(hugepage_items_values)) != 0) {
+      ERROR("vmem plugin: Failed to initialize the hugepage items set.");
+      strset_destroy(hugepage_items);
+      hugepage_items = NULL;
+      return -1;
+    }
+  }
+
+  return 0;
+} /* int vmem_init */
+
+static int vmem_shutdown(void) {
+  strset_destroy(page_events);
+  page_events = NULL;
+
+  strset_destroy(hugepage_items);
+  hugepage_items = NULL;
+
+  return 0;
+} /* int vmem_shutdown */
+
 static int vmem_read(void) {
   long pagesize = sysconf(_SC_PAGESIZE);
   if (pagesize <= 0) {
@@ -395,5 +413,7 @@ static int vmem_read(void) {
 
 void module_register(void) {
   plugin_register_config("vmem", vmem_config, config_keys, config_keys_num);
+  plugin_register_init("vmem", vmem_init);
   plugin_register_read("vmem", vmem_read);
+  plugin_register_shutdown("vmem", vmem_shutdown);
 } /* void module_register */

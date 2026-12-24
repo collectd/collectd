@@ -185,8 +185,11 @@ DEF_TEST(append_faults) {
 }
 
 int main(void) {
+  CHECK_ZERO(vmem_init());
+
   RUN_TEST(parse_line);
   RUN_TEST(append_faults);
 
+  CHECK_ZERO(vmem_shutdown());
   END_TEST;
 }
