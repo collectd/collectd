@@ -34,6 +34,7 @@
 #include <curl/curl.h>
 
 #define CX_DEFAULT_HOST "localhost"
+#define CX_MAX_RESPONSE_SIZE (64 * 1024 * 1024)
 
 /*
  * Private data structures
@@ -118,6 +119,13 @@ static size_t cx_curl_callback(void *buf, /* {{{ */
 
   if (len == 0)
     return len;
+
+  if (len > CX_MAX_RESPONSE_SIZE - db->buffer_fill) {
+    ERROR("curl_xml plugin: response exceeds %i bytes, "
+          "aborting transfer.",
+          CX_MAX_RESPONSE_SIZE);
+    return 0;
+  }
 
   if ((db->buffer_fill + len) >= db->buffer_size) {
     char *temp = realloc(db->buffer, db->buffer_fill + len + 1);
