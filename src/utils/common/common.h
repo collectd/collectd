@@ -205,7 +205,8 @@ int escape_slashes(char *buffer, size_t buffer_size);
  *   plain text protocol. "simple" strings are left as they are, for example if
  *   buffer is 'simple' before the call, it will remain 'simple'. However, if
  *   buffer contains 'more "complex"' before the call, the returned buffer will
- *   contain '"more \"complex\""'.
+ *   contain '"more \"complex\""'. Carriage returns and line feeds are
+ *   replaced with spaces, because the protocol is line based.
  *
  *   If the buffer is too small to contain the escaped string, the string will
  *   be truncated. However, leading and trailing double quotes, as well as an

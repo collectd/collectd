@@ -428,7 +428,7 @@ int escape_string(char *buffer, size_t buffer_size) {
   size_t j;
 
   /* Check if we need to escape at all first */
-  temp = strpbrk(buffer, " \t\"\\");
+  temp = strpbrk(buffer, " \t\"\\\r\n");
   if (temp == NULL)
     return 0;
 
@@ -454,7 +454,12 @@ int escape_string(char *buffer, size_t buffer_size) {
     } else {
       if (j > (buffer_size - 3))
         break;
-      temp[j] = buffer[i];
+      /* The receiver has no escape sequence for line breaks, and a literal
+       * one would end its command line. */
+      if ((buffer[i] == '\r') || (buffer[i] == '\n'))
+        temp[j] = ' ';
+      else
+        temp[j] = buffer[i];
       j++;
     }
   }
