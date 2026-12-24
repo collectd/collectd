@@ -645,6 +645,12 @@ void lcc_network_buffer_destroy(lcc_network_buffer_t *nb) /* {{{ */
   if (nb == NULL)
     return;
 
+#if HAVE_GCRYPT_H
+  if (nb->encr_cypher != NULL)
+    gcry_cipher_close(nb->encr_cypher);
+#endif
+  free(nb->username);
+  free(nb->password);
   free(nb->buffer);
   free(nb);
 } /* }}} void lcc_network_buffer_destroy */
