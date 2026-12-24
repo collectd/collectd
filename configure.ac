@@ -7416,7 +7416,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_pinba="no (requires v5 compatibility mode)"
 	plugin_powerdns="no (requires v5 compatibility mode)"
 	plugin_procevent="no (requires v5 compatibility mode)"
-	plugin_sensors="no (requires v5 compatibility mode)"
 	plugin_serial="no (requires v5 compatibility mode)"
 	plugin_synproxy="no (requires v5 compatibility mode)"
 	plugin_table="no (requires v5 compatibility mode)"

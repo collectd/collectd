@@ -2041,6 +2041,13 @@ sensors_la_SOURCES = src/sensors.c
 sensors_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBSENSORS_CPPFLAGS)
 sensors_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBSENSORS_LDFLAGS)
 sensors_la_LIBADD = libignorelist.la $(BUILD_WITH_LIBSENSORS_LIBS)
+
+test_plugin_sensors_SOURCES = src/sensors_test.c
+test_plugin_sensors_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBSENSORS_CPPFLAGS)
+test_plugin_sensors_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBSENSORS_LDFLAGS)
+test_plugin_sensors_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBSENSORS_LIBS)
+check_PROGRAMS += test_plugin_sensors
+TESTS += test_plugin_sensors
 endif
 
 if BUILD_PLUGIN_SERIAL

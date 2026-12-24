@@ -38,34 +38,18 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
+#include "utils/strbuf/strbuf.h"
 
 #if defined(HAVE_SENSORS_SENSORS_H)
 #include <sensors/sensors.h>
 #endif
 
-#if !defined(SENSORS_API_VERSION)
-#define SENSORS_API_VERSION 0x000
-#endif
-
-static const char *config_keys[] = {"Sensor", "IgnoreSelected",
-                                    "SensorConfigFile", "UseLabels"};
+static const char *config_keys[] = {
+    "Sensor", "IgnoreSelected", "SensorConfigFile",
+    "UseLabels", /* legacy option */
+};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
-#if SENSORS_API_VERSION < 0x400
-typedef struct featurelist {
-  const sensors_chip_name *chip;
-  const sensors_feature_data *data;
-  int type;
-  struct featurelist *next;
-} featurelist_t;
-
-#ifndef SENSORS_CONF_PATH
-#define SENSORS_CONF_PATH "/etc/sensors.conf"
-#endif
-static char *conffile = SENSORS_CONF_PATH;
-/* #endif SENSORS_API_VERSION < 0x400 */
-
-#elif (SENSORS_API_VERSION >= 0x400)
 typedef struct featurelist {
   const sensors_chip_name *chip;
   const sensors_feature *feature;
@@ -74,8 +58,68 @@ typedef struct featurelist {
 } featurelist_t;
 
 static char *conffile;
-static bool use_labels;
-#endif
+
+enum {
+  FAM_VOLTAGE,
+  FAM_CURRENT,
+  FAM_FAN_SPEED,
+  FAM_TEMPERATURE,
+  FAM_POWER,
+  FAM_HUMIDITY,
+  FAM_MAX,
+};
+
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_VOLTAGE] =
+        {
+            .name = "hw.voltage",
+            .help = "Voltage measured by the sensor.",
+            .unit = "V",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_CURRENT] =
+        {
+            .name = "hw.current",
+            .help = "Electric current measured by the sensor.",
+            .unit = "A",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_FAN_SPEED] =
+        {
+            .name = "hw.fan.speed",
+            .help = "Fan speed in revolutions per minute.",
+            .unit = "rpm",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_TEMPERATURE] =
+        {
+            .name = "hw.temperature",
+            .help = "Temperature in degrees Celsius.",
+            .unit = "Cel",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_POWER] =
+        {
+            .name = "hw.power",
+            .help = "Instantaneous power consumed by the component.",
+            .unit = "W",
+            .type = METRIC_TYPE_GAUGE,
+        },
+    [FAM_HUMIDITY] =
+        {
+            .name = "hw.humidity",
+            .help = "Relative humidity measured by the sensor.",
+            .unit = "1",
+            .type = METRIC_TYPE_GAUGE,
+        },
+};
+
+/* Value of the "hw.type" label of each family. */
+static char const *const hw_types[FAM_MAX] = {
+    [FAM_VOLTAGE] = "voltage", [FAM_CURRENT] = "current",
+    [FAM_FAN_SPEED] = "fan",   [FAM_TEMPERATURE] = "temperature",
+    [FAM_POWER] = "power",     [FAM_HUMIDITY] = "humidity",
+};
 
 static featurelist_t *first_feature;
 static ignorelist_t *sensor_list;
@@ -84,9 +128,6 @@ static int sensors_config(const char *key, const char *value) {
   if (sensor_list == NULL)
     sensor_list = ignorelist_create(1);
 
-  /* TODO: This setting exists for compatibility with old versions of
-   * lm-sensors. Remove support for those ancient versions in the next
-   * major release. */
   if (strcasecmp(key, "SensorConfigFile") == 0) {
     char *tmp = strdup(value);
     if (tmp != NULL) {
@@ -103,13 +144,10 @@ static int sensors_config(const char *key, const char *value) {
     ignorelist_set_invert(sensor_list, 1);
     if (IS_TRUE(value))
       ignorelist_set_invert(sensor_list, 0);
-  }
-#if (SENSORS_API_VERSION >= 0x400)
-  else if (strcasecmp(key, "UseLabels") == 0) {
-    use_labels = IS_TRUE(value);
-  }
-#endif
-  else {
+  } else if (strcasecmp(key, "UseLabels") == 0) {
+    NOTICE("sensors plugin: The \"UseLabels\" option has been removed. It has "
+           "no effect anymore.");
+  } else {
     return -1;
   }
 
@@ -165,74 +203,6 @@ static int sensors_load_conf(void) {
     return -1;
   }
 
-#if SENSORS_API_VERSION < 0x400
-  chip_num = 0;
-  while ((chip = sensors_get_detected_chips(&chip_num)) != NULL) {
-    int feature_num0 = 0;
-    int feature_num1 = 0;
-
-    while (42) {
-      const sensors_feature_data *feature;
-      int feature_type;
-      featurelist_t *fl;
-
-      feature = sensors_get_all_features(*chip, &feature_num0, &feature_num1);
-
-      /* Check if all features have been read. */
-      if (feature == NULL)
-        break;
-
-      /* "main features" only */
-      if (feature->mapping != SENSORS_NO_MAPPING) {
-        DEBUG("sensors plugin: sensors_load_conf: "
-              "Ignoring subfeature `%s', "
-              "because (feature->mapping "
-              "!= SENSORS_NO_MAPPING).",
-              feature->name);
-        continue;
-      }
-
-      /* skip ignored in sensors.conf */
-      if (sensors_get_ignored(*chip, feature->number) == 0) {
-        DEBUG("sensors plugin: sensors_load_conf: "
-              "Ignoring subfeature `%s', "
-              "because "
-              "`sensors_get_ignored' told "
-              "me so.",
-              feature->name);
-        continue;
-      }
-
-      feature_type = sensors_feature_name_to_type(feature->name);
-      if (feature_type == SENSOR_TYPE_UNKNOWN) {
-        DEBUG("sensors plugin: sensors_load_conf: "
-              "Ignoring subfeature `%s', "
-              "because its type is "
-              "unknown.",
-              feature->name);
-        continue;
-      }
-
-      fl = calloc(1, sizeof(*fl));
-      if (fl == NULL) {
-        ERROR("sensors plugin: calloc failed.");
-        continue;
-      }
-
-      fl->chip = chip;
-      fl->data = feature;
-      fl->type = feature_type;
-
-      if (first_feature == NULL)
-        first_feature = fl;
-      else
-        last_feature->next = fl;
-      last_feature = fl;
-    } /* while sensors_get_all_features */
-  }   /* while sensors_get_detected_chips */
-      /* #endif SENSORS_API_VERSION < 0x400 */
-
-#elif (SENSORS_API_VERSION >= 0x400)
   chip_num = 0;
   while ((chip = sensors_get_detected_chips(NULL, &chip_num)) != NULL) {
     const sensors_feature *feature;
@@ -295,7 +265,6 @@ static int sensors_load_conf(void) {
       } /* while (subfeature) */
     }   /* while (feature) */
   }     /* while (chip) */
-#endif /* (SENSORS_API_VERSION >= 0x400) */
 
   if (first_feature == NULL) {
     sensors_cleanup();
@@ -314,112 +283,104 @@ static int sensors_shutdown(void) {
   return 0;
 } /* int sensors_shutdown */
 
-static void sensors_submit(const char *plugin_instance, const char *type,
-                           const char *type_instance, double value) {
-  char match_key[1024];
-  int status;
+/* sensors_family returns the index of the family reporting features of the
+ * given type, or -1 if the type is not supported. */
+static int sensors_family(int feature_type) {
+  switch (feature_type) {
+  case SENSORS_FEATURE_IN:
+    return FAM_VOLTAGE;
+  case SENSORS_FEATURE_FAN:
+    return FAM_FAN_SPEED;
+  case SENSORS_FEATURE_TEMP:
+    return FAM_TEMPERATURE;
+  case SENSORS_FEATURE_POWER:
+    return FAM_POWER;
+#if SENSORS_API_VERSION >= 0x402
+  case SENSORS_FEATURE_CURR:
+    return FAM_CURRENT;
+#endif
+#if SENSORS_API_VERSION >= 0x431
+  case SENSORS_FEATURE_HUMIDITY:
+    return FAM_HUMIDITY;
+#endif
+  default:
+    return -1;
+  }
+} /* int sensors_family */
 
-  value_list_t vl = VALUE_LIST_INIT;
-
-  status = snprintf(match_key, sizeof(match_key), "%s/%s-%s", plugin_instance,
-                    type, type_instance);
-  if (status < 1)
+/* sensors_append appends one reading to the matching family in fams, unless
+ * the sensor is ignored by il. label is the sensor's descriptive label. */
+static void sensors_append(metric_family_t *fams, int feature_type,
+                           char const *chip, char const *feature,
+                           char const *label, double value, ignorelist_t *il) {
+  int fam = sensors_family(feature_type);
+  if (fam < 0)
     return;
 
-  if (sensor_list != NULL) {
-    DEBUG("sensors plugin: Checking ignorelist for `%s'", match_key);
-    if (ignorelist_match(sensor_list, match_key))
-      return;
+  strbuf_t match_key = STRBUF_CREATE;
+  strbuf_printf(&match_key, "%s/%s-%s", chip, hw_types[fam], feature);
+  if (il != NULL && ignorelist_match(il, match_key.ptr)) {
+    STRBUF_DESTROY(match_key);
+    return;
   }
+  STRBUF_DESTROY(match_key);
 
-  vl.values = &(value_t){.gauge = value};
-  vl.values_len = 1;
+  /* libsensors reports relative humidity in percent. */
+  if (fam == FAM_HUMIDITY)
+    value /= 100.0;
 
-  sstrncpy(vl.plugin, "sensors", sizeof(vl.plugin));
-  sstrncpy(vl.plugin_instance, plugin_instance, sizeof(vl.plugin_instance));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-  sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
+  strbuf_t id = STRBUF_CREATE;
+  strbuf_printf(&id, "%s/%s", chip, feature);
 
-  plugin_dispatch_values(&vl);
-} /* void sensors_submit */
+  metric_t m = {.value.gauge = value};
+  metric_label_set(&m, "hw.id", id.ptr);
+  metric_label_set(&m, "hw.name", feature);
+  metric_label_set(&m, "hw.parent", chip);
+  metric_label_set(&m, "hw.sensor_location", label);
+  metric_label_set(&m, "hw.type", hw_types[fam]);
+
+  metric_family_metric_append(&fams[fam], m);
+  metric_reset(&m);
+  STRBUF_DESTROY(id);
+} /* void sensors_append */
 
 static int sensors_read(void) {
   if (sensors_load_conf() != 0)
     return -1;
 
-#if SENSORS_API_VERSION < 0x400
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
   for (featurelist_t *fl = first_feature; fl != NULL; fl = fl->next) {
-    double value;
-    int status;
-    char plugin_instance[DATA_MAX_NAME_LEN];
-    char type_instance[DATA_MAX_NAME_LEN];
-
-    status = sensors_get_feature(*fl->chip, fl->data->number, &value);
-    if (status < 0)
+    double value = NAN;
+    if (sensors_get_value(fl->chip, fl->subfeature->number, &value) < 0)
       continue;
 
-    status = sensors_snprintf_chip_name(plugin_instance,
-                                        sizeof(plugin_instance), fl->chip);
-    if (status < 0)
+    char chip[DATA_MAX_NAME_LEN] = {0};
+    if (sensors_snprintf_chip_name(chip, sizeof(chip), fl->chip) < 0)
       continue;
 
-    sstrncpy(type_instance, fl->data->name, sizeof(type_instance));
+    char *label = sensors_get_label(fl->chip, fl->feature);
 
-    sensors_submit(plugin_instance, sensor_type_name_map[fl->type],
-                   type_instance, value);
+    sensors_append(fams, fl->feature->type, chip, fl->feature->name, label,
+                   value, sensor_list);
+
+    sfree(label);
   } /* for fl = first_feature .. NULL */
-    /* #endif SENSORS_API_VERSION < 0x400 */
 
-#elif (SENSORS_API_VERSION >= 0x400)
-  for (featurelist_t *fl = first_feature; fl != NULL; fl = fl->next) {
-    double value;
-    int status;
-    char plugin_instance[DATA_MAX_NAME_LEN];
-    char type_instance[DATA_MAX_NAME_LEN];
-    char *sensor_label;
-    const char *type;
-
-    status = sensors_get_value(fl->chip, fl->subfeature->number, &value);
-    if (status < 0)
-      continue;
-
-    status = sensors_snprintf_chip_name(plugin_instance,
-                                        sizeof(plugin_instance), fl->chip);
-    if (status < 0)
-      continue;
-
-    if (use_labels) {
-      sensor_label = sensors_get_label(fl->chip, fl->feature);
-      sstrncpy(type_instance, sensor_label, sizeof(type_instance));
-      free(sensor_label);
-    } else {
-      sstrncpy(type_instance, fl->feature->name, sizeof(type_instance));
+  int ret = 0;
+  for (size_t i = 0; i < FAM_MAX; i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR("sensors plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+      ret = status;
     }
 
-    if (fl->feature->type == SENSORS_FEATURE_IN)
-      type = "voltage";
-    else if (fl->feature->type == SENSORS_FEATURE_FAN)
-      type = "fanspeed";
-    else if (fl->feature->type == SENSORS_FEATURE_TEMP)
-      type = "temperature";
-    else if (fl->feature->type == SENSORS_FEATURE_POWER)
-      type = "power";
-#if SENSORS_API_VERSION >= 0x402
-    else if (fl->feature->type == SENSORS_FEATURE_CURR)
-      type = "current";
-#endif
-#if SENSORS_API_VERSION >= 0x431
-    else if (fl->feature->type == SENSORS_FEATURE_HUMIDITY)
-      type = "humidity";
-#endif
-    else
-      continue;
+    metric_family_metric_reset(&fams[i]);
+  }
 
-    sensors_submit(plugin_instance, type, type_instance, value);
-  } /* for fl = first_feature .. NULL */
-#endif /* (SENSORS_API_VERSION >= 0x400) */
-
-  return 0;
+  return ret;
 } /* int sensors_read */
 
 void module_register(void) {
