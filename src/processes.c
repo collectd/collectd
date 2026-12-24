@@ -1913,7 +1913,9 @@ static int ps_read(void) {
                            (task_info_t)&task_basic_info, &task_basic_info_len);
         if (status != KERN_SUCCESS) {
           ERROR("task_info failed: %s", mach_error_string(status));
-          continue; /* with next thread_list */
+          if (task_list[task] != port_task_self)
+            mach_port_deallocate(port_task_self, task_list[task]);
+          continue; /* with next task_list */
         }
 
         task_events_info_len = TASK_EVENTS_INFO_COUNT;
@@ -1922,7 +1924,9 @@ static int ps_read(void) {
                       (task_info_t)&task_events_info, &task_events_info_len);
         if (status != KERN_SUCCESS) {
           ERROR("task_info failed: %s", mach_error_string(status));
-          continue; /* with next thread_list */
+          if (task_list[task] != port_task_self)
+            mach_port_deallocate(port_task_self, task_list[task]);
+          continue; /* with next task_list */
         }
 
         task_absolutetime_info_len = TASK_ABSOLUTETIME_INFO_COUNT;
@@ -1931,7 +1935,9 @@ static int ps_read(void) {
                            &task_absolutetime_info_len);
         if (status != KERN_SUCCESS) {
           ERROR("task_info failed: %s", mach_error_string(status));
-          continue; /* with next thread_list */
+          if (task_list[task] != port_task_self)
+            mach_port_deallocate(port_task_self, task_list[task]);
+          continue; /* with next task_list */
         }
 
         pse.num_proc++;
