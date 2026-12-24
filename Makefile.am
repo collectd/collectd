@@ -587,8 +587,10 @@ libcollectdclient_la_LIBADD += $(GCRYPT_LIBS)
 endif
 
 # network_parse_test.c includes network_parse.c, so no need to link with
-# libcollectdclient.so.
-test_libcollectd_network_parse_SOURCES = src/libcollectdclient/network_parse_test.c
+# libcollectdclient.so. network_buffer.c is built in for the round trip test.
+test_libcollectd_network_parse_SOURCES = \
+	src/libcollectdclient/network_parse_test.c \
+	src/libcollectdclient/network_buffer.c
 test_libcollectd_network_parse_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	-I$(srcdir)/src/libcollectdclient \
