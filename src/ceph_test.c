@@ -181,9 +181,51 @@ DEF_TEST(parse_keys) {
   return 0;
 }
 
+DEF_TEST(traverse_json_long_number) {
+  char json[256] = "{\"a\": ";
+  size_t len = strlen(json);
+  memset(json + len, '1', CEPH_MAX_NUMBER_LEN + 1);
+  len += CEPH_MAX_NUMBER_LEN + 1;
+  json[len++] = '}';
+
+  test_t t = {NULL, 0};
+  yajl_struct ctx = {test_handler, &t};
+
+  yajl_handle hndl;
+#if HAVE_YAJL_V2
+  hndl = yajl_alloc(&callbacks, NULL, &ctx);
+#else
+  hndl = yajl_alloc(&callbacks, NULL, NULL, &ctx);
+#endif
+  EXPECT_EQ_INT(
+      1, traverse_json((const unsigned char *)json, (uint32_t)len, hndl));
+
+  yajl_free(hndl);
+  sfree(ctx.key);
+  return 0;
+}
+
+DEF_TEST(last_avg_unknown_counter) {
+  struct ceph_daemon *d = calloc(1, sizeof(*d));
+  CHECK_NOT_NULL(d);
+
+  get_last_avg(d, "A", 0, 10.0, 1);
+  get_last_avg(d, "B", 1, 10.0, 1);
+  /* "C" is not in the list, but its index is below last_idx. */
+  get_last_avg(d, "C", 0, 30.0, 3);
+  EXPECT_EQ_INT(3, d->last_idx);
+  EXPECT_EQ_STR("C", d->last_poll_data[2]->ds_name);
+  EXPECT_EQ_DOUBLE(5.0, get_last_avg(d, "C", 2, 40.0, 5));
+
+  ceph_daemon_free(d);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(traverse_json);
   RUN_TEST(parse_keys);
+  RUN_TEST(traverse_json_long_number);
+  RUN_TEST(last_avg_unknown_counter);
 
   END_TEST;
 }
