@@ -132,18 +132,27 @@ static size_t apache_header_callback(void *buf, size_t size, size_t nmemb,
   if (len == 0)
     return len;
 
+  /* The data is not null terminated, so work on a (truncated) copy. */
+  char header[256];
+  size_t header_len = (len < sizeof(header)) ? len : sizeof(header) - 1;
+  memcpy(header, buf, header_len);
+  while (header_len > 0 &&
+         (header[header_len - 1] == '\r' || header[header_len - 1] == '\n'))
+    header_len--;
+  header[header_len] = '\0';
+
   /* look for the Server header */
-  if (strncasecmp(buf, "Server: ", strlen("Server: ")) != 0)
+  if (strncasecmp(header, "Server: ", strlen("Server: ")) != 0)
     return len;
 
-  if (strstr(buf, "Apache") != NULL)
+  if (strstr(header, "Apache") != NULL)
     st->server_type = APACHE;
-  else if (strstr(buf, "lighttpd") != NULL)
+  else if (strstr(header, "lighttpd") != NULL)
     st->server_type = LIGHTTPD;
-  else if (strstr(buf, "IBM_HTTP_Server") != NULL)
+  else if (strstr(header, "IBM_HTTP_Server") != NULL)
     st->server_type = APACHE;
   else {
-    const char *hdr = buf;
+    const char *hdr = header;
 
     hdr += strlen("Server: ");
     NOTICE("apache plugin: Unknown server software: %s", hdr);
