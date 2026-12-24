@@ -136,6 +136,7 @@ static int sl_notification(const notification_t *n,
 #undef BUFFER_ADD
 
   buf[sizeof(buf) - 1] = '\0';
+  sanitize_log_message(buf);
 
   sl_log(log_severity, buf, NULL);
 
