@@ -108,6 +108,8 @@ static int as_read(void) {
     prop_dict = NULL;
     status = IORegistryEntryCreateCFProperties(
         io_obj, &prop_dict, kCFAllocatorDefault, kNilOptions);
+    /* The properties are a copy, the object itself is not needed anymore. */
+    IOObjectRelease(io_obj);
     if (status != kIOReturnSuccess) {
       DEBUG("IORegistryEntryCreateCFProperties failed: %s",
             mach_error_string(status));
@@ -117,23 +119,23 @@ static int as_read(void) {
     /* Copy the sensor type. */
     property = NULL;
     if (!CFDictionaryGetValueIfPresent(prop_dict, CFSTR("type"), &property))
-      continue;
+      goto release;
     if (CFGetTypeID(property) != CFStringGetTypeID())
-      continue;
+      goto release;
     if (!CFStringGetCString(property, type, sizeof(type),
                             kCFStringEncodingASCII))
-      continue;
+      goto release;
     type[sizeof(type) - 1] = '\0';
 
     /* Copy the sensor location. This will be used as `instance'. */
     property = NULL;
     if (!CFDictionaryGetValueIfPresent(prop_dict, CFSTR("location"), &property))
-      continue;
+      goto release;
     if (CFGetTypeID(property) != CFStringGetTypeID())
-      continue;
+      goto release;
     if (!CFStringGetCString(property, inst, sizeof(inst),
                             kCFStringEncodingASCII))
-      continue;
+      goto release;
     inst[sizeof(inst) - 1] = '\0';
     for (int i = 0; i < 128; i++) {
       if (inst[i] == '\0')
@@ -149,11 +151,11 @@ static int as_read(void) {
     property = NULL;
     if (!CFDictionaryGetValueIfPresent(prop_dict, CFSTR("current-value"),
                                        &property))
-      continue;
+      goto release;
     if (CFGetTypeID(property) != CFNumberGetTypeID())
-      continue;
+      goto release;
     if (!CFNumberGetValue(property, kCFNumberIntType, &value_int))
-      continue;
+      goto release;
 
     /* Found e.g. in the 1.5GHz PowerBooks */
     if (strcmp(type, "temperature") == 0) {
@@ -167,7 +169,7 @@ static int as_read(void) {
       sstrncpy(type, "fanspeed", sizeof(type));
     } else if (strcmp(type, "voltage") == 0) {
       /* Leave this to the battery plugin. */
-      continue;
+      goto release;
     } else if (strcmp(type, "adc") == 0) {
       value_double = ((double)value_int) / 10.0;
       sstrncpy(type, "fanspeed", sizeof(type));
@@ -178,8 +180,8 @@ static int as_read(void) {
 
     as_submit(type, inst, value_double);
 
+  release:
     CFRelease(prop_dict);
-    IOObjectRelease(io_obj);
   } /* while (iterator) */
 
   IOObjectRelease(iterator);
