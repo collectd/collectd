@@ -42,9 +42,7 @@
  */
 #define GOOGLE_TOKEN_URL "https://accounts.google.com/o/oauth2/token"
 
-/* Max send buffer size, since there will be only one writer thread and
- * monitoring api supports up to 100K bytes in one request, 64K is reasonable
- */
+/* Maximum size of a token response. */
 #define MAX_BUFFER_SIZE 65536
 
 struct oauth_s {
@@ -68,6 +66,9 @@ typedef struct memory_s memory_t;
 #define OAUTH_GRANT_TYPE "urn:ietf:params:oauth:grant-type:jwt-bearer"
 #define OAUTH_EXPIRATION_TIME TIME_T_TO_CDTIME_T(3600)
 #define OAUTH_HEADER "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+/* Timeouts for the token request, in seconds. */
+#define OAUTH_CONNECT_TIMEOUT 10L
+#define OAUTH_TIMEOUT 30L
 
 static const char OAUTH_CLAIM_FORMAT[] = "{"
                                          "\"iss\":\"%s\","
@@ -83,8 +84,10 @@ static size_t write_memory(void *contents, size_t size, size_t nmemb, /* {{{ */
   memory_t *mem = (memory_t *)userp;
   char *tmp;
 
-  if (0x7FFFFFF0 < mem->size || 0x7FFFFFF0 - mem->size < realsize) {
-    ERROR("integer overflow");
+  if (realsize > MAX_BUFFER_SIZE - mem->size) {
+    ERROR("utils_oauth: write_memory: response exceeds %i bytes, "
+          "aborting transfer.",
+          MAX_BUFFER_SIZE);
     return 0;
   }
 
@@ -360,6 +363,8 @@ static int new_token(oauth_t *auth) /* {{{ */
 
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, OAUTH_CONNECT_TIMEOUT);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, OAUTH_TIMEOUT);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_memory);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &data);
   curl_easy_setopt(curl, CURLOPT_POST, 1L);
