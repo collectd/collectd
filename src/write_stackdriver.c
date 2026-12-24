@@ -123,6 +123,11 @@ typedef struct {
 } api_error_t;
 
 static api_error_t *parse_api_error(char const *body) {
+  /* The write callback is not called for an empty response body. */
+  if (body == NULL) {
+    return NULL;
+  }
+
   char errbuf[1024];
   yajl_val root = yajl_tree_parse(body, errbuf, sizeof(errbuf));
   if (root == NULL) {
@@ -247,7 +252,7 @@ static int do_post(wg_callback_t *cb, char const *url, void const *payload,
       }
     } else if (http_code >= 500) {
       WARNING("write_stackdriver plugin: POST %s: %s", url,
-              ret_content->memory);
+              ret_content->memory ? ret_content->memory : "(empty body)");
     }
   }
 
