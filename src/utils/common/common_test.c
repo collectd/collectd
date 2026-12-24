@@ -231,6 +231,35 @@ DEF_TEST(escape_string) {
   return 0;
 }
 
+DEF_TEST(sanitize_log_message) {
+  struct {
+    char const *str;
+    char const *want;
+  } cases[] = {
+      {"", ""},
+      {"foo bar", "foo bar"},
+      {"foo\r\n", "foo"},
+      {"foo\n\n", "foo"},
+      {"\r\n", ""},
+      {"foo\nbar\r\nbaz\n", "foo bar  baz"},
+      {"a\001b\033[0mc\037d\177e", "a b [0mc d e"},
+      {"tab\there", "tab\there"},
+      {"gr\xc3\xbc\xc3\x9f", "gr\xc3\xbc\xc3\x9f"},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char buffer[32] = {0};
+
+    strncpy(buffer, cases[i].str, sizeof(buffer) - 1);
+    sanitize_log_message(buffer);
+    EXPECT_EQ_STR(cases[i].want, buffer);
+  }
+
+  sanitize_log_message(NULL);
+
+  return 0;
+}
+
 DEF_TEST(strunescape) {
   char buffer[32] = {0};
   int status;
@@ -391,6 +420,7 @@ int main(void) {
   RUN_TEST(escape_slashes);
   RUN_TEST(escape_string);
   RUN_TEST(strunescape);
+  RUN_TEST(sanitize_log_message);
   RUN_TEST(parse_values);
   RUN_TEST(value_to_rate);
 
