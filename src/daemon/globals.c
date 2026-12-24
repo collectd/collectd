@@ -45,6 +45,11 @@ kstat_ctl_t *kc;
 #endif
 
 void hostname_set(char const *hostname) {
+  /* Init callbacks may run again while other threads read hostname_g. Keep the
+   * pointer valid if the name does not change. */
+  if ((hostname_g != NULL) && (strcmp(hostname_g, hostname) == 0))
+    return;
+
   char *h = strdup(hostname);
   if (h == NULL)
     return;
