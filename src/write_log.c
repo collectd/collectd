@@ -56,7 +56,12 @@ static int wl_write_graphite(const data_set_t *ds, const value_list_t *vl) {
   if (status != 0) /* error message has been printed already. */
     return status;
 
-  INFO("%s", buffer);
+  /* format_graphite() returns one "\r\n" terminated line per data source. Log
+   * each of them separately. */
+  char *saveptr = NULL;
+  for (char *line = strtok_r(buffer, "\r\n", &saveptr); line != NULL;
+       line = strtok_r(NULL, "\r\n", &saveptr))
+    INFO("%s", line);
 
   return 0;
 } /* int wl_write_graphite */
