@@ -149,6 +149,10 @@ HTTP
   if ($GraphWidth)
   {
     $GraphWidth =~ s/\D//g;
+    if ($GraphWidth && ($GraphWidth > 4000))
+    {
+      $GraphWidth = 4000;
+    }
   }
 
   if (!$GraphWidth)
@@ -159,6 +163,10 @@ HTTP
   if ($GraphHeight)
   {
     $GraphHeight =~ s/\D//g;
+    if ($GraphHeight && ($GraphHeight > 4000))
+    {
+      $GraphHeight = 4000;
+    }
   }
 
   if (!$GraphHeight)
