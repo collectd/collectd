@@ -44,8 +44,10 @@
 #include <sensors/sensors.h>
 #endif
 
-static const char *config_keys[] = {"Sensor", "IgnoreSelected",
-                                    "SensorConfigFile", "UseLabels"};
+static const char *config_keys[] = {
+    "Sensor", "IgnoreSelected", "SensorConfigFile",
+    "UseLabels", /* legacy option */
+};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 typedef struct featurelist {
@@ -56,7 +58,6 @@ typedef struct featurelist {
 } featurelist_t;
 
 static char *conffile;
-static bool use_labels;
 
 enum {
   FAM_VOLTAGE,
@@ -120,13 +121,6 @@ static char const *const hw_types[FAM_MAX] = {
     [FAM_POWER] = "power",     [FAM_HUMIDITY] = "humidity",
 };
 
-/* Type names used to match the "Sensor" option. */
-static char const *const match_types[FAM_MAX] = {
-    [FAM_VOLTAGE] = "voltage",    [FAM_CURRENT] = "current",
-    [FAM_FAN_SPEED] = "fanspeed", [FAM_TEMPERATURE] = "temperature",
-    [FAM_POWER] = "power",        [FAM_HUMIDITY] = "humidity",
-};
-
 static featurelist_t *first_feature;
 static ignorelist_t *sensor_list;
 
@@ -151,7 +145,8 @@ static int sensors_config(const char *key, const char *value) {
     if (IS_TRUE(value))
       ignorelist_set_invert(sensor_list, 0);
   } else if (strcasecmp(key, "UseLabels") == 0) {
-    use_labels = IS_TRUE(value);
+    NOTICE("sensors plugin: The \"UseLabels\" option has been removed. It has "
+           "no effect anymore.");
   } else {
     return -1;
   }
@@ -314,8 +309,7 @@ static int sensors_family(int feature_type) {
 } /* int sensors_family */
 
 /* sensors_append appends one reading to the matching family in fams, unless
- * the sensor is ignored by il. label is the sensor's descriptive label if
- * "UseLabels" is enabled and NULL otherwise. */
+ * the sensor is ignored by il. label is the sensor's descriptive label. */
 static void sensors_append(metric_family_t *fams, int feature_type,
                            char const *chip, char const *feature,
                            char const *label, double value, ignorelist_t *il) {
@@ -324,8 +318,7 @@ static void sensors_append(metric_family_t *fams, int feature_type,
     return;
 
   strbuf_t match_key = STRBUF_CREATE;
-  strbuf_printf(&match_key, "%s/%s-%s", chip, match_types[fam],
-                (label != NULL) ? label : feature);
+  strbuf_printf(&match_key, "%s/%s-%s", chip, hw_types[fam], feature);
   if (il != NULL && ignorelist_match(il, match_key.ptr)) {
     STRBUF_DESTROY(match_key);
     return;
@@ -367,7 +360,7 @@ static int sensors_read(void) {
     if (sensors_snprintf_chip_name(chip, sizeof(chip), fl->chip) < 0)
       continue;
 
-    char *label = use_labels ? sensors_get_label(fl->chip, fl->feature) : NULL;
+    char *label = sensors_get_label(fl->chip, fl->feature);
 
     sensors_append(fams, fl->feature->type, chip, fl->feature->name, label,
                    value, sensor_list);

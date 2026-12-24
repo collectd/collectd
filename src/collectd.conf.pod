@@ -9130,9 +9130,9 @@ I<it8712-isa-0290/voltage-in1>" will cause collectd to gather data for the
 voltage sensor I<in1> of the I<it8712> on the isa bus at the address 0290.
 
 The value passed to this option has the format
-"I<chip-bus-address>/I<type>-I<feature>", where I<type> is one of C<voltage>,
-C<current>, C<fanspeed>, C<temperature>, C<power> or C<humidity>. If
-B<UseLabels> is enabled, I<feature> is the sensor's label.
+"I<chip-bus-address>/I<type>-I<feature>", where I<chip-bus-address> is the
+value of the C<hw.parent> label, I<type> is the value of the C<hw.type>
+label, and I<feature> is the value of the C<hw.name> label.
 
 See F</"IGNORELISTS"> for details.
 
@@ -9145,13 +9145,6 @@ in. Sometimes, however, it's easier/preferred to collect all sensors I<except> a
 few ones. This option enables you to do that: By setting B<IgnoreSelected> to
 I<true> the effect of B<Sensor> is inverted: All selected sensors are ignored
 and all other sensors are collected.
-
-=item B<UseLabels> I<true>|I<false>
-
-When set to I<true>, the sensor's descriptive label (e.g. "VCore") is reported
-in the B<hw.sensor_location> label and used to match the B<Sensor> option. When
-set to I<false> (the default), no B<hw.sensor_location> label is added and the
-B<Sensor> option matches the feature name (e.g. "in0").
 
 =back
 

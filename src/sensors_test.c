@@ -60,8 +60,8 @@ DEF_TEST(sensors_append) {
 
   ignorelist_t *il = ignorelist_create(/* invert = */ 0);
   CHECK_NOT_NULL(il);
-  CHECK_ZERO(ignorelist_add(il, "chip-0/fanspeed-fan2"));
-  CHECK_ZERO(ignorelist_add(il, "chip-0/temperature-Core 1"));
+  CHECK_ZERO(ignorelist_add(il, "chip-0/fan-fan2"));
+  CHECK_ZERO(ignorelist_add(il, "chip-0/temperature-temp2"));
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
     printf("# case %zu: %s\n", i, cases[i].feature);
