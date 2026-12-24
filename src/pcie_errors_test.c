@@ -552,6 +552,21 @@ DEF_TEST(device_status_errors) {
   return 0;
 }
 
+DEF_TEST(cyclic_capability_list) {
+  pcie_device_t dev = {0};
+
+  /* Every read returns 0x40: a list entry which points to itself. */
+  memset(g_buff, 0x40, sizeof(g_buff));
+  EXPECT_EQ_INT(-1, pcie_find_cap_exp(&dev));
+
+  /* An extended capability with ID 2 whose next pointer is 0x140. */
+  uint32_t header = 0x14000002;
+  memcpy(g_buff, &header, sizeof(header));
+  EXPECT_EQ_INT(-1, pcie_find_ecap_aer(&dev));
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(clear_dev_list);
   RUN_TEST(add_to_list);
@@ -565,6 +580,7 @@ int main(void) {
   RUN_TEST(dispatch_correctable_errors);
   RUN_TEST(dispatch_uncorrectable_errors);
   RUN_TEST(device_status_errors);
+  RUN_TEST(cyclic_capability_list);
 
   END_TEST;
 }

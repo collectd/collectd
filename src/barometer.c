@@ -115,6 +115,11 @@
 
 #define MPL3115_NUM_CONV_VALS 5
 
+/* Number of times to wait another 10 ms for the data-ready bits. A conversion
+ * takes at most 512 ms (oversampling 128) and in active mode the sensor starts
+ * one per second by default, so 2 s is well above both. */
+#define MPL3115_DR_RETRIES 200
+
 /* ------------ BMP085 defines ------------ */
 /* I2C address of the BMP085 sensor */
 #define BMP085_I2C_ADDRESS 0x77
@@ -834,12 +839,17 @@ static int MPL3115_read(double *pressure, double *temperature) {
     return 1;
   }
 
+  int retries = MPL3115_DR_RETRIES;
   while ((res & MPL3115_DR_STATUS_DR) != MPL3115_DR_STATUS_DR) {
+    if (retries-- <= 0) {
+      ERROR("barometer: MPL3115_read - timeout waiting for data");
+      return 1;
+    }
+
     /* try some extra sleep... */
     usleep(10000);
 
-    /* ... and repeat the check. The conversion has to finish sooner or later.
-     */
+    /* ... and repeat the check. */
     res = i2c_smbus_read_byte_data(i2c_bus_fd, MPL3115_REG_STATUS);
     if (res < 0) {
       ERROR("barometer: MPL3115_read - cannot read status register: %s",
@@ -1060,9 +1070,11 @@ static int BMP085_read_coeffs(void) {
  * @param adc_temp     adc temperature value to be converted
  * @param pressure     computed real pressure
  * @param temperature  computed real temperature
+ *
+ * @return Zero when successful
  */
-static void BMP085_convert_adc_to_real(long adc_pressure, long adc_temperature,
-                                       double *pressure, double *temperature)
+static int BMP085_convert_adc_to_real(long adc_pressure, long adc_temperature,
+                                      double *pressure, double *temperature)
 
 {
   long X1, X2, X3;
@@ -1074,6 +1086,11 @@ static void BMP085_convert_adc_to_real(long adc_pressure, long adc_temperature,
 
   /* calculate real temperature */
   X1 = ((adc_temperature - bmp085_AC6) * bmp085_AC5) >> 15;
+  if ((X1 + bmp085_MD) == 0) {
+    ERROR("barometer: BMP085_convert_adc_to_real - invalid sensor data: "
+          "X1 + MD is zero");
+    return -1;
+  }
   X2 = (bmp085_MC << 11) / (X1 + bmp085_MD);
 
   /* B5, T */
@@ -1100,6 +1117,11 @@ static void BMP085_convert_adc_to_real(long adc_pressure, long adc_temperature,
 
   /* B7, P */
   B7 = (unsigned long)(adc_pressure - B3) * (50000 >> bmp085_oversampling);
+  if (B4 == 0) {
+    ERROR("barometer: BMP085_convert_adc_to_real - invalid sensor data: "
+          "B4 is zero");
+    return -1;
+  }
   if (B7 < 0x80000000) {
     P = (B7 << 1) / B4;
   } else {
@@ -1113,6 +1135,8 @@ static void BMP085_convert_adc_to_real(long adc_pressure, long adc_temperature,
   *pressure = P / 100.0; // in [hPa]
   DEBUG("barometer: BMP085_convert_adc_to_real - got %lf hPa, %lf C", *pressure,
         *temperature);
+
+  return 0;
 }
 
 /**
@@ -1179,8 +1203,9 @@ static int BMP085_read(double *pressure, double *temperature) {
         "raw temperature ADC value = %ld",
         adc_pressure, adc_temperature);
 
-  BMP085_convert_adc_to_real(adc_pressure, adc_temperature, pressure,
-                             temperature);
+  if (BMP085_convert_adc_to_real(adc_pressure, adc_temperature, pressure,
+                                 temperature))
+    return 1;
 
   return 0;
 }

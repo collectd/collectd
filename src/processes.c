@@ -270,6 +270,11 @@ typedef struct procstat {
   unsigned long vmem_code;
   unsigned long stack_size;
 
+  /* Whether vmem_data and vmem_code were read from a running process and
+   * whether reading them failed for a process. */
+  bool has_vmem;
+  bool missing_vmem;
+
   derive_t vmem_minflt_counter;
   derive_t vmem_majflt_counter;
 
@@ -576,8 +581,14 @@ static void ps_list_add(const char *name, const char *cmdline,
     ps->num_maps += entry->num_maps;
     ps->vmem_size += entry->vmem_size;
     ps->vmem_rss += entry->vmem_rss;
-    ps->vmem_data += entry->vmem_data;
-    ps->vmem_code += entry->vmem_code;
+    if ((entry->vmem_data != -1) && (entry->vmem_code != -1)) {
+      ps->vmem_data += entry->vmem_data;
+      ps->vmem_code += entry->vmem_code;
+      if (entry->num_proc != 0)
+        ps->has_vmem = true;
+    } else {
+      ps->missing_vmem = true;
+    }
     ps->stack_size += entry->stack_size;
 
     if ((entry->io_rchar != -1) && (entry->io_wchar != -1)) {
@@ -634,6 +645,8 @@ static void ps_list_reset(void) {
     ps->vmem_data = 0;
     ps->vmem_code = 0;
     ps->stack_size = 0;
+    ps->has_vmem = false;
+    ps->missing_vmem = false;
 
     ps->delay_cpu = NAN;
     ps->delay_blkio = NAN;
@@ -868,15 +881,18 @@ static void ps_submit_proc_list(procstat_t *ps) {
   vl.values_len = 1;
   plugin_dispatch_values(&vl);
 
-  sstrncpy(vl.type, "ps_data", sizeof(vl.type));
-  vl.values[0].gauge = ps->vmem_data;
-  vl.values_len = 1;
-  plugin_dispatch_values(&vl);
+  /* Don't report a sum if the data of all processes is unavailable. */
+  if (ps->has_vmem || !ps->missing_vmem) {
+    sstrncpy(vl.type, "ps_data", sizeof(vl.type));
+    vl.values[0].gauge = ps->vmem_data;
+    vl.values_len = 1;
+    plugin_dispatch_values(&vl);
 
-  sstrncpy(vl.type, "ps_code", sizeof(vl.type));
-  vl.values[0].gauge = ps->vmem_code;
-  vl.values_len = 1;
-  plugin_dispatch_values(&vl);
+    sstrncpy(vl.type, "ps_code", sizeof(vl.type));
+    vl.values[0].gauge = ps->vmem_code;
+    vl.values_len = 1;
+    plugin_dispatch_values(&vl);
+  }
 
   sstrncpy(vl.type, "ps_stacksize", sizeof(vl.type));
   vl.values[0].gauge = ps->stack_size;
