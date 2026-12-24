@@ -7394,7 +7394,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_dpdk_telemetry="no (requires v5 compatibility mode)"
 	plugin_drbd="no (requires v5 compatibility mode)"
 	plugin_email="no (requires v5 compatibility mode)"
-	plugin_fscache="no (requires v5 compatibility mode)"
 	plugin_gps="no (requires v5 compatibility mode)"
 	plugin_hddtemp="no (requires v5 compatibility mode)"
 	plugin_intel_rdt="no (requires v5 compatibility mode)"
