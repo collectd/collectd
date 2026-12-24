@@ -51,6 +51,11 @@ collected or received and to submit own values. This Perl-module is simply a
 little abstraction layer over this interface to make it even easier for
 programmers to interact with the daemon.
 
+The protocol is line based, so each run of line breaks in an argument is
+replaced with one space. The daemon reads lines of up to 1023 bytes, including
+the newline. Longer commands are not sent; the method returns false and sets
+the error message.
+
 =cut
 
 use strict;
@@ -140,11 +145,25 @@ sub _escape_argument
 {
 	my $arg = shift;
 
-	return $arg if $arg =~ /^\w+$/;
+	# A line break would start a new command.
+	$arg =~ s#[\r\n]+# #g;
+
+	return $arg if $arg =~ /^\w+\z/;
 
 	$arg =~ s#\\#\\\\#g;
 	$arg =~ s#"#\\"#g;
 	return "\"$arg\"";
+}
+
+# The daemon reads lines of up to 1023 bytes, including the newline. Longer
+# lines are split and the rest is run as another command.
+sub _message_too_long
+{
+	my $msg = shift;
+
+	# print() sends strings with wide characters as UTF-8.
+	utf8::encode ($msg) if $msg =~ /[^\x00-\xff]/;
+	return length ($msg) > 1023;
 }
 
 # Handle socket errors.
@@ -178,6 +197,13 @@ sub _socket_command {
 	} else {
 		$command .= "\n";
 	}
+
+	if (_message_too_long ($command))
+	{
+		$self->{error} = 'Command is too long';
+		return;
+	}
+
 	_debug "-> $command";
 	while (not $fh->print($command)) {
 		return if $self->_socket_error ('print');
@@ -233,8 +259,12 @@ sub _send_message
 	
 	$msg .= "\n" unless $msg =~/\n$/;
 	
-	#1024 is default buffer size at unixsock.c us_handle_client()
-	warn "Collectd::Unixsock->_send_message(\$msg): message is too long!" if length($msg) > 1024;
+	if (_message_too_long ($msg))
+	{
+		warn "Collectd::Unixsock->_send_message(\$msg): message is too long!";
+		$self->{error} = 'Message is too long';
+		return;
+	}
 	
 	_debug "-> $msg";
 	while (not $fh->print($msg)) {
@@ -524,6 +554,11 @@ B<plugin_instance>, B<type>, and B<type_instance>, are optional. When given,
 the notification is associated with the performance data of that identifier.
 For more details, please see L<collectd-unixsock(5)>.
 
+=item I<Meta data>
+
+Other options, such as C<s:name>, are passed on as they are. Their names may
+only consist of letters, digits, underscores and colons.
+
 =back
 
 =cut
@@ -548,6 +583,12 @@ sub putnotif
 	{
 		cluck ("Invalid `severity: " . $args{severity});
 		return;
+	}
+
+	for my $key (keys %args)
+	{
+		cluck ("Invalid argument name `$key'"), return
+			unless $key =~ /^\w[\w:]*\z/;
 	}
 
 	$args{time} ||= time;
@@ -594,13 +635,14 @@ sub flush
 
 	my $msg = "FLUSH";
 
-	$msg .= " timeout=$args{timeout}" if defined $args{timeout};
+	$msg .= " timeout=" . _escape_argument ($args{timeout})
+		if defined $args{timeout};
 
 	if ($args{plugins})
 	{
 		foreach my $plugin (@{$args{plugins}})
 		{
-			$msg .= " plugin=" . $plugin;
+			$msg .= " plugin=" . _escape_argument ($plugin);
 		}
 	}
 
@@ -621,7 +663,8 @@ sub flush
 			$ident_str = _create_identifier ($identifier) or return;
 			$ident_str = ' identifier=' . _escape_argument ($ident_str);
 
-			if (length($msg)+length($ident_str) >= 1023) { #1024 - 1 byte for \n
+			# Never send $pre alone: that would flush everything.
+			if ($msg ne $pre && _message_too_long ("$msg$ident_str\n")) {
 				$self->_send_message($msg) or return;
 				$msg = $pre;
 			}
