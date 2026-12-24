@@ -31,6 +31,8 @@
 
 #include <curl/curl.h>
 
+#define CC_MAX_RESPONSE_SIZE (64 * 1024 * 1024)
+
 /*
  * Data types
  */
@@ -98,6 +100,13 @@ static size_t cc_curl_callback(void *buf, /* {{{ */
   wp = user_data;
   if (wp == NULL)
     return 0;
+
+  if (len > CC_MAX_RESPONSE_SIZE - wp->buffer_fill) {
+    ERROR("curl plugin: response exceeds %i bytes, "
+          "aborting transfer.",
+          CC_MAX_RESPONSE_SIZE);
+    return 0;
+  }
 
   if ((wp->buffer_fill + len) >= wp->buffer_size) {
     char *temp;
