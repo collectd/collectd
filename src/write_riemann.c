@@ -630,6 +630,15 @@ static void wrr_free(void *p) /* {{{ */
 
   pthread_mutex_unlock(&host->lock);
   pthread_mutex_destroy(&host->lock);
+
+  if (host->batch_msg != NULL)
+    riemann_message_free(host->batch_msg);
+  sfree(host->name);
+  sfree(host->event_service_prefix);
+  sfree(host->node);
+  sfree(host->tls_ca_file);
+  sfree(host->tls_cert_file);
+  sfree(host->tls_key_file);
   sfree(host);
 } /* }}} void wrr_free */
 
