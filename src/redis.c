@@ -622,8 +622,7 @@ static void redis_check_connection(redis_node_t *rn) {
   if (rn->passwd) {
     redisReply *rr;
 
-    DEBUG("redis plugin: authenticating node `%s' passwd(%s).", rn->name,
-          rn->passwd);
+    DEBUG("redis plugin: authenticating node `%s'.", rn->name);
 
     if ((rr = c_redisCommand(rn, "AUTH %s", rn->passwd)) == NULL) {
       WARNING("redis plugin: unable to authenticate on node `%s'.", rn->name);
