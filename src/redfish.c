@@ -108,6 +108,8 @@ typedef struct redfish_ctx_s redfish_ctx_t;
 
 /* Globals */
 static redfish_ctx_t ctx;
+/* Protects ctx.jobs */
+static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int redfish_cleanup(void);
 static int redfish_validate_config(void);
@@ -862,16 +864,26 @@ static void *redfish_worker_thread(void __attribute__((unused)) * args) {
   for (;;) {
     usleep(10);
 
-    if (DEQ_IS_EMPTY(ctx.jobs))
-      continue;
-
+    /* The thread must not be cancelled while it holds the lock or owns a job
+     * which is not in the queue. */
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
 
+    pthread_mutex_lock(&jobs_lock);
     redfish_job_t *job = DEQ_HEAD(ctx.jobs);
-    getPayloadByPathAsync(job->service_query->service->redfish,
-                          job->service_query->query->endpoint, NULL,
-                          redfish_process_payload, job);
-    DEQ_REMOVE_HEAD(ctx.jobs);
+    if (job != NULL)
+      DEQ_REMOVE_HEAD(ctx.jobs);
+    pthread_mutex_unlock(&jobs_lock);
+
+    /* On success redfish_process_payload() owns the job and may already have
+     * freed it. If the request could not be started, it is never called. */
+    if (job != NULL &&
+        !getPayloadByPathAsync(job->service_query->service->redfish,
+                               job->service_query->query->endpoint, NULL,
+                               redfish_process_payload, job)) {
+      WARNING(PLUGIN_NAME ": Failed to start query for service name \"%s\"",
+              job->service_query->service->name);
+      redfish_job_destroy(job);
+    }
 
     pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
   }
@@ -908,7 +920,9 @@ static int redfish_read(__attribute__((unused)) user_data_t *ud) {
       serv_res->service = service;
       job->service_query = serv_res;
 
+      pthread_mutex_lock(&jobs_lock);
       DEQ_INSERT_TAIL(ctx.jobs, job);
+      pthread_mutex_unlock(&jobs_lock);
     }
   }
   return 0;
@@ -928,11 +942,13 @@ static int redfish_cleanup(void) {
   }
 
   /* Cleaning worker's queue */
+  pthread_mutex_lock(&jobs_lock);
   while (!DEQ_IS_EMPTY(ctx.jobs)) {
     redfish_job_t *job = DEQ_HEAD(ctx.jobs);
     DEQ_REMOVE_HEAD(ctx.jobs);
     redfish_job_destroy(job);
   }
+  pthread_mutex_unlock(&jobs_lock);
 
   for (llentry_t *le = llist_head(ctx.services); le; le = le->next) {
     redfish_service_t *service = (redfish_service_t *)le->value;
