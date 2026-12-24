@@ -101,6 +101,7 @@ struct redfish_ctx_s {
   llist_t *services;
   c_avl_tree_t *queries;
   pthread_t worker_thread;
+  bool worker_thread_running;
   redfish_job_list_t jobs;
 };
 typedef struct redfish_ctx_s redfish_ctx_t;
@@ -233,7 +234,10 @@ static int redfish_init(void) {
     ERROR(PLUGIN_NAME ": Creation of thread failed");
     return ret;
   }
+  ctx.worker_thread_running = true;
 
+  /* The services are not freed if something fails below. redfish_cleanup(),
+   * which is also called after a failed init, takes care of that. */
   for (llentry_t *le = llist_head(ctx.services); le != NULL; le = le->next) {
     redfish_service_t *service = (redfish_service_t *)le->value;
     /* Ignore redfish version */
@@ -258,26 +262,17 @@ static int redfish_init(void) {
     service->query_ptrs = llist_create();
     if (service->query_ptrs == NULL) {
       ERROR(PLUGIN_NAME ": Failed to allocate memory for service query list");
-      goto error;
+      return -ENOMEM;
     }
 
     /* Preparing query pointers list for every service */
     if (strset_foreach(service->queries, redfish_append_query_ptr,
                        service->query_ptrs) != 0) {
-      goto error;
+      return -ENOMEM;
     }
   }
 
   return 0;
-
-error:
-  /* Freeing libredfish resources & llists */
-  for (llentry_t *le = llist_head(ctx.services); le != NULL; le = le->next) {
-    redfish_service_t *service = (redfish_service_t *)le->value;
-
-    redfish_service_destroy(service);
-  }
-  return -ENOMEM;
 }
 
 static int redfish_preconfig(void) {
@@ -924,12 +919,16 @@ static int redfish_read(__attribute__((unused)) user_data_t *ud) {
 
 static int redfish_cleanup(void) {
   INFO(PLUGIN_NAME ": Cleaning up");
-  /* Shutting down a worker thread */
-  if (pthread_cancel(ctx.worker_thread) != 0)
-    ERROR(PLUGIN_NAME ": Failed to cancel the worker thread");
+  /* Shutting down a worker thread, if init got far enough to create it */
+  if (ctx.worker_thread_running) {
+    if (pthread_cancel(ctx.worker_thread) != 0)
+      ERROR(PLUGIN_NAME ": Failed to cancel the worker thread");
 
-  if (pthread_join(ctx.worker_thread, NULL) != 0)
-    ERROR(PLUGIN_NAME ": Failed to join the worker thread");
+    if (pthread_join(ctx.worker_thread, NULL) != 0)
+      ERROR(PLUGIN_NAME ": Failed to join the worker thread");
+
+    ctx.worker_thread_running = false;
+  }
 
   /* Cleaning worker's queue */
   while (!DEQ_IS_EMPTY(ctx.jobs)) {
@@ -944,6 +943,7 @@ static int redfish_cleanup(void) {
     redfish_service_destroy(service);
   }
   llist_destroy(ctx.services);
+  ctx.services = NULL;
 
   c_avl_iterator_t *i = c_avl_get_iterator(ctx.queries);
 
@@ -975,6 +975,7 @@ static int redfish_cleanup(void) {
 
   c_avl_iterator_destroy(i);
   c_avl_destroy(ctx.queries);
+  ctx.queries = NULL;
 
   return 0;
 }
