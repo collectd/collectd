@@ -110,6 +110,18 @@ static int zookeeper_connect(void) {
       WARNING("zookeeper: socket(2) failed: %s", STRERRNO);
       continue;
     }
+
+    /* Set a timeout so that a stalled server cannot block us forever. */
+    struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+    if (setsockopt(sk, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("zookeeper plugin: setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+    }
+    if (setsockopt(sk, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("zookeeper plugin: setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+    }
+
     status = (int)connect(sk, ai->ai_addr, ai->ai_addrlen);
     if (status != 0) {
       close(sk);
@@ -150,7 +162,8 @@ static int zookeeper_query(char *buffer, size_t buffer_size) {
                              buffer_size - buffer_fill, /* flags = */ 0)) !=
          0) {
     if (status < 0) {
-      if ((errno == EAGAIN) || (errno == EINTR))
+      /* EAGAIN means that the receive timeout expired. */
+      if (errno == EINTR)
         continue;
       ERROR("zookeeper: Error reading from socket: %s", STRERRNO);
       close(sk);

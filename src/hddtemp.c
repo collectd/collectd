@@ -123,6 +123,17 @@ static char *hddtemp_query_daemon(void) {
       continue;
     }
 
+    /* Set a timeout so that a stalled server cannot block us forever. */
+    struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("hddtemp plugin: setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+    }
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("hddtemp plugin: setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+    }
+
     /* connect to the hddtemp daemon */
     if (connect(fd, (struct sockaddr *)ai_ptr->ai_addr, ai_ptr->ai_addrlen)) {
       INFO("hddtemp plugin: connect (%s, %s) failed: %s", host, port, STRERRNO);
@@ -172,7 +183,8 @@ static char *hddtemp_query_daemon(void) {
       break;
     } else if (status == -1) {
 
-      if ((errno == EAGAIN) || (errno == EINTR))
+      /* EAGAIN means that the receive timeout expired. */
+      if (errno == EINTR)
         continue;
 
       ERROR("hddtemp plugin: Error reading from socket: %s", STRERRNO);
