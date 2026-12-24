@@ -93,10 +93,11 @@ static int start_message_assembly(parser_job_data_t *self) {
          self->messages_max_len);
     if (self->resize_message_buffer(self, self->messages_max_len +
                                               MSG_STOR_INC_STEP) != 0) {
-      ERROR(UTIL_NAME ": Insufficient message buffer size: %zu. Remaining "
-                      "messages for this read will be skipped",
+      ERROR(UTIL_NAME ": Insufficient message buffer size: %zu. Message "
+                      "will be skipped",
             self->messages_max_len);
-      self->message_idx = self->messages_max_len;
+      /* Stay on the last slot, which holds a completed message */
+      --(self->message_idx);
       return -1;
     }
   }
