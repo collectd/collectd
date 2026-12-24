@@ -85,6 +85,9 @@
 #define CEPH_CB_CONTINUE 1
 #define CEPH_CB_ABORT 0
 
+/* Longest number token accepted in a JSON reply */
+#define CEPH_MAX_NUMBER_LEN 128
+
 #if HAVE_YAJL_V2
 typedef size_t yajl_len_t;
 #else
@@ -260,12 +263,18 @@ static int ceph_cb_boolean(void *ctx, int bool_val) { return CEPH_CB_CONTINUE; }
 static int ceph_cb_number(void *ctx, const char *number_val,
                           yajl_len_t number_len) {
   yajl_struct *state = (yajl_struct *)ctx;
-  char buffer[number_len + 1];
+  char buffer[CEPH_MAX_NUMBER_LEN + 1];
   char key[2 * DATA_MAX_NAME_LEN] = {0};
   int status;
 
+  if (number_len > CEPH_MAX_NUMBER_LEN) {
+    ERROR("ceph plugin: Number of %zu bytes in JSON exceeds the maximum of %d.",
+          (size_t)number_len, CEPH_MAX_NUMBER_LEN);
+    return CEPH_CB_ABORT;
+  }
+
   memcpy(buffer, number_val, number_len);
-  buffer[sizeof(buffer) - 1] = '\0';
+  buffer[number_len] = '\0';
 
   for (size_t i = 0; i < state->depth; i++) {
     if (state->stack[i] == NULL)
@@ -777,7 +786,8 @@ static int add_last(struct ceph_daemon *d, const char *ds_n, double cur_sum,
  */
 static int update_last(struct ceph_daemon *d, const char *ds_n, int index,
                        double cur_sum, uint64_t cur_count) {
-  if ((d->last_idx > index) &&
+  /* index is -1 if the counter was not found in the last poll data. */
+  if ((index >= 0) && (d->last_idx > index) &&
       (strcmp(d->last_poll_data[index]->ds_name, ds_n) == 0)) {
     d->last_poll_data[index]->last_sum = cur_sum;
     d->last_poll_data[index]->last_count = cur_count;
@@ -1114,12 +1124,16 @@ static int cconn_process_json(struct cconn *io) {
                        /* jsonText = */ NULL, /* jsonTextLen = */ 0);
     ERROR("ceph plugin: yajl_parse_complete failed: %s", (char *)errmsg);
     yajl_free_error(hand, errmsg);
-    yajl_free(hand);
-    return 1;
+    result = 1;
   }
 
 done:
   yajl_free(hand);
+  /* An aborted parse leaves keys behind. */
+  for (size_t i = 0; i < io->yajl.depth; i++)
+    sfree(io->yajl.stack[i]);
+  sfree(io->yajl.key);
+  io->yajl.depth = 0;
   return result;
 }
 
