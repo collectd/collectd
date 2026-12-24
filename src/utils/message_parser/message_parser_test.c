@@ -61,6 +61,11 @@ static int start_message_assembly_mock_success(parser_job_data_t *self) {
   return 0;
 }
 
+static int resize_message_buffer_mock_error(parser_job_data_t *self,
+                                            size_t new_size) {
+  return -1;
+}
+
 static void message_item_assembly_mock(parser_job_data_t *self,
                                        checked_match_t *cm,
                                        char *const *matches) {
@@ -188,6 +193,29 @@ DEF_TEST(start_msg_item_assembly_3) {
   EXPECT_EQ_INT(0, job->message_item_idx);
   EXPECT_EQ_INT(1 + MSG_STOR_INC_STEP, job->messages_max_len);
   EXPECT_EQ_INT(0, ret);
+  sfree(job->messages_storage);
+  sfree(job);
+
+  return 0;
+}
+
+DEF_TEST(start_msg_item_assembly_4) {
+  parser_job_data_t *job = calloc(1, sizeof(*job));
+
+  job->messages_max_len = 1;
+  job->message_idx = 0;
+  job->messages_storage =
+      calloc(job->messages_max_len, sizeof(*job->messages_storage));
+  job->messages_storage[0].started = true;
+  job->messages_storage[0].completed = true;
+  job->resize_message_buffer = resize_message_buffer_mock_error;
+
+  int ret = start_message_assembly(job);
+
+  EXPECT_EQ_INT(-1, ret);
+  EXPECT_EQ_INT(0, job->message_idx);
+  EXPECT_EQ_INT(1, job->messages_max_len);
+  OK(job->messages_storage[0].completed);
   sfree(job->messages_storage);
   sfree(job);
 
@@ -499,6 +527,7 @@ int main(void) {
   RUN_TEST(start_msg_item_assembly_1);
   RUN_TEST(start_msg_item_assembly_2);
   RUN_TEST(start_msg_item_assembly_3);
+  RUN_TEST(start_msg_item_assembly_4);
   /* resize_message_buffer */
   RUN_TEST(resize_msg_buffer);
   /* end_message assembly */
