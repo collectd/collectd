@@ -169,6 +169,17 @@ static FILE *olsrd_connect(void) /* {{{ */
       continue;
     }
 
+    /* Set a timeout so that a stalled server cannot block us forever. */
+    struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("olsrd plugin: setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+    }
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("olsrd plugin: setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+    }
+
     status = connect(fd, ai_ptr->ai_addr, ai_ptr->ai_addrlen);
     if (status != 0) {
       ERROR("olsrd plugin: connect failed: %s", STRERRNO);
@@ -536,6 +547,10 @@ static int olsrd_read_table(FILE *fh, /* {{{ */
 
   lineno = 0;
   while (fgets(buffer, sizeof(buffer), fh) != NULL) {
+    /* fgets() returns a partial line if the receive timeout expires. */
+    if (ferror(fh))
+      break;
+
     /* An empty line ends the table. */
     buffer_len = strchomp(buffer);
     if (buffer_len == 0) {
@@ -585,7 +600,12 @@ static int olsrd_read(void) /* {{{ */
   fputs("\r\n", fh);
   fflush(fh);
 
-  while (fgets(buffer, sizeof(buffer), fh) != NULL) {
+  /* The error flag may have been set while reading a table. */
+  while (!ferror(fh) && fgets(buffer, sizeof(buffer), fh) != NULL) {
+    /* fgets() returns a partial line if the receive timeout expires. */
+    if (ferror(fh))
+      break;
+
     buffer_len = strchomp(buffer);
     if (buffer_len == 0)
       continue;
@@ -610,9 +630,16 @@ static int olsrd_read(void) /* {{{ */
     }
   } /* while (fgets) */
 
+  int status = 0;
+  if (ferror(fh)) {
+    ERROR("olsrd plugin: Reading from %s:%s failed.", olsrd_get_node(),
+          olsrd_get_service());
+    status = -1;
+  }
+
   fclose(fh);
 
-  return 0;
+  return status;
 } /* }}} int olsrd_read */
 
 static int olsrd_shutdown(void) /* {{{ */
