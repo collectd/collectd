@@ -2297,6 +2297,15 @@ tcpconns_la_LIBADD =
 if BUILD_WITH_LIBKVM_NLIST
 tcpconns_la_LIBADD += -lkvm
 endif
+
+test_plugin_tcpconns_SOURCES = src/tcpconns_test.c
+test_plugin_tcpconns_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_tcpconns_LDADD = libplugin_mock.la
+if BUILD_WITH_LIBKVM_NLIST
+test_plugin_tcpconns_LDADD += -lkvm
+endif
+check_PROGRAMS += test_plugin_tcpconns
+TESTS += test_plugin_tcpconns
 endif
 
 if BUILD_PLUGIN_TEAMSPEAK2
