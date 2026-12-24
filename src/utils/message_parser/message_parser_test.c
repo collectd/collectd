@@ -458,6 +458,38 @@ DEF_TEST(msg_parser_read_3) {
   return 0;
 }
 
+DEF_TEST(msg_parser_read_4) {
+  message_t *messages = NULL;
+
+  /* Enough messages to grow the buffer beyond its initial size */
+  CHECK_ZERO(write_log("w", ""));
+  for (int i = 0; i <= MSG_STOR_INIT_LEN; i++)
+    CHECK_ZERO(write_log("a", "BEGIN\nitem first\nEND\n"));
+  parser_job_data_t *job = message_parser_init(TEST_LOG, 0, 2, log_patterns,
+                                               STATIC_ARRAY_SIZE(log_patterns));
+  CHECK_NOT_NULL(job);
+
+  EXPECT_EQ_INT(MSG_STOR_INIT_LEN + 1,
+                message_parser_read(job, &messages, true));
+  OK(job->messages_max_len > MSG_STOR_INIT_LEN);
+
+  /* A message spanning two reads */
+  CHECK_ZERO(write_log("a", "BEGIN\nitem split\n"));
+  EXPECT_EQ_INT(0, message_parser_read(job, &messages, false));
+  CHECK_ZERO(write_log("a", "END\n"));
+  EXPECT_EQ_INT(1, message_parser_read(job, &messages, false));
+  EXPECT_EQ_STR("split", messages[0].message_items[0].value);
+
+  /* With nothing left to parse the buffer shrinks again */
+  EXPECT_EQ_INT(0, message_parser_read(job, &messages, false));
+  EXPECT_EQ_INT(MSG_STOR_INIT_LEN, job->messages_max_len);
+
+  message_parser_cleanup(job);
+  unlink(TEST_LOG);
+
+  return 0;
+}
+
 int main(void) {
   /* message_item_assembly */
   RUN_TEST(msg_item_assembly);
@@ -481,6 +513,7 @@ int main(void) {
   RUN_TEST(msg_parser_read_1);
   RUN_TEST(msg_parser_read_2);
   RUN_TEST(msg_parser_read_3);
+  RUN_TEST(msg_parser_read_4);
 
   END_TEST;
 }
