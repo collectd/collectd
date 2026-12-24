@@ -137,6 +137,12 @@ static bool have_gcrypt(void) /* {{{ */
   need_init = false;
 
 #if HAVE_GCRYPT_H
+  /* Another part of the program may have initialized libgcrypt already. */
+  if (gcry_control(GCRYCTL_ANY_INITIALIZATION_P)) {
+    result = true;
+    return true;
+  }
+
 #if GCRYPT_VERSION_NUMBER < 0x010600
   if (gcry_control(GCRYCTL_SET_THREAD_CBS, &gcry_threads_pthread))
     return false;
@@ -145,7 +151,7 @@ static bool have_gcrypt(void) /* {{{ */
   if (!gcry_check_version(GCRYPT_VERSION))
     return false;
 
-  if (!gcry_control(GCRYCTL_INIT_SECMEM, 32768, 0))
+  if (gcry_control(GCRYCTL_INIT_SECMEM, 32768, 0))
     return false;
 
   gcry_control(GCRYCTL_INITIALIZATION_FINISHED, 0);
@@ -548,7 +554,7 @@ static int nb_add_encryption(lcc_network_buffer_t *nb) /* {{{ */
   memcpy(nb->buffer + 2, &pkg_length, sizeof(pkg_length));
 
   /* Calculate what to hash */
-  hash_ptr = nb->buffer + PART_ENCRYPTION_AES256_SIZE;
+  hash_ptr = nb->buffer + nb->encr_header_len;
   hash_size = package_length - nb->encr_header_len;
 
   /* Calculate what to encrypt */
@@ -645,6 +651,12 @@ void lcc_network_buffer_destroy(lcc_network_buffer_t *nb) /* {{{ */
   if (nb == NULL)
     return;
 
+#if HAVE_GCRYPT_H
+  if (nb->encr_cypher != NULL)
+    gcry_cipher_close(nb->encr_cypher);
+#endif
+  free(nb->username);
+  free(nb->password);
   free(nb->buffer);
   free(nb);
 } /* }}} void lcc_network_buffer_destroy */
