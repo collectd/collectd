@@ -38,6 +38,9 @@
 #define DEFAULT_HOST "127.0.0.1"
 #define DEFAULT_PORT "51234"
 
+/* Maximum number of lines read from the server per request */
+#define TSS2_MAX_LINES 1000
+
 /*
  * Variables
  */
@@ -209,6 +212,19 @@ static int tss2_get_socket(FILE **ret_read_fh, FILE **ret_write_fh) {
       continue;
     }
 
+    /* Set a timeout so that a stalled server cannot block us forever. */
+    struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+    if (setsockopt(sd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("teamspeak2 plugin: setsockopt(SO_RCVTIMEO) failed: %s",
+              STRERRNO);
+    }
+    if (setsockopt(sd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) !=
+        0) {
+      WARNING("teamspeak2 plugin: setsockopt(SO_SNDTIMEO) failed: %s",
+              STRERRNO);
+    }
+
     /* Try to connect */
     status = connect(sd, ai_ptr->ai_addr, ai_ptr->ai_addrlen);
     if (status != 0) {
@@ -255,6 +271,8 @@ static int tss2_get_socket(FILE **ret_read_fh, FILE **ret_write_fh) {
               "from remote host %s:%s.",
               config_host ? config_host : DEFAULT_HOST,
               config_port ? config_port : DEFAULT_PORT);
+      tss2_close_socket();
+      return -1;
     }
     buffer[sizeof(buffer) - 1] = '\0';
 
@@ -360,6 +378,7 @@ static int tss2_vserver_gapl(FILE *read_fh, FILE *write_fh,
    */
   gauge_t packet_loss = NAN;
   int status;
+  int line = 0;
 
   status = tss2_send_request(write_fh, "gapl\r\n");
   if (status != 0) {
@@ -371,6 +390,15 @@ static int tss2_vserver_gapl(FILE *read_fh, FILE *write_fh,
     char buffer[4096];
     char *value;
     char *endptr = NULL;
+
+    if (++line > TSS2_MAX_LINES) {
+      ERROR("teamspeak2 plugin: Too many lines received from server.");
+      tss2_close_socket();
+      /* Set to NULL just to make sure no one uses these FHs anymore. */
+      read_fh = NULL;
+      write_fh = NULL;
+      return -1;
+    }
 
     status = tss2_receive_line(read_fh, buffer, sizeof(buffer));
     if (status != 0) {
@@ -436,6 +464,7 @@ static int tss2_read_vserver(vserver_list_t *vserver) {
   derive_t tx_packets = 0;
   gauge_t packet_loss = NAN;
   int valid = 0;
+  int line = 0;
 
   char plugin_instance[DATA_MAX_NAME_LEN] = {0};
 
@@ -476,6 +505,16 @@ static int tss2_read_vserver(vserver_list_t *vserver) {
     char *key;
     char *value;
     char *endptr = NULL;
+
+    if (++line > TSS2_MAX_LINES) {
+      ERROR("teamspeak2 plugin: Too many lines received from server.");
+      tss2_close_socket();
+      /* Set to NULL just to make sure no one uses these FHs anymore. */
+      read_fh = NULL;
+      write_fh = NULL;
+      status = -1;
+      break;
+    }
 
     /* Read one line of the server's answer */
     status = tss2_receive_line(read_fh, buffer, sizeof(buffer));
