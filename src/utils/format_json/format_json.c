@@ -235,6 +235,11 @@ static int meta_data_keys_to_json(char *buffer, size_t buffer_size, /* {{{ */
   for (size_t i = 0; i < keys_num; ++i) {
     int type;
     char *key = keys[i];
+    char escaped_key[512];
+
+    status = json_escape_string(escaped_key, sizeof(escaped_key), key);
+    if (status != 0)
+      return status;
 
     type = meta_data_type(meta, key);
     if (type == MD_TYPE_STRING) {
@@ -247,24 +252,24 @@ static int meta_data_keys_to_json(char *buffer, size_t buffer_size, /* {{{ */
         if (status != 0)
           return status;
 
-        BUFFER_ADD(",\"%s\":%s", key, temp);
+        BUFFER_ADD(",%s:%s", escaped_key, temp);
       }
     } else if (type == MD_TYPE_SIGNED_INT) {
       int64_t value = 0;
       if (meta_data_get_signed_int(meta, key, &value) == 0)
-        BUFFER_ADD(",\"%s\":%" PRIi64, key, value);
+        BUFFER_ADD(",%s:%" PRIi64, escaped_key, value);
     } else if (type == MD_TYPE_UNSIGNED_INT) {
       uint64_t value = 0;
       if (meta_data_get_unsigned_int(meta, key, &value) == 0)
-        BUFFER_ADD(",\"%s\":%" PRIu64, key, value);
+        BUFFER_ADD(",%s:%" PRIu64, escaped_key, value);
     } else if (type == MD_TYPE_DOUBLE) {
       double value = 0.0;
       if (meta_data_get_double(meta, key, &value) == 0)
-        BUFFER_ADD(",\"%s\":%f", key, value);
+        BUFFER_ADD(",%s:%f", escaped_key, value);
     } else if (type == MD_TYPE_BOOLEAN) {
       bool value = false;
       if (meta_data_get_boolean(meta, key, &value) == 0)
-        BUFFER_ADD(",\"%s\":%s", key, value ? "true" : "false");
+        BUFFER_ADD(",%s:%s", escaped_key, value ? "true" : "false");
     }
   } /* for (keys) */
 
@@ -578,11 +583,10 @@ static int format_alert(yajl_gen g, notification_t const *n) /* {{{ */
   }
 
   JSON_ADD(g, "severity");
-  JSON_ADD(g, (n->severity == NOTIF_FAILURE)
-                  ? "FAILURE"
-                  : (n->severity == NOTIF_WARNING)
-                        ? "WARNING"
-                        : (n->severity == NOTIF_OKAY) ? "OKAY" : "UNKNOWN");
+  JSON_ADD(g, (n->severity == NOTIF_FAILURE)   ? "FAILURE"
+              : (n->severity == NOTIF_WARNING) ? "WARNING"
+              : (n->severity == NOTIF_OKAY)    ? "OKAY"
+                                               : "UNKNOWN");
 
   JSON_ADD(g, "service");
   JSON_ADD(g, "collectd");
