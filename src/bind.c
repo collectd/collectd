@@ -58,6 +58,8 @@
 #include <libxml/parser.h>
 #include <libxml/xpath.h>
 
+#define BIND_MAX_RESPONSE_SIZE (64 * 1024 * 1024)
+
 #ifndef BIND_DEFAULT_URL
 #define BIND_DEFAULT_URL "http://localhost:8053/"
 #endif
@@ -272,6 +274,13 @@ static size_t bind_curl_callback(void *buf, size_t size, /* {{{ */
 
   if (len == 0)
     return len;
+
+  if (len > BIND_MAX_RESPONSE_SIZE - bind_buffer_fill) {
+    ERROR("bind plugin: statistics response exceeds %i bytes, "
+          "aborting transfer.",
+          BIND_MAX_RESPONSE_SIZE);
+    return 0;
+  }
 
   if ((bind_buffer_fill + len) >= bind_buffer_size) {
     char *temp = realloc(bind_buffer, bind_buffer_fill + len + 1);
