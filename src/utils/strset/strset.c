@@ -116,6 +116,22 @@ int strset_add(strset_t *set, char const *s) {
   return 0;
 }
 
+int strset_add_array(strset_t *set, char const *const *items,
+                     size_t items_num) {
+  if (set == NULL || (items == NULL && items_num > 0)) {
+    return EINVAL;
+  }
+
+  for (size_t i = 0; i < items_num; i++) {
+    int status = strset_add(set, items[i]);
+    if (status != 0 && status != EEXIST) {
+      return status;
+    }
+  }
+
+  return 0;
+}
+
 bool strset_contains(strset_t const *set, char const *s) {
   if ((set == NULL) || (s == NULL)) {
     return false;
