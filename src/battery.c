@@ -258,6 +258,8 @@ static void get_via_generic_iokit(double *ret_capacity_full, /* {{{ */
     status = IORegistryEntryCreateCFProperties(
         io_obj, (CFMutableDictionaryRef *)&bat_root_dict, kCFAllocatorDefault,
         kNilOptions);
+    /* The properties are a copy, the object itself is not needed anymore. */
+    IOObjectRelease(io_obj);
     if (status != kIOReturnSuccess) {
       DEBUG("IORegistryEntryCreateCFProperties failed.");
       continue;
