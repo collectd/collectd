@@ -190,6 +190,7 @@ static int logfile_notification(const notification_t *n,
   APPEND(buf_ptr, buf_len, "message", n->message);
 
   buf[sizeof(buf) - 1] = '\0';
+  sanitize_log_message(buf);
 
   logfile_print(buf, LOG_INFO, (n->time != 0) ? n->time : cdtime());
 

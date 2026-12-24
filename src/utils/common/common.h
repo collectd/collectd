@@ -264,6 +264,13 @@ int strunescape(char *buf, size_t buf_len);
  */
 __attribute__((nonnull(1))) size_t strstripnewline(char *buffer);
 
+/**
+ * Makes a message safe for line based logs: removes trailing newline
+ * characters (CR and LF) and replaces all remaining ASCII control characters
+ * except tab with a space. Bytes >= 0x80 are kept. msg may be NULL.
+ */
+void sanitize_log_message(char *msg);
+
 /*
  * NAME
  *   timeval_cmp
