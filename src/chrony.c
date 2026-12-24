@@ -71,6 +71,7 @@ static uint32_t g_chrony_seq_is_initialized;
 #define CHRONY_DEFAULT_HOST "localhost"
 #define CHRONY_DEFAULT_PORT "323"
 #define CHRONY_DEFAULT_TIMEOUT 2
+#define CHRONY_MAX_SOURCES 10000
 
 /* Return codes (collectd expects non-zero on errors) */
 #define CHRONY_RC_OK 0
@@ -529,6 +530,12 @@ static int chrony_query(const int p_command, tChrony_Request *p_req,
     if (chrony_recv_response(p_resp, resp_size, p_resp_size) != 0)
       break;
 
+    if (*p_resp_size < sizeof(p_resp->header)) {
+      ERROR(PLUGIN_NAME ": Reply too short (Was: %zu, expected: %zu)",
+            *p_resp_size, sizeof(p_resp->header));
+      return CHRONY_RC_FAIL;
+    }
+
     DEBUG(PLUGIN_NAME ": Received response: .version = %u, .type = %u, .cmd = "
                       "%u, .reply = %u, .status = %u, .seq = %u",
           p_resp->header.f_version, p_resp->header.f_type,
@@ -574,6 +581,13 @@ static int chrony_query(const int p_command, tChrony_Request *p_req,
       return CHRONY_RC_FAIL;
     }
 
+    /* Error replies have no body, so check this only after the status. */
+    if (*p_resp_size < resp_size) {
+      ERROR(PLUGIN_NAME ": Reply too short (Was: %zu, expected: %zu)",
+            *p_resp_size, resp_size);
+      return CHRONY_RC_FAIL;
+    }
+
     /* Good result */
     return CHRONY_RC_OK;
   } while (0);
@@ -597,7 +611,7 @@ static void chrony_init_req(tChrony_Request *p_req) {
 /* Original code licensed as GPLv2, by Richard P. Purnow, Miroslav Lichvar */
 /* Original name: double UTI_tFloatNetworkToHost(tFloat f) */
 static double ntohf(tFloat p_float) {
-/* Convert tFloat in Network-bit-order to double in host-bit-order */
+  /* Convert tFloat in Network-bit-order to double in host-bit-order */
 
 #define FLOAT_EXP_BITS 7
 #define FLOAT_EXP_MIN (-(1 << (FLOAT_EXP_BITS - 1)))
@@ -854,6 +868,11 @@ static int chrony_request_sources_count(unsigned int *p_count) {
   }
 
   *p_count = ntohl(chrony_resp.body.n_sources.f_n_sources);
+  if (*p_count > CHRONY_MAX_SOURCES) {
+    ERROR(PLUGIN_NAME ": Too many clock sources (Was: %u, maximum: %d)",
+          *p_count, CHRONY_MAX_SOURCES);
+    return CHRONY_RC_FAIL;
+  }
   DEBUG(PLUGIN_NAME ": Getting data of %d clock sources", *p_count);
 
   return CHRONY_RC_OK;
