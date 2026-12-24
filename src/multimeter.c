@@ -52,7 +52,7 @@ static int multimeter_read_value(double *value) {
     time_end.tv_sec++;
 
     while (1) {
-      char buf[LINE_LENGTH];
+      char buf[LINE_LENGTH + 1];
       char *range;
       int status;
       fd_set rfds;
@@ -88,6 +88,7 @@ static int multimeter_read_value(double *value) {
 
         /* Format: "DC 00.000mV  \r" */
         if (status > 0 && status == LINE_LENGTH) {
+          buf[LINE_LENGTH] = '\0';
           *value = strtod(buf + 2, &range);
 
           if (range > (buf + 6)) {
