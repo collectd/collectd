@@ -137,6 +137,12 @@ static bool have_gcrypt(void) /* {{{ */
   need_init = false;
 
 #if HAVE_GCRYPT_H
+  /* Another part of the program may have initialized libgcrypt already. */
+  if (gcry_control(GCRYCTL_ANY_INITIALIZATION_P)) {
+    result = true;
+    return true;
+  }
+
 #if GCRYPT_VERSION_NUMBER < 0x010600
   if (gcry_control(GCRYCTL_SET_THREAD_CBS, &gcry_threads_pthread))
     return false;
@@ -145,7 +151,7 @@ static bool have_gcrypt(void) /* {{{ */
   if (!gcry_check_version(GCRYPT_VERSION))
     return false;
 
-  if (!gcry_control(GCRYCTL_INIT_SECMEM, 32768, 0))
+  if (gcry_control(GCRYCTL_INIT_SECMEM, 32768, 0))
     return false;
 
   gcry_control(GCRYCTL_INITIALIZATION_FINISHED, 0);
