@@ -251,6 +251,17 @@ static int dpdk_telemetry_cleanup(void) {
   return 0;
 }
 
+static void dpdk_telemetry_set_timeout(int fd) {
+  /* Set a timeout so that a stalled peer cannot block us forever. */
+  struct timeval timeout = CDTIME_T_TO_TIMEVAL(plugin_get_interval());
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+    WARNING(PLUGIN_NAME ": setsockopt(SO_RCVTIMEO) failed: %s", STRERRNO);
+  }
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+    WARNING(PLUGIN_NAME ": setsockopt(SO_SNDTIMEO) failed: %s", STRERRNO);
+  }
+}
+
 static int dpdk_telemetry_socket_init(void) {
   DEBUG(PLUGIN_NAME ": %s:%d", __FUNCTION__, __LINE__);
   char message[BUF_SIZE];
@@ -268,6 +279,8 @@ static int dpdk_telemetry_socket_init(void) {
           strerror(errno));
     return -1;
   }
+  /* Also limits connect(). */
+  dpdk_telemetry_set_timeout(client.s_send);
   client.s_recv = socket(AF_UNIX, SOCK_SEQPACKET, 0);
   if (client.s_recv < 0) {
     ERROR(PLUGIN_NAME ": Failed to open message socket errno(%d), error(%s)",
@@ -275,6 +288,8 @@ static int dpdk_telemetry_socket_init(void) {
     dpdk_telemetry_cleanup();
     return -1;
   }
+  /* Also limits accept(). */
+  dpdk_telemetry_set_timeout(client.s_recv);
   client.addr.sun_family = AF_UNIX;
   snprintf(client.addr.sun_path, sizeof(client.addr.sun_path), "%s",
            client.dpdk_path);
@@ -319,6 +334,8 @@ static int dpdk_telemetry_socket_init(void) {
     dpdk_telemetry_cleanup();
     return -1;
   }
+  /* The accepted socket does not inherit the timeouts. */
+  dpdk_telemetry_set_timeout(client.fd);
   return 0;
 }
 
@@ -357,10 +374,11 @@ static int dpdk_telemetry_read(user_data_t *ud) {
             ": Could not send request for stats errno(%d), error(%s)",
             errno, strerror(errno));
       if (errno == EBADF || errno == ECONNRESET || errno == ENOTCONN ||
-          errno == EPIPE) {
+          errno == EPIPE || errno == EAGAIN) {
+        /* Do not resend: nothing would read the reply, and a later request
+         * would get it instead of its own. */
         dpdk_telemetry_cleanup();
         dpdk_telemetry_socket_init();
-        send(client.fd, json_string[i], strlen(json_string[i]), 0);
       }
     } else {
       bytes = recv(client.fd, buffer, sizeof(buffer) - 1, 0);
