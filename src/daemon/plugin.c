@@ -2015,7 +2015,7 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
           DEBUG(
               "plugin_dispatch_cache_event: Callback \"%s\" subscribed to %s.",
               cef->name, name);
-          callbacks_mask |= (1 << (i));
+          callbacks_mask |= (1UL << i);
         } else {
           DEBUG("plugin_dispatch_cache_event: Callback \"%s\" ignores %s.",
                 cef->name, name);
@@ -2036,7 +2036,7 @@ void plugin_dispatch_cache_event(enum cache_event_type_e event_type,
       if (!callback)
         continue;
 
-      if (callbacks_mask && (1 << (i)) == 0)
+      if ((callbacks_mask & (1UL << i)) == 0)
         continue;
 
       cache_event_t event = (cache_event_t){
