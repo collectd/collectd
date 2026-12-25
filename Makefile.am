@@ -2071,6 +2071,15 @@ redis_la_SOURCES = src/redis.c
 redis_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBHIREDIS_CPPFLAGS)
 redis_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBHIREDIS_LDFLAGS)
 redis_la_LIBADD = -lhiredis
+
+test_plugin_redis_SOURCES = src/redis_test.c \
+	src/daemon/configfile.c \
+	src/daemon/types_list.c
+test_plugin_redis_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBHIREDIS_CPPFLAGS)
+test_plugin_redis_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBHIREDIS_LDFLAGS)
+test_plugin_redis_LDADD = liboconfig.la libplugin_mock.la -lhiredis
+check_PROGRAMS += test_plugin_redis
+TESTS += test_plugin_redis
 endif
 
 if BUILD_PLUGIN_ROUTEROS
