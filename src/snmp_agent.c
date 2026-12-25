@@ -94,6 +94,8 @@ struct table_definition_s {
   index_key_t index_keys[MAX_INDEX_KEYS]; /* Stores information about what each
                                              index key represents */
   int index_keys_len;
+  /* Index handed out by `snmp_agent_update_index()', see below. */
+  int next_index;
   netsnmp_variable_list *index_list_cont; /* Index key container used for
                                              generating as well as parsing
                                              OIDs, not thread-safe */
@@ -123,6 +125,9 @@ typedef struct data_definition_s data_definition_t;
 
 struct snmp_agent_ctx_s {
   pthread_t thread;
+  /* Locking order: `agentx_lock' is always acquired before `lock', and only
+   * in the outermost functions. Acquiring them in the opposite order would
+   * deadlock against the AgentX thread. */
   pthread_mutex_t lock;
   pthread_mutex_t agentx_lock;
   struct tree *tp;
@@ -650,7 +655,13 @@ static int snmp_agent_register_oid_string(const oid_t *oid,
 }
 
 static int snmp_agent_unregister_oid(oid_t *oid) {
-  int ret = c_avl_remove(g_agent->registered_oids, (void *)oid, NULL, NULL);
+  oid_t *stored_oid = NULL;
+
+  /* The tree keeps its own copy of the OID; free it, but not the `oid'
+   * passed by the caller, which may live on the stack. */
+  int ret = c_avl_remove(g_agent->registered_oids, (void *)oid,
+                         (void **)&stored_oid, NULL);
+  sfree(stored_oid);
 
   if (ret != 0)
     ERROR(PLUGIN_NAME ": Could not delete registration info");
@@ -675,9 +686,12 @@ static int snmp_agent_unregister_oid_string(oid_t *oid,
   return snmp_agent_unregister_oid(&new_oid);
 }
 
+/* Removes `index_oid' from `td' and builds a notification describing the
+ * removal into `n'. The caller is responsible for dispatching `n' after
+ * releasing all mutexes, see snmp_agent_clear_missing(). */
 static void snmp_agent_table_data_remove(data_definition_t *dd,
                                          table_definition_t *td,
-                                         oid_t *index_oid) {
+                                         oid_t *index_oid, notification_t *n) {
   int *index = NULL;
   oid_t *ind_oid = NULL;
 
@@ -689,8 +703,6 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
     if (c_avl_get(td->instance_index, index_oid, NULL) != 0)
       return;
   }
-
-  pthread_mutex_lock(&g_agent->agentx_lock);
 
   int reg_oids = -1; /* Number of registered oids for given instance */
 
@@ -705,10 +717,8 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   }
 
   /* Checking if any metrics are left registered */
-  if (reg_oids != 0) {
-    pthread_mutex_unlock(&g_agent->agentx_lock);
+  if (reg_oids != 0)
     return;
-  }
 
   /* All metrics have been unregistered. Unregistering index key OIDs */
   int keys_processed = 0;
@@ -727,7 +737,6 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
     if (++keys_processed >= td->index_keys_len)
       break;
   }
-  pthread_mutex_unlock(&g_agent->agentx_lock);
 
   /* All OIDs have been unregistered so we dont need this instance registered
    * as well */
@@ -738,14 +747,12 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   else
     ssnprintf(index_str, sizeof(index_str), "%d", *index);
 
-  notification_t n = {
+  *n = (notification_t){
       .severity = NOTIF_WARNING, .time = cdtime(), .plugin = PLUGIN_NAME};
-  sstrncpy(n.host, hostname_g, sizeof(n.host));
-  ssnprintf(n.message, sizeof(n.message),
+  sstrncpy(n->host, hostname_g, sizeof(n->host));
+  ssnprintf(n->message, sizeof(n->message),
             "Removed data row from table %s with index %s", td->name,
             index_str);
-  DEBUG(PLUGIN_NAME ": %s", n.message);
-  plugin_dispatch_notification(&n);
 
   int *val = NULL;
 
@@ -753,9 +760,7 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   sfree(val);
 
   if (index != NULL) {
-    pthread_mutex_lock(&g_agent->agentx_lock);
     snmp_agent_unregister_oid_index(&td->index_oid, *index);
-    pthread_mutex_unlock(&g_agent->agentx_lock);
 
     c_avl_remove(td->index_instance, index, NULL, (void **)&ind_oid);
     c_avl_remove(td->instance_index, index_oid, NULL, (void **)&index);
@@ -766,8 +771,9 @@ static void snmp_agent_table_data_remove(data_definition_t *dd,
   }
 }
 
-static int snmp_agent_clear_missing(const value_list_t *vl,
-                                    __attribute__((unused)) user_data_t *ud) {
+/* Zero-initialized severity (0) means "no notification to dispatch". */
+static int snmp_agent_clear_missing_nolock(const value_list_t *vl,
+                                           notification_t *n) {
   if (vl == NULL)
     return -EINVAL;
 
@@ -790,7 +796,7 @@ static int snmp_agent_clear_missing(const value_list_t *vl,
           int ret = snmp_agent_generate_index(td, vl, index_oid);
 
           if (ret == 0)
-            snmp_agent_table_data_remove(dd, td, index_oid);
+            snmp_agent_table_data_remove(dd, td, index_oid, n);
           sfree(index_oid);
 
           return ret;
@@ -800,6 +806,30 @@ static int snmp_agent_clear_missing(const value_list_t *vl,
   }
 
   return 0;
+}
+
+static int snmp_agent_clear_missing(const value_list_t *vl,
+                                    __attribute__((unused)) user_data_t *ud) {
+  notification_t n = {0};
+
+  pthread_mutex_lock(&g_agent->agentx_lock);
+  pthread_mutex_lock(&g_agent->lock);
+
+  int status = snmp_agent_clear_missing_nolock(vl, &n);
+
+  pthread_mutex_unlock(&g_agent->lock);
+  pthread_mutex_unlock(&g_agent->agentx_lock);
+
+  /* Dispatch the notification without holding any mutexes: the registered
+   * callbacks run synchronously and may write to this plugin, which would
+   * deadlock on the mutexes otherwise. The debug log is emitted here for
+   * the same reason -- log callbacks run synchronously too. */
+  if (n.severity != 0) {
+    DEBUG(PLUGIN_NAME ": %s", n.message);
+    plugin_dispatch_notification(&n);
+  }
+
+  return status;
 }
 
 static void snmp_agent_free_data(data_definition_t **dd) {
@@ -1082,8 +1112,6 @@ static int snmp_agent_form_reply(struct netsnmp_request_info_s *requests,
                                strlen((const char *)key->val.string));
 #endif
 
-    pthread_mutex_unlock(&g_agent->lock);
-
     return SNMP_ERR_NOERROR;
   }
 
@@ -1188,7 +1216,10 @@ snmp_agent_table_oid_handler(struct netsnmp_mib_handler_s *handler,
           assert(index_oid.oid_len == 1);
           ret = c_avl_get(td->index_instance, (int *)&index_oid.oid[0],
                           (void **)&temp_oid);
-          memcpy(&index_oid, temp_oid, sizeof(index_oid));
+          /* Only copy the instance's index OID if the lookup succeeded --
+           * `temp_oid' is not set otherwise. */
+          if (ret == 0)
+            memcpy(&index_oid, temp_oid, sizeof(index_oid));
         }
 
         if (ret != 0) {
@@ -1885,16 +1916,26 @@ static int snmp_agent_update_instance_oids(c_avl_tree_t *tree, oid_t *index_oid,
   }
 }
 
+/* Registers `index_oid' in `td' and builds a notification describing the
+ * addition into `n'. The caller is responsible for dispatching `n' after
+ * releasing all mutexes, see snmp_agent_collect(). */
 static int snmp_agent_update_index(data_definition_t *dd,
                                    table_definition_t *td, oid_t *index_oid,
-                                   bool *free_index_oid) {
+                                   bool *free_index_oid, notification_t *n) {
   int ret;
   int *index = NULL;
   int *value = NULL;
+  /* Whether this call created the instance, and how many data and
+   * index-key OIDs it registered so far. Used to undo our own work when a
+   * registration fails without destroying pre-existing instances. */
+  bool created = false;
+  size_t registered = 0;
+  size_t keys_registered = 0;
 
   if (c_avl_get(td->instance_index, (void *)index_oid, (void **)&index) != 0) {
     /* We'll keep index_oid stored in AVL tree */
     *free_index_oid = false;
+    created = true;
 
     /* need to generate index for the table */
     if (td->index_oid.oid_len) {
@@ -1904,14 +1945,23 @@ static int snmp_agent_update_index(data_definition_t *dd,
         goto error;
       }
 
-      *index = c_avl_size(td->instance_index) + 1;
+      /* Never reuse the index of a still existing instance: deriving the
+       * index from the tree size would hand out the index of a surviving
+       * instance once a lower-numbered instance has been removed. */
+      if (td->next_index == INT_MAX) {
+        ERROR(PLUGIN_NAME ": Row index space exhausted for '%s' table",
+              td->name);
+        ret = -ERANGE;
+        goto free_index;
+      }
+      *index = ++td->next_index;
 
       ret = c_avl_insert(td->instance_index, index_oid, index);
       if (ret != 0)
         goto free_index;
 
       ret = c_avl_insert(td->index_instance, index, index_oid);
-      if (ret < 0) {
+      if (ret != 0) {
         DEBUG(PLUGIN_NAME ": Failed to update index_instance for '%s' table",
               td->name);
         goto remove_avl_index_oid;
@@ -1941,7 +1991,8 @@ static int snmp_agent_update_index(data_definition_t *dd,
     if (ret < 0) {
       DEBUG(PLUGIN_NAME ": Failed to update instance_oids for '%s' table",
             td->name);
-      goto free_value;
+      sfree(value);
+      goto unregister_index;
     }
 
     int keys_processed = 0;
@@ -1960,10 +2011,14 @@ static int snmp_agent_update_index(data_definition_t *dd,
           ret = snmp_agent_register_oid_string(&idd->oids[i], index_oid,
                                                snmp_agent_table_oid_handler);
 
-        if (ret != 0) {
+        /* `OID_EXISTS' means a previous attempt failed after registering
+         * this OID; keep the existing registration and continue. */
+        if (ret < 0) {
           ERROR(PLUGIN_NAME ": Could not register OID");
-          goto free_index;
+          goto fail;
         }
+
+        keys_registered++;
       }
 
       if (++keys_processed >= td->index_keys_len)
@@ -1982,12 +2037,24 @@ static int snmp_agent_update_index(data_definition_t *dd,
                                            snmp_agent_table_oid_handler);
 
     if (ret < 0)
-      goto free_index;
+      goto fail;
     else if (ret == OID_EXISTS)
       break;
     else if (snmp_agent_update_instance_oids(td->instance_oids, index_oid, 1) <
-             0)
-      goto free_index;
+             0) {
+      /* The OID has been registered but could not be counted; unregister it
+       * again so that `registered' only counts OIDs that are both
+       * registered and counted. */
+      if (td->index_oid.oid_len)
+        snmp_agent_unregister_oid_index(&dd->oids[i], *index);
+      else
+        snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
+
+      ret = -1;
+      goto fail;
+    }
+
+    registered++;
   }
 
   if (ret != OID_EXISTS) {
@@ -1998,23 +2065,59 @@ static int snmp_agent_update_index(data_definition_t *dd,
     else
       ssnprintf(index_str, sizeof(index_str), "%d", *index);
 
-    notification_t n = {
+    *n = (notification_t){
         .severity = NOTIF_OKAY, .time = cdtime(), .plugin = PLUGIN_NAME};
-    sstrncpy(n.host, hostname_g, sizeof(n.host));
-    ssnprintf(n.message, sizeof(n.message),
+    sstrncpy(n->host, hostname_g, sizeof(n->host));
+    ssnprintf(n->message, sizeof(n->message),
               "Data added to table %s with index %s", td->name, index_str);
-    DEBUG(PLUGIN_NAME ": %s", n.message);
-
-    plugin_dispatch_notification(&n);
   }
 
   return 0;
 
-free_value:
+fail:
+  /* Undo the registrations performed by this call. A pre-existing instance
+   * is kept: the counter updates performed by this call are undone as
+   * well. A newly created instance is fully removed below, so that a
+   * retry does not see its OIDs as pre-existing (`OID_EXISTS'). */
+  for (size_t i = 0; i < registered; i++) {
+    if (td->index_oid.oid_len)
+      snmp_agent_unregister_oid_index(&dd->oids[i], *index);
+    else
+      snmp_agent_unregister_oid_string(&dd->oids[i], index_oid);
+
+    if (!created)
+      snmp_agent_update_instance_oids(td->instance_oids, index_oid, -1);
+  }
+
+  /* Unregister the index-key OIDs registered by this call, walking the
+   * columns in the same order as the registration loop above. */
+  for (llentry_t *de = llist_head(td->columns);
+       de != NULL && keys_registered > 0; de = de->next) {
+    data_definition_t *idd = de->value;
+
+    if (!idd->is_index_key)
+      continue;
+
+    for (size_t i = 0; i < idd->oids_len && keys_registered > 0;
+         i++, keys_registered--) {
+      if (td->index_oid.oid_len)
+        snmp_agent_unregister_oid_index(&idd->oids[i], *index);
+      else
+        snmp_agent_unregister_oid_string(&idd->oids[i], index_oid);
+    }
+  }
+
+  if (!created)
+    return ret;
+
+  /* The instance has already been added to the trees: remove all entries
+   * referencing it, so that no tree is left holding `index', `value' or
+   * `index_oid' when they are freed below and by the caller. */
+  c_avl_remove(td->instance_oids, index_oid, NULL, (void **)&value);
   sfree(value);
 unregister_index:
   if (td->index_oid.oid_len)
-    snmp_agent_unregister_oid_index(index_oid, *index);
+    snmp_agent_unregister_oid_index(&td->index_oid, *index);
 remove_avl_index:
   if (td->index_oid.oid_len)
     c_avl_remove(td->index_instance, index, NULL, NULL);
@@ -2029,7 +2132,8 @@ error:
   return ret;
 }
 
-static int snmp_agent_write(value_list_t const *vl) {
+/* Zero-initialized severity (0) means "no notification to dispatch". */
+static int snmp_agent_write(value_list_t const *vl, notification_t *n) {
   if (vl == NULL)
     return -EINVAL;
 
@@ -2053,7 +2157,8 @@ static int snmp_agent_write(value_list_t const *vl) {
           int ret = snmp_agent_generate_index(td, vl, index_oid);
 
           if (ret == 0)
-            ret = snmp_agent_update_index(dd, td, index_oid, &free_index_oid);
+            ret =
+                snmp_agent_update_index(dd, td, index_oid, &free_index_oid, n);
 
           /* Index exists or update failed */
           if (free_index_oid)
@@ -2071,13 +2176,26 @@ static int snmp_agent_write(value_list_t const *vl) {
 static int snmp_agent_collect(const data_set_t *ds, const value_list_t *vl,
                               user_data_t __attribute__((unused)) * user_data) {
 
+  notification_t n = {0};
+
+  pthread_mutex_lock(&g_agent->agentx_lock);
   pthread_mutex_lock(&g_agent->lock);
 
-  snmp_agent_write(vl);
+  int status = snmp_agent_write(vl, &n);
 
   pthread_mutex_unlock(&g_agent->lock);
+  pthread_mutex_unlock(&g_agent->agentx_lock);
 
-  return 0;
+  /* Dispatch the notification without holding any mutexes: the registered
+   * callbacks run synchronously and may write to this plugin, which would
+   * deadlock on the mutexes otherwise. The debug log is emitted here for
+   * the same reason -- log callbacks run synchronously too. */
+  if (n.severity != 0) {
+    DEBUG(PLUGIN_NAME ": %s", n.message);
+    plugin_dispatch_notification(&n);
+  }
+
+  return status;
 }
 
 static int snmp_agent_preinit(void) {
@@ -2199,11 +2317,12 @@ static void *snmp_agent_thread_run(void __attribute__((unused)) * arg) {
 
 static int snmp_agent_register_oid(oid_t *oid, Netsnmp_Node_Handler *handler) {
   netsnmp_handler_registration *reg;
+  oid_t *new_oid = NULL;
 
   if (c_avl_get(g_agent->registered_oids, (void *)oid, NULL) == 0)
     return OID_EXISTS;
   else {
-    oid_t *new_oid = calloc(1, sizeof(*new_oid));
+    new_oid = calloc(1, sizeof(*new_oid));
     if (new_oid == NULL) {
       ERROR(PLUGIN_NAME ": Could not allocate memory to register new OID");
       return -ENOMEM;
@@ -2236,22 +2355,26 @@ static int snmp_agent_register_oid(oid_t *oid, Netsnmp_Node_Handler *handler) {
   if (reg == NULL) {
     ERROR(PLUGIN_NAME ": Failed to create handler registration for OID (%s)",
           oid_str);
-    return -1;
+    goto remove_oid;
   }
-
-  pthread_mutex_lock(&g_agent->agentx_lock);
 
   if (netsnmp_register_instance(reg) != MIB_REGISTERED_OK) {
     ERROR(PLUGIN_NAME ": Failed to register handler for OID (%s)", oid_str);
-    pthread_mutex_unlock(&g_agent->agentx_lock);
-    return -1;
+    goto remove_oid;
   }
-
-  pthread_mutex_unlock(&g_agent->agentx_lock);
 
   DEBUG(PLUGIN_NAME ": Registered handler for OID (%s)", oid_str);
 
   return 0;
+
+remove_oid:
+  /* Remove the OID from the registered OIDs again: it has been stored
+   * above, but its handler is not registered, and a retry must not mistake
+   * it for an existing registration. */
+  c_avl_remove(g_agent->registered_oids, oid, (void **)&new_oid, NULL);
+  sfree(new_oid);
+
+  return -1;
 }
 
 static int snmp_agent_free_config(void) {
