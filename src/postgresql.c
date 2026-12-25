@@ -921,11 +921,20 @@ static int c_psql_flush(cdtime_t timeout,
   for (size_t i = 0; i < dbs_num; ++i) {
     c_psql_database_t *db = dbs[i];
 
+    /* Only writers open transactions. A database without writers may have
+     * been deleted already, including its lock. */
+    if (db->writers_num == 0)
+      continue;
+
+    pthread_mutex_lock(&db->db_lock);
+
     /* don't commit if the timeout is larger than the regular commit
      * interval as in that case all requested data has already been
      * committed */
     if ((db->next_commit > 0) && (db->commit_interval > timeout))
       c_psql_commit(db);
+
+    pthread_mutex_unlock(&db->db_lock);
   }
   return 0;
 } /* c_psql_flush */
