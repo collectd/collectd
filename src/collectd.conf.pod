@@ -10990,19 +10990,24 @@ the disruption in presence of storage outages.
 
 =head2 Plugin C<vmem>
 
-The C<vmem> plugin collects information about the usage of virtual memory.
-Since the statistics provided by the Linux kernel are very detailed, they are
-collected very detailed. However, to get all the details, you have to switch
-them on manually. Most people just want an overview over, such as the number of
-pages read from swap space.
+The C<vmem> plugin collects information about the usage of virtual memory from
+F</proc/vmstat> on Linux. By default it reports page faults
+(C<system.paging.faults>), swap operations (C<system.paging.operations>), paging
+I/O (C<system.memory.linux.page.io>), the current value of the C<nr_*> items
+(C<system.memory.linux.vmstat.usage> and
+C<system.memory.linux.vmstat.hugepages>), related event counters
+(C<system.memory.linux.page.activity>) and, if the kernel provides them, TLB
+flushes (C<system.memory.linux.tlb.flushes>).
 
 =over 4
 
 =item B<Verbose> B<true>|B<false>
 
-Enables verbose collection of information. This will start collecting page
-"actions", e.E<nbsp>g. page allocations, (de)activations, steals and so on.
-Part of these statistics are collected on a "per zone" basis.
+Enables verbose collection of information. This adds page "actions", e.E<nbsp>g.
+page allocations, (de)activations, scans and steals, to
+C<system.memory.linux.page.activity>, partly on a "per zone" basis. Scans and
+steals by page type (anonymous or file backed) are reported as
+C<system.memory.linux.page.reclaim>. Disabled by default.
 
 =back
 

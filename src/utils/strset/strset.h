@@ -49,6 +49,12 @@ void strset_reset(strset_t *buf);
  * failed, and EINVAL if "set" or "s" is NULL. */
 int strset_add(strset_t *set, char const *s);
 
+/* strset_add_array adds the strings in "items" to the set. If one or more
+ * entries are already present in the set, they are ignored (not treated as an
+ * error). Returns zero on success, ENOMEM if memory allocation failed, or
+ * EINVAL if "set" or "items" is NULL. */
+int strset_add_array(strset_t *set, char const *const *items, size_t items_num);
+
 /* strset_contains returns true if the string "s" is in the set and false
  * otherwise. */
 bool strset_contains(strset_t const *set, char const *s);

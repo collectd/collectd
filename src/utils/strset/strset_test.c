@@ -25,6 +25,7 @@
  */
 
 #include "testing.h"
+#include "utils/common/common.h"
 #include "utils/strset/strset.h"
 
 #include <errno.h>
@@ -140,9 +141,41 @@ DEF_TEST(foreach_stop) {
   return 0;
 }
 
+DEF_TEST(add_array) {
+  strset_t *set;
+  CHECK_NOT_NULL(set = strset_create());
+
+  char const *const initial[] = {"alpha", "beta", "gamma"};
+  CHECK_ZERO(strset_add_array(set, initial, STATIC_ARRAY_SIZE(initial)));
+  EXPECT_EQ_UINT64(3, strset_size(set));
+  EXPECT_EQ_INT(true, strset_contains(set, "alpha"));
+  EXPECT_EQ_INT(true, strset_contains(set, "beta"));
+  EXPECT_EQ_INT(true, strset_contains(set, "gamma"));
+
+  /* Duplicate entries (already in the set or duplicated within the array)
+   * must be ignored and return 0. */
+  char const *const overlaps[] = {"beta", "delta", "beta", "gamma"};
+  CHECK_ZERO(strset_add_array(set, overlaps, STATIC_ARRAY_SIZE(overlaps)));
+  EXPECT_EQ_UINT64(4, strset_size(set));
+  EXPECT_EQ_INT(true, strset_contains(set, "delta"));
+
+  /* Empty array is a no-op and succeeds. */
+  CHECK_ZERO(strset_add_array(set, NULL, 0));
+  EXPECT_EQ_UINT64(4, strset_size(set));
+
+  /* Invalid arguments return EINVAL. */
+  EXPECT_EQ_INT(EINVAL,
+                strset_add_array(NULL, initial, STATIC_ARRAY_SIZE(initial)));
+  EXPECT_EQ_INT(EINVAL, strset_add_array(set, NULL, 1));
+
+  strset_destroy(set);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(strset);
   RUN_TEST(foreach_stop);
+  RUN_TEST(add_array);
 
   END_TEST;
 }

@@ -2429,6 +2429,13 @@ if BUILD_PLUGIN_VMEM
 pkglib_LTLIBRARIES += vmem.la
 vmem_la_SOURCES = src/vmem.c
 vmem_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+vmem_la_LIBADD = libstrset.la
+
+test_plugin_vmem_SOURCES = src/vmem_test.c
+test_plugin_vmem_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_vmem_LDADD = libplugin_mock.la libstrset.la
+check_PROGRAMS += test_plugin_vmem
+TESTS += test_plugin_vmem
 endif
 
 if BUILD_PLUGIN_VSERVER

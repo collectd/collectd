@@ -7434,7 +7434,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_ubi="no (requires v5 compatibility mode)"
 	plugin_varnish="no (requires v5 compatibility mode)"
 	plugin_virt="no (requires v5 compatibility mode)"
-	plugin_vmem="no (requires v5 compatibility mode)"
 	plugin_vserver="no (requires v5 compatibility mode)"
 	plugin_wireless="no (requires v5 compatibility mode)"
 	plugin_xencpu="no (requires v5 compatibility mode)"
