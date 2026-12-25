@@ -655,7 +655,13 @@ static int snmp_agent_register_oid_string(const oid_t *oid,
 }
 
 static int snmp_agent_unregister_oid(oid_t *oid) {
-  int ret = c_avl_remove(g_agent->registered_oids, (void *)oid, NULL, NULL);
+  oid_t *stored_oid = NULL;
+
+  /* The tree keeps its own copy of the OID; free it, but not the `oid'
+   * passed by the caller, which may live on the stack. */
+  int ret = c_avl_remove(g_agent->registered_oids, (void *)oid,
+                         (void **)&stored_oid, NULL);
+  sfree(stored_oid);
 
   if (ret != 0)
     ERROR(PLUGIN_NAME ": Could not delete registration info");
@@ -1942,6 +1948,12 @@ static int snmp_agent_update_index(data_definition_t *dd,
       /* Never reuse the index of a still existing instance: deriving the
        * index from the tree size would hand out the index of a surviving
        * instance once a lower-numbered instance has been removed. */
+      if (td->next_index == INT_MAX) {
+        ERROR(PLUGIN_NAME ": Row index space exhausted for '%s' table",
+              td->name);
+        ret = -ERANGE;
+        goto free_index;
+      }
       *index = ++td->next_index;
 
       ret = c_avl_insert(td->instance_index, index_oid, index);
