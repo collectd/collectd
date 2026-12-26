@@ -105,23 +105,22 @@ static int nagios_print(char const *buffer) /* {{{ */
   return status;
 } /* }}} int nagios_print */
 
-static int nagios_notify(const notification_t *n, /* {{{ */
-                         __attribute__((unused)) user_data_t *user_data) {
+static int nagios_format(char *buffer, size_t buffer_size,
+                         notification_t const *n) {
   char svc_description[4 * DATA_MAX_NAME_LEN];
-  char host[sizeof(n->host)];
-  char buffer[4096];
-  size_t len;
-  int code;
-  int status;
-
-  status = format_name(svc_description, (int)sizeof(svc_description),
-                       /* host */ "", n->plugin, n->plugin_instance, n->type,
-                       n->type_instance);
+  int status = format_name(svc_description, (int)sizeof(svc_description),
+                           /* host */ "", n->plugin, n->plugin_instance,
+                           n->type, n->type_instance);
   if (status != 0) {
     ERROR("notify_nagios plugin: Formatting service name failed.");
     return status;
   }
 
+  for (char *ptr = svc_description; *ptr != '\0'; ptr++)
+    if (*ptr == ';')
+      *ptr = '_';
+
+  int code = NAGIOS_UNKNOWN;
   switch (n->severity) {
   case NOTIF_OKAY:
     code = NAGIOS_OK;
@@ -139,40 +138,48 @@ static int nagios_notify(const notification_t *n, /* {{{ */
 
   /* The host and the service description are fields of the command, which
    * are separated by semicolons, so they must not contain any. */
+  char host[sizeof(n->host)];
   sstrncpy(host, n->host, sizeof(host));
   for (char *ptr = host; *ptr != '\0'; ptr++)
-    if (*ptr == ';')
-      *ptr = '_';
-
-  for (char *ptr = svc_description; *ptr != '\0'; ptr++)
     if (*ptr == ';')
       *ptr = '_';
 
   /* Each line of the command file is one command, so the notification must
    * not contain line breaks. Format without the trailing newline, replace
    * the control characters, then append the newline. */
-  status = snprintf(buffer, sizeof(buffer),
-                    "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s",
-                    CDTIME_T_TO_DOUBLE(n->time), host, &svc_description[1],
-                    code, n->message);
-  if (status < 0) {
+  status = snprintf(
+      buffer, buffer_size, "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s",
+      CDTIME_T_TO_DOUBLE(n->time), host, &svc_description[1], code, n->message);
+  if (status < 0) { /* truncation is ignored */
     ERROR("notify_nagios plugin: Formatting notification failed.");
     return status;
   }
 
-  for (char *ptr = buffer; *ptr != '\0'; ptr++)
-    if ((*ptr == '\n') || (*ptr == '\r'))
+  for (char *ptr = buffer; *ptr != 0; ptr++) {
+    if ((uint8_t)*ptr < 0x20)
       *ptr = ' ';
+  }
 
-  len = strlen(buffer);
-  if (len + 2 <= sizeof(buffer)) {
+  size_t len = strlen(buffer);
+  if (len + 2 <= buffer_size) {
     buffer[len] = '\n';
     buffer[len + 1] = '\0';
   } else {
     /* The message was truncated: overwrite the last character so that the
      * command still ends with a line break. */
-    buffer[sizeof(buffer) - 2] = '\n';
-    buffer[sizeof(buffer) - 1] = '\0';
+    buffer[buffer_size - 2] = '\n';
+    buffer[buffer_size - 1] = '\0';
+  }
+
+  return 0;
+}
+
+static int nagios_notify(const notification_t *n, /* {{{ */
+                         __attribute__((unused)) user_data_t *user_data) {
+  char buffer[4096];
+  int status = nagios_format(buffer, sizeof(buffer), n);
+  if (status != 0) {
+    return status;
   }
 
   return nagios_print(buffer);
