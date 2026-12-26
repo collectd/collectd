@@ -7761,10 +7761,10 @@ L<http://www.postgresql.org/docs/manuals/>.
       Statement "SELECT magic FROM wizard WHERE host = $1;"
       Param hostname
       <Result>
-        Metric "wizard.magic"
+        MetricFamilyName "wizard.magic"
         Help "Magic available to the wizard."
         Type gauge
-        ValuesFrom magic
+        Unit "1"
       </Result>
     </Query>
 
@@ -7776,12 +7776,12 @@ L<http://www.postgresql.org/docs/manuals/>.
                                      FROM tickets) type \
                         GROUP BY type;"
       <Result>
-        Metric "rt36.tickets"
-        Label "rt36.queue" "support"
+        MetricFamilyName "rt36.tickets"
+        Unit "{ticket}"
         Help "Number of tickets by status."
         Type up_down
-        InstancesFrom "type"
-        ValuesFrom "count"
+        LabelFrom "type" "rt36.ticket.status"
+        ValueFrom "count"
       </Result>
     </Query>
 
@@ -7791,7 +7791,6 @@ L<http://www.postgresql.org/docs/manuals/>.
     </Writer>
 
     <Database foo>
-      Plugin "kingdom"
       Host "hostname"
       Port "5432"
       User "username"
@@ -7821,8 +7820,14 @@ the name of the query. The names of all queries have to be unique (see the
 B<MinVersion> and B<MaxVersion> options below for an exception to this
 rule).
 
-In each B<Query> block, there is one or more B<Result> blocks. Multiple
-B<Result> blocks may be used to extract multiple values from a single query.
+Each B<Query> contains one or more B<Result> blocks. Each block defines a
+metric family. Use multiple blocks to collect different metrics from the
+same rows with a single SQL statement.
+
+B<Upgrading from collectd 5:> Rewrite custom results using B<MetricFamilyName>,
+B<Type> and a single B<ValueFrom> per result. Replace instance options with
+labels. The B<Plugin> and B<Instance> database options and the C<instance>
+query parameter have been removed.
 
 The following configuration options are available to define the query:
 
@@ -7842,7 +7847,7 @@ allowed as long as a single non-empty command has been specified only.
 
 The returned lines will be handled separately one after another.
 
-=item B<Param> I<hostname>|I<database>|I<instance>|I<username>|I<interval>
+=item B<Param> I<hostname>|I<database>|I<username>|I<interval>
 
 Specify the parameters which should be passed to the SQL query. The parameters
 are referred to in the SQL query as B<$1>, B<$2>, etc. in the same order as
@@ -7860,11 +7865,6 @@ used, the parameter expands to "localhost".
 
 The name of the database of the current connection.
 
-=item I<instance>
-
-The name of the database plugin instance. See the B<Instance> option of the
-database specification below for details.
-
 =item I<username>
 
 The username used to connect to the database.
@@ -7878,12 +7878,6 @@ specific or global B<Interval> options).
 
 Please note that parameters are only supported by PostgreSQL's protocol
 version 3 and above which was introduced in version 7.4 of PostgreSQL.
-
-=item B<PluginInstanceFrom> I<column>
-
-Specify how to create the "PluginInstance" for reporting this query results.
-Only one column is supported. You may concatenate fields and string values in
-the query statement to get the required results.
 
 =item B<MinVersion> I<version>
 
@@ -7901,66 +7895,84 @@ example, version 8.2.3 will become 80203.
 
 =back
 
-The B<Result> block defines how to handle the values returned from the query.
-It defines which column holds which value and how to dispatch that value to
-the daemon.
+Each B<Result> produces one metric per row with a non-NULL value. Give
+each column a distinct name. Column references match the names returned
+by PostgreSQL exactly, including case.
 
 =over 4
 
-=item B<Metric> I<name>
+=item B<MetricFamilyName> I<name>
 
-Report one collectd 6 metric per row. C<db.system.name> is C<postgresql>
-and C<db.namespace> defaults to the database name. The predefined per-table
-queries use C<postgresql.schema.name> for the schema and C<db.collection.name>
-for the table. C<server.address> is the configured host or the collectd
-hostname for local sockets and localhost. An explicit B<Port> also sets
-C<server.port>.
+Required. All rows in this result share the same name, type, unit and help
+text.
 
-An explicit B<Plugin> sets C<collectd.plugin.name>. An explicit B<Instance> that
-differs from the database name sets C<collectd.plugin.instance>.
-B<PluginInstanceFrom> overrides this label for each row.
+=item B<Type> I<type>
 
-=item B<Label> I<name> I<value>
-
-Add a static label to the metric. Both arguments must be non-empty strings.
-This option can be repeated and requires B<Metric>. B<Label> overrides
-database labels of the same name. Columns selected with B<InstancesFrom>
-take precedence over static labels.
+Required. Specify C<gauge>, C<counter>, C<counter_fp>, C<up_down> or
+C<up_down_fp>.
 
 =item B<Help> I<description>
 
-Optional description of the metric family. Requires B<Metric>.
+Optional description of the metric family.
 
 =item B<Unit> I<unit>
 
 Optional UCUM unit of the metric, for example C<By> for bytes.
 
-=item B<Type> I<type>
+=item B<ValueFrom> I<column>
 
-With B<Metric>, specify C<gauge>, C<counter>, C<counter_fp>, C<up_down>
-or C<up_down_fp>. Without B<Metric>, the legacy L<types.db(5)> mapping
-applies and the number of value columns must match the data set.
+Select one numeric column. This option can only appear once per result.
+Each result that omits B<ValueFrom> uses the first column, even if other
+results also use it. A SQL NULL skips this metric without affecting other
+results for the same row.
 
-=item B<InstancePrefix> I<prefix>
+=item B<LabelFrom> I<column> [I<label name>]
 
-=item B<InstancesFrom> I<column0> [I<column1> ...]
+By default, every column except those used for values or metadata in
+B<any> result of this query becomes a label. A column named C<status>
+produces the label C<postgresql.result.status>. Column names containing
+a period are used verbatim. To supply a constant label, select a literal
+with an SQL alias.
 
-With B<Metric>, B<InstancePrefix> sets the C<collectd.type.instance> label and each
-B<InstancesFrom> column becomes a separate label named after the column.
-Choose labels that distinguish rows. Legacy results join the prefix and
-column values with hyphens to form the type instance.
+If you specify B<LabelFrom> at least once, only the columns selected by
+B<LabelFrom> in this result become query labels. An explicit label name
+is used verbatim. For example, C<LabelFrom "status" "rt36.ticket.status">
+maps the C<status> column to C<rt36.ticket.status>. NULL and empty label
+values are omitted.
 
-=item B<ValuesFrom> I<column0> [I<column1> ...]
+Choose labels that distinguish rows. Avoid selecting changing values such
+as timestamps as labels, since each distinct combination creates a new
+time series.
 
-Select the numeric value columns. B<Metric> requires exactly one column.
-Use multiple B<Result> blocks for multiple metrics.
+=item B<MetadataFrom> I<column> [I<column> ...]
 
-=item B<MetadataFrom> I<column0> [I<column1> ...]
-
-Attach the selected columns to the metric as string metadata. Metadata is
-separate from the labels used to identify the metric.
+Attach the selected non-NULL columns as string metadata. Metadata does
+not contribute to metric identity.
 
 =back
+
+The plugin also sets C<db.system.name> to C<postgresql>, C<db.namespace>
+to the database name and C<server.address> to the server address (see
+B<Host> below). C<server.port> is the port used by the connection,
+including the default port. If an automatic or explicit label conflicts
+with a connection label, the plugin rejects the entire query result before
+processing any rows. Use a SQL alias or B<LabelFrom> to rename the label.
+
+For example, the following query produces one metric per status, with
+C<postgresql.result.status> as the label and the count as the value:
+
+  <Query tickets>
+    Statement "SELECT count(*) AS value, status FROM tickets GROUP BY status"
+    <Result>
+      MetricFamilyName "rt36.tickets"
+      Type "up_down"
+      Unit "{ticket}"
+    </Result>
+  </Query>
+
+The predefined per-table queries use C<postgresql.schema.name> for the
+schema and C<db.collection.name> for the table. The predefined queries
+use C<LATERAL> and target supported PostgreSQL releases.
 
 The following predefined queries are available (the definitions can be found
 in the F<postgresql_default.conf> file which, by default, is available at
@@ -8109,31 +8121,15 @@ activating this option. The draw-back is, that data covering the specified
 amount of time will be lost, for example, if a single statement within the
 transaction fails or if the database server crashes.
 
-=item B<Plugin> I<Plugin>
-
-Use I<Plugin> as the plugin name when submitting query results from
-this B<Database>. Defaults to C<postgresql>.
-
-=item B<Instance> I<name>
-
-Specify the plugin instance name that should be used instead of the database
-name (which is the default, if this option has not been specified). This
-allows one to query multiple databases of the same name on the same host (e.g.
-when running multiple database server versions in parallel).
-The plugin instance name can also be set from the query result using
-the B<PluginInstanceFrom> option in B<Query> block.
-
 =item B<Host> I<hostname>
 
 Specify the hostname or IP of the PostgreSQL server to connect to. If the
 value begins with a slash, it is interpreted as the directory name in which to
 look for the UNIX domain socket.
 
-This option is also used to determine the hostname that is associated with a
-collected data set. If it has been omitted or either begins with with a slash
-or equals B<localhost> it will be replaced with the global hostname definition
-of collectd. Any other value will be passed literally to collectd when
-dispatching values. Also see the global B<Hostname> and B<FQDNLookup> options.
+The C<server.address> label uses the host selected by libpq, including
+when B<Service> supplies the connection settings. For UNIX domain sockets
+it uses the socket directory so that local clusters can be distinguished.
 
 =item B<Port> I<port>
 
@@ -8177,13 +8173,6 @@ Use SSL only.
 
 =back
 
-=item B<Instance> I<name>
-
-Specify the plugin instance name that should be used instead of the database
-name (which is the default, if this option has not been specified). This
-allows one to query multiple databases of the same name on the same host (e.g.
-when running multiple database server versions in parallel).
-
 =item B<KRBSrvName> I<kerberos_service_name>
 
 Specify the Kerberos service name to use when authenticating with Kerberos 5
@@ -8224,9 +8213,11 @@ callbacks are available with the C<postgresql> plugin:
 
 Flush all writer backends.
 
-=item B<postgresql->I<instance>
+=item B<postgresql->I<database>
 
-Flush all writers of the specified database instance only.
+Flush all writers for this database connection. If multiple B<Database>
+blocks have the same name, subsequent blocks use C<postgresql:N-database>,
+where I<N> is the one-based position among all B<Database> blocks.
 
 =back
 

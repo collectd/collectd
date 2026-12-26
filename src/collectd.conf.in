@@ -1426,10 +1426,10 @@
 #		Statement "SELECT magic FROM wizard WHERE host = $1;"
 #		Param hostname
 #		<Result>
-#			Metric "wizard.magic"
+#			MetricFamilyName "wizard.magic"
 #			Help "Magic available to the wizard."
 #			Type gauge
-#			ValuesFrom magic
+#			Unit "1"
 #		</Result>
 #	</Query>
 #	<Query rt36_tickets>
@@ -1440,12 +1440,12 @@
 #		                               FROM tickets) type \
 #		                  GROUP BY type;"
 #		<Result>
-#			Metric "rt36.tickets"
-#			Label "rt36.queue" "support"
+#			MetricFamilyName "rt36.tickets"
+#			Unit "{ticket}"
 #			Help "Number of tickets by status."
 #			Type up_down
-#			InstancesFrom "type"
-#			ValuesFrom "count"
+#			LabelFrom "type" "rt36.ticket.status"
+#			ValueFrom "count"
 #		</Result>
 #	</Query>
 #	<Writer sqlstore>
@@ -1456,7 +1456,6 @@
 #		StoreRates true
 #	</Writer>
 #	<Database foo>
-#		#Plugin "kingdom"
 #		Host "hostname"
 #		Port "5432"
 #		User "username"
