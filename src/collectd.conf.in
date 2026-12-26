@@ -1347,9 +1347,10 @@
 #		Statement "SELECT magic FROM wizard WHERE host = $1;"
 #		Param hostname
 #		<Result>
+#			MetricFamilyName "wizard.magic"
+#			Help "Magic available to the wizard."
 #			Type gauge
-#			InstancePrefix "magic"
-#			ValuesFrom magic
+#			Unit "1"
 #		</Result>
 #	</Query>
 #	<Query rt36_tickets>
@@ -1360,19 +1361,22 @@
 #		                               FROM tickets) type \
 #		                  GROUP BY type;"
 #		<Result>
-#			Type counter
-#			InstancePrefix "rt36_tickets"
-#			InstancesFrom "type"
-#			ValuesFrom "count"
+#			MetricFamilyName "rt36.tickets"
+#			Unit "{ticket}"
+#			Help "Number of tickets by status."
+#			Type up_down
+#			LabelFrom "type" "rt36.ticket.status"
+#			ValueFrom "count"
 #		</Result>
 #	</Query>
 #	<Writer sqlstore>
-#		# See contrib/postgresql/collectd_insert.sql for details
-#		Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7, $8, $9);"
+#		# Before upgrading from collectd 5, update your writer SQL.
+#		# collectd 6 passes seven parameters instead of nine.
+#		# See contrib/postgresql/collectd_insert_v6.sql for an example.
+#		Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7);"
 #		StoreRates true
 #	</Writer>
 #	<Database foo>
-#		#Plugin "kingdom"
 #		Host "hostname"
 #		Port "5432"
 #		User "username"

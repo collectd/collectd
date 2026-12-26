@@ -7709,9 +7709,10 @@ L<http://www.postgresql.org/docs/manuals/>.
       Statement "SELECT magic FROM wizard WHERE host = $1;"
       Param hostname
       <Result>
+        MetricFamilyName "wizard.magic"
+        Help "Magic available to the wizard."
         Type gauge
-        InstancePrefix "magic"
-        ValuesFrom magic
+        Unit "1"
       </Result>
     </Query>
 
@@ -7723,20 +7724,21 @@ L<http://www.postgresql.org/docs/manuals/>.
                                      FROM tickets) type \
                         GROUP BY type;"
       <Result>
-        Type counter
-        InstancePrefix "rt36_tickets"
-        InstancesFrom "type"
-        ValuesFrom "count"
+        MetricFamilyName "rt36.tickets"
+        Unit "{ticket}"
+        Help "Number of tickets by status."
+        Type up_down
+        LabelFrom "type" "rt36.ticket.status"
+        ValueFrom "count"
       </Result>
     </Query>
 
     <Writer sqlstore>
-      Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7, $8, $9);"
+      Statement "SELECT collectd_insert($1, $2, $3, $4, $5, $6, $7);"
       StoreRates true
     </Writer>
 
     <Database foo>
-      Plugin "kingdom"
       Host "hostname"
       Port "5432"
       User "username"
@@ -7766,8 +7768,15 @@ the name of the query. The names of all queries have to be unique (see the
 B<MinVersion> and B<MaxVersion> options below for an exception to this
 rule).
 
-In each B<Query> block, there is one or more B<Result> blocks. Multiple
-B<Result> blocks may be used to extract multiple values from a single query.
+Each B<Query> contains one or more B<Result> blocks. Each block defines a
+metric family. Use multiple blocks to collect different metrics from the
+same rows with a single SQL statement.
+
+B<Upgrading from collectd 5:> Rewrite custom results using B<MetricFamilyName>,
+B<Type> and a single B<ValueFrom> per result. Replace instance options with
+labels. The B<Plugin> and B<Instance> database options and the C<instance>
+query parameter have been removed. See F<contrib/postgresql/MIGRATION.md>
+for metric name mappings, configuration examples and writer migration steps.
 
 The following configuration options are available to define the query:
 
@@ -7787,7 +7796,7 @@ allowed as long as a single non-empty command has been specified only.
 
 The returned lines will be handled separately one after another.
 
-=item B<Param> I<hostname>|I<database>|I<instance>|I<username>|I<interval>
+=item B<Param> I<hostname>|I<database>|I<username>|I<interval>
 
 Specify the parameters which should be passed to the SQL query. The parameters
 are referred to in the SQL query as B<$1>, B<$2>, etc. in the same order as
@@ -7805,11 +7814,6 @@ used, the parameter expands to "localhost".
 
 The name of the database of the current connection.
 
-=item I<instance>
-
-The name of the database plugin instance. See the B<Instance> option of the
-database specification below for details.
-
 =item I<username>
 
 The username used to connect to the database.
@@ -7823,12 +7827,6 @@ specific or global B<Interval> options).
 
 Please note that parameters are only supported by PostgreSQL's protocol
 version 3 and above which was introduced in version 7.4 of PostgreSQL.
-
-=item B<PluginInstanceFrom> I<column>
-
-Specify how to create the "PluginInstance" for reporting this query results.
-Only one column is supported. You may concatenate fields and string values in
-the query statement to get the required results.
 
 =item B<MinVersion> I<version>
 
@@ -7846,56 +7844,84 @@ example, version 8.2.3 will become 80203.
 
 =back
 
-The B<Result> block defines how to handle the values returned from the query.
-It defines which column holds which value and how to dispatch that value to
-the daemon.
+Each B<Result> produces one metric per row with a non-NULL value. Give
+each column a distinct name. Column references match the names returned
+by PostgreSQL exactly, including case.
 
 =over 4
 
+=item B<MetricFamilyName> I<name>
+
+Required. All rows in this result share the same name, type, unit and help
+text.
+
 =item B<Type> I<type>
 
-The I<type> name to be used when dispatching the values. The type describes
-how to handle the data and where to store it. See L<types.db(5)> for more
-details on types and their configuration. The number and type of values (as
-selected by the B<ValuesFrom> option) has to match the type of the given name.
+Required. Specify C<gauge>, C<counter>, C<counter_fp>, C<up_down> or
+C<up_down_fp>.
 
-This option is mandatory.
+=item B<Help> I<description>
 
-=item B<InstancePrefix> I<prefix>
+Optional description of the metric family.
 
-=item B<InstancesFrom> I<column0> [I<column1> ...]
+=item B<Unit> I<unit>
 
-Specify how to create the "TypeInstance" for each data set (i.E<nbsp>e. line).
-B<InstancePrefix> defines a static prefix that will be prepended to all type
-instances. B<InstancesFrom> defines the column names whose values will be used
-to create the type instance. Multiple values will be joined together using the
-hyphen (C<->) as separation character.
+Optional UCUM unit of the metric, for example C<By> for bytes.
 
-The plugin itself does not check whether or not all built instances are
-different. It is your responsibility to assure that each is unique.
+=item B<ValueFrom> I<column>
 
-Both options are optional. If none is specified, the type instance will be
-empty.
+Select one numeric column. This option can only appear once per result.
+Each result that omits B<ValueFrom> uses the first column, even if other
+results also use it. A SQL NULL skips this metric without affecting other
+results for the same row.
 
-=item B<ValuesFrom> I<column0> [I<column1> ...]
+=item B<LabelFrom> I<column> [I<label name>]
 
-Names the columns whose content is used as the actual data for the data sets
-that are dispatched to the daemon. How many such columns you need is
-determined by the B<Type> setting as explained above. If you specify too many
-or not enough columns, the plugin will complain about that and no data will be
-submitted to the daemon.
+By default, every column except those used for values or metadata in
+B<any> result of this query becomes a label. A column named C<status>
+produces the label C<postgresql.result.status>. Column names containing
+a period are used verbatim. To supply a constant label, select a literal
+with an SQL alias.
 
-The actual data type, as seen by PostgreSQL, is not that important as long as
-it represents numbers. The plugin will automatically cast the values to the
-right type if it know how to do that. For that, it uses the L<strtoll(3)> and
-L<strtod(3)> functions, so anything supported by those functions is supported
-by the plugin as well.
+If you specify B<LabelFrom> at least once, only the columns selected by
+B<LabelFrom> in this result become query labels. An explicit label name
+is used verbatim. For example, C<LabelFrom "status" "rt36.ticket.status">
+maps the C<status> column to C<rt36.ticket.status>. NULL and empty label
+values are omitted.
 
-This option is required inside a B<Result> block and may be specified multiple
-times. If multiple B<ValuesFrom> options are specified, the columns are read
-in the given order.
+Choose labels that distinguish rows. Avoid selecting changing values such
+as timestamps as labels, since each distinct combination creates a new
+time series.
+
+=item B<MetadataFrom> I<column> [I<column> ...]
+
+Attach the selected non-NULL columns as string metadata. Metadata does
+not contribute to metric identity.
 
 =back
+
+The plugin also sets C<db.system.name> to C<postgresql>, C<db.namespace>
+to the database name and C<server.address> to the server address (see
+B<Host> below). C<server.port> is the port used by the connection,
+including the default port. If an automatic or explicit label conflicts
+with a connection label, the plugin rejects the entire query result before
+processing any rows. Use a SQL alias or B<LabelFrom> to rename the label.
+
+For example, the following query produces one metric per status, with
+C<postgresql.result.status> as the label and the count as the value:
+
+  <Query tickets>
+    Statement "SELECT count(*) AS value, status FROM tickets GROUP BY status"
+    <Result>
+      MetricFamilyName "rt36.tickets"
+      Type "up_down"
+      Unit "{ticket}"
+    </Result>
+  </Query>
+
+The predefined per-table queries use C<postgresql.schema.name> for the
+schema and C<db.collection.name> for the table. The predefined queries
+use C<LATERAL> and target supported PostgreSQL releases.
 
 The following predefined queries are available (the definitions can be found
 in the F<postgresql_default.conf> file which, by default, is available at
@@ -7957,78 +7983,64 @@ non-by_table queries above.
 The B<Writer> block defines a PostgreSQL writer backend. It accepts a single
 mandatory argument specifying the name of the writer. This will then be used
 in the B<Database> specification in order to activate the writer instance. The
-names of all writers have to be unique. The following options may be
-specified:
+names of all writers have to be unique. The plugin requires libpq and YAJL 2.
+
+B<Upgrading from collectd 5:> The writer now passes seven SQL parameters
+instead of nine. It writes one metric at a time instead of passing arrays
+of data source names, types and values. The meanings of parameters B<$2>
+through B<$7> have also changed.
+
+An existing B<Statement> may pass configuration checks but fail when
+the writer executes it. Before upgrading, update
+your SQL statements and adjust your database schema as needed. See
+F<contrib/postgresql/collectd_insert_v6.sql> for a sample table and function.
+
+The following options may be specified:
 
 =over 4
 
 =item B<Statement> I<sql statement>
 
-This mandatory option specifies the SQL statement that will be executed for
-each submitted value. A single SQL statement is allowed only. Anything after
-the first semicolon will be ignored.
-
-Nine parameters will be passed to the statement and should be specified as
-tokens B<$1>, B<$2>, through B<$9> in the statement string. The following
-values are made available through those parameters:
+Execute one parameterized SQL statement per metric.
 
 =over 4
 
 =item B<$1>
 
-The timestamp of the queried value as an RFC 3339-formatted local time.
+RFC 3339 timestamp with time zone.
 
 =item B<$2>
 
-The hostname of the queried value.
+Metric family name.
 
 =item B<$3>
 
-The plugin name of the queried value.
+Metric type after rate conversion.
 
 =item B<$4>
 
-The plugin instance of the queried value. This value may be B<NULL> if there
-is no plugin instance.
+Unit, or SQL NULL if unavailable.
 
 =item B<$5>
 
-The type of the queried value (cf. L<types.db(5)>).
+Resource attributes as a JSON object.
 
 =item B<$6>
 
-The type instance of the queried value. This value may be B<NULL> if there is
-no type instance.
+Metric labels as a JSON object.
 
 =item B<$7>
 
-An array of names for the submitted values (i.E<nbsp>e., the name of the data
-sources of the submitted value-list).
-
-=item B<$8>
-
-An array of types for the submitted values (i.E<nbsp>e., the type of the data
-sources of the submitted value-list; C<counter>, C<gauge>, ...). Note, that if
-B<StoreRates> is enabled (which is the default, see below), all types will be
-C<gauge>.
-
-=item B<$9>
-
-An array of the submitted values. The dimensions of the value name and value
-arrays match.
+Numeric value.
 
 =back
 
-In general, it is advisable to create and call a custom function in the
-PostgreSQL database for this purpose. Any procedural language supported by
-PostgreSQL will do (see chapter "Server Programming" in the PostgreSQL manual
-for details).
-
 =item B<StoreRates> B<false>|B<true>
 
-If set to B<true> (the default), convert counter values to rates. If set to
-B<false> counter values are stored as is, i.E<nbsp>e. as an increasing integer
-number.
+By default, store rates per second for counters as gauges. Append C</s> to
+the unit when present (for example, C<By> becomes C<By/s>). Skip counters
+until a rate is available. Set to B<false> to store cumulative values.
+Other metric types are unchanged.
 
 =back
 
@@ -8058,31 +8070,15 @@ activating this option. The draw-back is, that data covering the specified
 amount of time will be lost, for example, if a single statement within the
 transaction fails or if the database server crashes.
 
-=item B<Plugin> I<Plugin>
-
-Use I<Plugin> as the plugin name when submitting query results from
-this B<Database>. Defaults to C<postgresql>.
-
-=item B<Instance> I<name>
-
-Specify the plugin instance name that should be used instead of the database
-name (which is the default, if this option has not been specified). This
-allows one to query multiple databases of the same name on the same host (e.g.
-when running multiple database server versions in parallel).
-The plugin instance name can also be set from the query result using
-the B<PluginInstanceFrom> option in B<Query> block.
-
 =item B<Host> I<hostname>
 
 Specify the hostname or IP of the PostgreSQL server to connect to. If the
 value begins with a slash, it is interpreted as the directory name in which to
 look for the UNIX domain socket.
 
-This option is also used to determine the hostname that is associated with a
-collected data set. If it has been omitted or either begins with with a slash
-or equals B<localhost> it will be replaced with the global hostname definition
-of collectd. Any other value will be passed literally to collectd when
-dispatching values. Also see the global B<Hostname> and B<FQDNLookup> options.
+The C<server.address> label uses the host selected by libpq, including
+when B<Service> supplies the connection settings. For UNIX domain sockets
+it uses the socket directory so that local clusters can be distinguished.
 
 =item B<Port> I<port>
 
@@ -8126,13 +8122,6 @@ Use SSL only.
 
 =back
 
-=item B<Instance> I<name>
-
-Specify the plugin instance name that should be used instead of the database
-name (which is the default, if this option has not been specified). This
-allows one to query multiple databases of the same name on the same host (e.g.
-when running multiple database server versions in parallel).
-
 =item B<KRBSrvName> I<kerberos_service_name>
 
 Specify the Kerberos service name to use when authenticating with Kerberos 5
@@ -8175,7 +8164,9 @@ Flush all writer backends.
 
 =item B<postgresql->I<database>
 
-Flush all writers of the specified I<database> only.
+Flush all writers for this database connection. If multiple B<Database>
+blocks have the same name, subsequent blocks use C<postgresql:N-database>,
+where I<N> is the one-based position among all B<Database> blocks.
 
 =back
 

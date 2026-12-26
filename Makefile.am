@@ -376,6 +376,10 @@ test_common_SOURCES = \
 	src/testing.h
 test_common_LDADD = libplugin_mock.la
 
+check_PROGRAMS += test_utils_db_query
+test_utils_db_query_SOURCES = src/utils/db_query/db_query_test.c src/testing.h
+test_utils_db_query_LDADD = libplugin_mock.la
+
 test_meta_data_SOURCES = \
 	src/utils/metadata/meta_data_test.c \
 	src/testing.h
@@ -1961,7 +1965,17 @@ postgresql_la_SOURCES = \
 postgresql_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPQ_CPPFLAGS)
 postgresql_la_LDFLAGS = $(PLUGIN_LDFLAGS) \
 	$(BUILD_WITH_LIBPQ_LDFLAGS)
-postgresql_la_LIBADD = $(BUILD_WITH_LIBPQ_LIBS)
+postgresql_la_LIBADD = libformat_json.la $(BUILD_WITH_LIBPQ_LIBS)
+
+check_PROGRAMS += test_plugin_postgresql
+test_plugin_postgresql_SOURCES = \
+	src/postgresql_test.c \
+	src/utils/db_query/db_query.c \
+	src/utils/db_query/db_query.h \
+	src/testing.h
+test_plugin_postgresql_CPPFLAGS = $(postgresql_la_CPPFLAGS)
+test_plugin_postgresql_LDFLAGS = $(AM_LDFLAGS) $(BUILD_WITH_LIBPQ_LDFLAGS)
+test_plugin_postgresql_LDADD = libformat_json.la libplugin_mock.la $(BUILD_WITH_LIBPQ_LIBS)
 endif
 
 if BUILD_PLUGIN_POWERDNS
