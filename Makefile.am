@@ -1590,6 +1590,14 @@ if BUILD_PLUGIN_NOTIFY_NAGIOS
 pkglib_LTLIBRARIES += notify_nagios.la
 notify_nagios_la_SOURCES = src/notify_nagios.c
 notify_nagios_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_notify_nagios_SOURCES = src/notify_nagios_test.c \
+	src/daemon/configfile.c src/daemon/types_list.c
+test_plugin_notify_nagios_CPPFLAGS = $(AM_CPPFLAGS)
+test_plugin_notify_nagios_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_notify_nagios_LDADD = libavltree.la liboconfig.la libplugin_mock.la libmetadata.la
+check_PROGRAMS += test_plugin_notify_nagios
+TESTS += test_plugin_notify_nagios
 endif
 
 if BUILD_PLUGIN_NTPD
