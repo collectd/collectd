@@ -174,7 +174,34 @@ DEF_TEST(store_rates) {
   return 0;
 }
 
+DEF_TEST(invalid_result_after_param) {
+  oconfig_value_t name = {.type = OCONFIG_TYPE_STRING,
+                          .value.string = "sample"};
+  oconfig_value_t sql = {.type = OCONFIG_TYPE_STRING,
+                         .value.string = "SELECT $1"};
+  oconfig_value_t param = {.type = OCONFIG_TYPE_STRING,
+                           .value.string = "database"};
+  oconfig_item_t children[] = {
+      {.key = "Statement", .values_num = 1, .values = &sql},
+      {.key = "Param", .values_num = 1, .values = &param},
+      {.key = "Result"},
+  };
+  oconfig_item_t query = {.key = "Query",
+                          .values_num = 1,
+                          .values = &name,
+                          .children_num = STATIC_ARRAY_SIZE(children),
+                          .children = children};
+  udb_query_t **list = NULL;
+  size_t num = 0;
+  /* The empty Result must trigger cleanup of the parsed parameter. */
+  OK(udb_query_create_metric(&list, &num, &query, config_query_callback) != 0);
+  EXPECT_EQ_INT(0, num);
+  OK(list == NULL);
+  return 0;
+}
+
 int main(void) {
+  RUN_TEST(invalid_result_after_param);
   RUN_TEST(write_family);
   RUN_TEST(commit_interval);
   RUN_TEST(store_rates);
