@@ -38,6 +38,7 @@ DEF_TEST(nagios_format) {
     char const *message;
     size_t buffer_size;
     char const *want;
+    int want_status;
   } cases[] = {
       /* Severity NOTIF_OKAY maps to the Nagios status code 0. */
       {
@@ -155,8 +156,7 @@ DEF_TEST(nagios_format) {
           .severity = 0,
           .message = "Free space is running low on /data",
           .buffer_size = 64,
-          .want = "[1234567890] PROCESS_SERVICE_CHECK_RESULT;example.com;"
-                  "df-sda1/\n",
+          .want_status = ENOSPC, /* message got truncated */
       },
   };
 
@@ -177,8 +177,12 @@ DEF_TEST(nagios_format) {
     sstrncpy(n.type_instance, cases[i].type_instance, sizeof(n.type_instance));
     sstrncpy(n.message, cases[i].message, sizeof(n.message));
 
-    CHECK_ZERO(nagios_format(buffer, cases[i].buffer_size, &n));
-    EXPECT_EQ_STR(cases[i].want, buffer);
+    strbuf_t b = STRBUF_CREATE_FIXED(buffer, cases[i].buffer_size);
+
+    EXPECT_EQ_INT(cases[i].want_status, nagios_format(&b, &n));
+    if (cases[i].want_status == 0) {
+      EXPECT_EQ_STR(cases[i].want, buffer);
+    }
   }
 
   return 0;
