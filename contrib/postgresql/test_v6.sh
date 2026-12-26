@@ -18,8 +18,15 @@ trap 'exit 1' INT TERM
 unset PGSERVICE PGHOSTADDR
 export PGHOST="$tmp" PGPORT=5432 PGDATABASE=postgres PGUSER="$(id -un)"
 initdb -D "$tmp/data" -A trust --no-locale -E UTF8 >/dev/null
+mkdir "$tmp/second"
+export PGSERVICEFILE="$tmp/pg_service.conf"
+cat >"$PGSERVICEFILE" <<EOF
+[second]
+host=$tmp/second
+port=5432
+EOF
 pg_ctl -D "$tmp/data" -l "$tmp/postgres.log" \
-  -o "-k $tmp -p 5432 -c listen_addresses=''" start
+  -o "-k $tmp,$tmp/second -p 5432 -c listen_addresses=''" start
 psql -X -v ON_ERROR_STOP=1 -f "$(dirname "$0")/collectd_insert_v6.sql"
 
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
@@ -40,26 +47,26 @@ LoadPlugin postgresql
   <Query sample>
     Statement "SELECT 42.5 AS val, 'a' || chr(34) || 'b' AS tag, 18446744073709551615 AS total, -1.25 AS change, 3.75 AS elapsed"
     <Result>
-      Metric "test.gauge"
+      MetricFamilyName "test.gauge"
       Type "gauge"
       Unit "1"
-      InstancesFrom "tag"
-      ValuesFrom "val"
+      LabelFrom "tag" "test.tag"
     </Result>
     <Result>
-      Metric "test.counter"
+      MetricFamilyName "test.counter"
+      MetadataFrom "tag"
       Type "counter"
-      ValuesFrom "total"
+      ValueFrom "total"
     </Result>
     <Result>
-      Metric "test.change"
+      MetricFamilyName "test.change"
       Type "up_down_fp"
-      ValuesFrom "change"
+      ValueFrom "change"
     </Result>
     <Result>
-      Metric "test.elapsed"
+      MetricFamilyName "test.elapsed"
       Type "counter_fp"
-      ValuesFrom "elapsed"
+      ValueFrom "elapsed"
     </Result>
   </Query>
   <Writer raw>
@@ -72,8 +79,10 @@ LoadPlugin postgresql
   </Writer>
   <Database postgres>
     Host "$tmp"
-    Instance "integration"
-    Plugin "custom"
+    Query sample
+  </Database>
+  <Database postgres>
+    Service "second"
     Query sample
     Query backends
     Query transactions
@@ -92,12 +101,20 @@ LoadPlugin postgresql
   </Database>
 </Plugin>
 EOF
-sed 's/ValuesFrom "val"/ValuesFrom "val" "total"/' "$tmp/test.conf" >"$tmp/invalid.conf"
+sed 's/ValueFrom "change"/ValueFrom "change" "total"/' "$tmp/test.conf" >"$tmp/invalid.conf"
 if "$collectd" -t -C "$tmp/invalid.conf" >"$tmp/config.log" 2>&1; then
   echo "A metric with multiple value columns was accepted" >&2
   exit 1
 fi
-grep -q 'exactly one value column' "$tmp/config.log"
+grep -q 'Invalid or repeated Result option ValueFrom' "$tmp/config.log"
+sed '/<Query sample>/a\
+    Param "instance"
+' "$tmp/test.conf" >"$tmp/invalid.conf"
+if "$collectd" -t -C "$tmp/invalid.conf" >"$tmp/config.log" 2>&1; then
+  echo "The obsolete instance parameter was accepted" >&2
+  exit 1
+fi
+grep -q 'Invalid parameter "instance"' "$tmp/config.log"
 "$collectd" -f -C "$tmp/test.conf" &
 pid=$!
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -105,11 +122,13 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   kill -0 "$pid"
   if [ "$(psql -XAt -v ON_ERROR_STOP=1 <<'SQL'
 SELECT bool_or(name = 'test.gauge' AND value = 42.5 AND unit = '1'
-               AND labels->>'tag' = 'a"b' AND labels->>'db.namespace' = 'postgres'
+               AND labels->>'test.tag' = 'a"b' AND labels->>'db.namespace' = 'postgres'
                AND labels->>'db.system.name' = 'postgresql'
-               AND labels->>'collectd.plugin.instance' = 'integration'
-               AND labels->>'collectd.plugin.name' = 'custom'
+               AND NOT labels ?| array['collectd.plugin.name', 'collectd.plugin.instance']
+               AND NOT labels ? 'postgresql.result.tag'
                AND resource->>'host.name' = 'pg-test')
+   AND count(DISTINCT labels->>'server.address')
+       FILTER (WHERE name = 'test.gauge' AND labels->>'server.port' = '5432') = 2
    AND bool_or(name = 'test.counter' AND metric_type = 'counter' AND value = 18446744073709551615)
    AND bool_or(name = 'test.counter' AND metric_type = 'gauge' AND value = 0)
    AND bool_or(name = 'test.change' AND metric_type = 'up_down_fp' AND value = -1.25)
@@ -126,6 +145,13 @@ SELECT bool_or(name = 'test.gauge' AND value = 42.5 AND unit = '1'
                AND labels->>'db.namespace' = 'postgres'
                AND labels->>'postgresql.schema.name' = 'a|b')
    AND bool_or(name = 'postgresql.transactions' AND labels->>'postgresql.transaction.outcome' = 'commit')
+   AND bool_and(NOT labels ?| array['postgresql.result.scans', 'postgresql.result.scanned_rows',
+                                   'postgresql.result.operations', 'postgresql.result.hot_updates',
+                                   'postgresql.result.tag', 'postgresql.result.val'])
+   AND bool_and(NOT labels ? 'postgresql.row.operation') FILTER (WHERE name = 'postgresql.row.hot_updates')
+   AND count(DISTINCT labels->>'postgresql.row.operation') FILTER (WHERE name = 'postgresql.row.operations') = 3
+   AND count(DISTINCT labels->>'postgresql.scan.type') FILTER (WHERE name = 'postgresql.scans') = 2
+   AND count(DISTINCT labels->>'postgresql.scan.type') FILTER (WHERE name = 'postgresql.scan.rows') = 2
    AND count(DISTINCT name) FILTER (WHERE name LIKE 'postgresql.%') = 9
 FROM collectd_metrics;
 SQL
