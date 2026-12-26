@@ -28,6 +28,7 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/strbuf/strbuf.h"
 
 #define NAGIOS_OK 0
 #define NAGIOS_WARNING 1
@@ -105,21 +106,21 @@ static int nagios_print(char const *buffer) /* {{{ */
   return status;
 } /* }}} int nagios_print */
 
-static int nagios_notify(const notification_t *n, /* {{{ */
-                         __attribute__((unused)) user_data_t *user_data) {
+static int nagios_format(strbuf_t *buffer, notification_t const *n) {
   char svc_description[4 * DATA_MAX_NAME_LEN];
-  char buffer[4096];
-  int code;
-  int status;
-
-  status = format_name(svc_description, (int)sizeof(svc_description),
-                       /* host */ "", n->plugin, n->plugin_instance, n->type,
-                       n->type_instance);
+  int status = format_name(svc_description, (int)sizeof(svc_description),
+                           /* host */ "", n->plugin, n->plugin_instance,
+                           n->type, n->type_instance);
   if (status != 0) {
     ERROR("notify_nagios plugin: Formatting service name failed.");
     return status;
   }
 
+  for (char *ptr = svc_description; *ptr != '\0'; ptr++)
+    if (*ptr == ';')
+      *ptr = '_';
+
+  int code = NAGIOS_UNKNOWN;
   switch (n->severity) {
   case NOTIF_OKAY:
     code = NAGIOS_OK;
@@ -135,12 +136,45 @@ static int nagios_notify(const notification_t *n, /* {{{ */
     break;
   }
 
-  snprintf(buffer, sizeof(buffer),
-           "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s\n",
-           CDTIME_T_TO_DOUBLE(n->time), n->host, &svc_description[1], code,
-           n->message);
+  /* The host and the service description are fields of the command, which
+   * are separated by semicolons, so they must not contain any. */
+  char host[sizeof(n->host)];
+  strbuf_print_sanitized(&STRBUF_CREATE_STATIC(host), n->host, ";", '_');
 
-  return nagios_print(buffer);
+  /* Each line of the command file is one command, so the notification must
+   * not contain line breaks. Format without the trailing newline, replace
+   * the control characters, then append the newline. */
+  status = strbuf_printf(
+      buffer, "[%.0f] PROCESS_SERVICE_CHECK_RESULT;%s;%s;%d;%s",
+      CDTIME_T_TO_DOUBLE(n->time), host, &svc_description[1], code, n->message);
+  if (status < 0) {
+    ERROR("notify_nagios plugin: Formatting notification failed: %s",
+          STRERROR(status));
+    return status;
+  }
+
+  for (char *ptr = buffer->ptr; *ptr != 0; ptr++) {
+    if ((uint8_t)*ptr < 0x20)
+      *ptr = ' ';
+  }
+
+  return strbuf_print(buffer, "\n");
+}
+
+static int nagios_notify(const notification_t *n, /* {{{ */
+                         __attribute__((unused)) user_data_t *user_data) {
+  strbuf_t buffer = STRBUF_CREATE;
+
+  int status = nagios_format(&buffer, n);
+  if (status != 0) {
+    STRBUF_DESTROY(buffer);
+    return status;
+  }
+
+  status = nagios_print(buffer.ptr);
+
+  STRBUF_DESTROY(buffer);
+  return status;
 } /* }}} int nagios_notify */
 
 void module_register(void) {
