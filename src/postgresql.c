@@ -547,15 +547,16 @@ static int c_psql_exec_query(c_psql_database_t *db, udb_query_t *q,
   }
 
   /* Keep configured aliases separate from the database identity. */
-  if (udb_query_set_metric_label(prep_area, "db.system.name", "postgresql") ||
-      udb_query_set_metric_label(prep_area, "db.namespace", db->database) ||
+  if (udb_query_set_metric_label(q, prep_area, "db.system.name",
+                                 "postgresql") ||
+      udb_query_set_metric_label(q, prep_area, "db.namespace", db->database) ||
       (db->port &&
-       udb_query_set_metric_label(prep_area, "server.port", db->port)) ||
+       udb_query_set_metric_label(q, prep_area, "server.port", db->port)) ||
       (db->plugin_name &&
-       udb_query_set_metric_label(prep_area, "collectd.plugin.name",
+       udb_query_set_metric_label(q, prep_area, "collectd.plugin.name",
                                   db->plugin_name)) ||
       (strcmp(db->instance, db->database) != 0 &&
-       udb_query_set_metric_label(prep_area, "collectd.plugin.instance",
+       udb_query_set_metric_label(q, prep_area, "collectd.plugin.instance",
                                   db->instance))) {
     udb_query_finish_result(q, prep_area);
     BAIL_OUT(-1);
