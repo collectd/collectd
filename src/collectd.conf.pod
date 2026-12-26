@@ -7827,7 +7827,8 @@ same rows with a single SQL statement.
 B<Upgrading from collectd 5:> Rewrite custom results using B<MetricFamilyName>,
 B<Type> and a single B<ValueFrom> per result. Replace instance options with
 labels. The B<Plugin> and B<Instance> database options and the C<instance>
-query parameter have been removed.
+query parameter have been removed. See F<contrib/postgresql/MIGRATION.md>
+for metric name mappings, configuration examples and writer migration steps.
 
 The following configuration options are available to define the query:
 
