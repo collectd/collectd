@@ -622,50 +622,55 @@ typedef struct {
 #define FAN_RATIO_INC ((double)FAN_INC / FAN_MAX)
 
 static metrics_validation_t valid_metrics[] = {
+    /*
+     * Names are matched as substrings and the first match wins, so a name
+     * must come before any other name that is its prefix, e.g.
+     * "hw.power.utilization" before "hw.power" and ".../min" before "...".
+     */
+
     /* gauge value changes */
     {"hw.errors", true, false, RAS_INIT, RAS_INC, 0, 0.0},
-    /* "hw.fan.speed_ratio" must come first: names are matched as substrings */
     {"hw.fan.speed_ratio", true, false, FAN_RATIO_INIT, FAN_RATIO_INC, 0, 0.0},
     {"hw.fan.speed", true, false, FAN_INIT, FAN_INC, 0, 0.0},
-    {"hw.gpu.frequency/current/min/actual/gpu", true, true, FREQ_INIT * 1e6,
+    {"hw.frequency/gpu/current/min", true, true, FREQ_INIT * 1e6,
      FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency/current/max/actual/gpu", true, true, FREQ_INIT * 1e6,
+    {"hw.frequency/gpu/current/max", true, true, FREQ_INIT * 1e6,
      FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency/current/actual/gpu", false, false, FREQ_INIT * 1e6,
-     FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency/current/min/request/gpu", true, true, FREQ_INIT * 1e6,
-     2 * FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency/current/max/request/gpu", true, true, FREQ_INIT * 1e6,
-     2 * FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency/current/request/gpu", false, false, FREQ_INIT * 1e6,
-     2 * FREQ_INC * 1e6, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/min/actual/gpu", true, true,
-     FREQ_RATIO_INIT, FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/max/actual/gpu", true, true,
-     FREQ_RATIO_INIT, FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/actual/gpu", false, false, FREQ_RATIO_INIT,
-     FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/min/request/gpu", true, true,
-     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/max/request/gpu", true, true,
-     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.frequency_ratio/current/request/gpu", false, false,
-     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
-    {"hw.gpu.memory.usage/HBM/min/system", true, true, MEMORY_INIT, MEMORY_INC,
+    {"hw.frequency/gpu/current", false, false, FREQ_INIT * 1e6, FREQ_INC * 1e6,
      0, 0.0},
-    {"hw.gpu.memory.usage/HBM/max/system", true, true, MEMORY_INIT, MEMORY_INC,
+    {"hw.frequency.request/gpu/current/min", true, true, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.frequency.request/gpu/current/max", true, true, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.frequency.request/gpu/current", false, false, FREQ_INIT * 1e6,
+     2 * FREQ_INC * 1e6, 0, 0.0},
+    {"hw.frequency.utilization/gpu/current/min", true, true, FREQ_RATIO_INIT,
+     FREQ_RATIO_INC, 0, 0.0},
+    {"hw.frequency.utilization/gpu/current/max", true, true, FREQ_RATIO_INIT,
+     FREQ_RATIO_INC, 0, 0.0},
+    {"hw.frequency.utilization/gpu/current", false, false, FREQ_RATIO_INIT,
+     FREQ_RATIO_INC, 0, 0.0},
+    {"hw.frequency.request.utilization/gpu/current/min", true, true,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.frequency.request.utilization/gpu/current/max", true, true,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.frequency.request.utilization/gpu/current", false, false,
+     FREQ_RATIO_INIT, 2 * FREQ_RATIO_INC, 0, 0.0},
+    {"hw.gpu.memory.usage/HBM/system/min", true, true, MEMORY_INIT, MEMORY_INC,
+     0, 0.0},
+    {"hw.gpu.memory.usage/HBM/system/max", true, true, MEMORY_INIT, MEMORY_INC,
      0, 0.0},
     {"hw.gpu.memory.usage/HBM/system", false, false, MEMORY_INIT, MEMORY_INC, 0,
      0.0},
-    {"hw.gpu.memory.utilization/HBM/min/system", true, true, MEM_RATIO_INIT,
+    {"hw.gpu.memory.utilization/HBM/system/min", true, true, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
-    {"hw.gpu.memory.utilization/HBM/max/system", true, true, MEM_RATIO_INIT,
+    {"hw.gpu.memory.utilization/HBM/system/max", true, true, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
     {"hw.gpu.memory.utilization/HBM/system", false, false, MEM_RATIO_INIT,
      MEM_RATIO_INC, 0, 0.0},
-    {"hw.temperature", true, false, TEMP_INIT, TEMP_INC, 0, 0.0},
-    {"hw.gpu.temperature_ratio", true, false, TEMP_RATIO_INIT, TEMP_RATIO_INC,
+    {"hw.temperature.utilization", true, false, TEMP_RATIO_INIT, TEMP_RATIO_INC,
      0, 0.0},
+    {"hw.temperature", true, false, TEMP_INIT, TEMP_INC, 0, 0.0},
 
     /* while counters increase, per-time incremented value should stay same */
     {"hw.energy", true, false, COUNTER_START / 1e6, COUNTER_INC / 1e6, 0, 0.0},
@@ -680,28 +685,29 @@ static metrics_validation_t valid_metrics[] = {
      0.0},
     {"hw.gpu.io.rate/transmit/healthy/off", true, false, COUNTER_RATE, 0, 0,
      0.0},
-    {"hw.gpu.io.utilization/receive/healthy/off", true, false,
+    {"hw.gpu.bandwidth.utilization/receive/healthy/off", true, false,
      2 * COUNTER_MAX_RATIO, 0, 0, 0.0},
-    {"hw.gpu.io.utilization/transmit/healthy/off", true, false,
+    {"hw.gpu.bandwidth.utilization/transmit/healthy/off", true, false,
      COUNTER_MAX_RATIO, 0, 0, 0.0},
-    {"hw.gpu.memory.io/HBM/system/read", true, false, 2 * COUNTER_START,
+    {"hw.memory.io/receive/HBM/system", true, false, 2 * COUNTER_START,
      2 * COUNTER_INC, 0, 0.0},
-    {"hw.gpu.memory.io/HBM/system/write", true, false, COUNTER_START,
+    {"hw.memory.io/transmit/HBM/system", true, false, COUNTER_START,
      COUNTER_INC, 0, 0.0},
-    {"hw.gpu.memory.io.rate/HBM/system/read", true, false, 2 * COUNTER_RATE, 0,
+    {"hw.memory.io.rate/receive/HBM/system", true, false, 2 * COUNTER_RATE, 0,
      0, 0.0},
-    {"hw.gpu.memory.io.rate/HBM/system/write", true, false, COUNTER_RATE, 0, 0,
+    {"hw.memory.io.rate/transmit/HBM/system", true, false, COUNTER_RATE, 0, 0,
      0.0},
-    {"hw.gpu.memory.io.utilization/HBM/system/read", true, false,
+    {"hw.memory.bandwidth.utilization/receive/HBM/system", true, false,
      2 * COUNTER_MAX_RATIO, 0, 0, 0.0},
-    {"hw.gpu.memory.io.utilization/HBM/system/write", true, false,
+    {"hw.memory.bandwidth.utilization/transmit/HBM/system", true, false,
      COUNTER_MAX_RATIO, 0, 0, 0.0},
-    {"hw.gpu.power.utilization", true, false,
-     COUNTER_INC / POWER_LIMIT / TIME_INC, 0, 0, 0.0},
+    {"hw.power.utilization", true, false, COUNTER_INC / POWER_LIMIT / TIME_INC,
+     0, 0, 0.0},
     {"hw.power", true, false, COUNTER_RATIO, 0, 0, 0.0},
-    {"hw.gpu.throttle.time/gpu", true, false, COUNTER_START / 1e6,
+    {"hw.frequency.throttle_time/gpu", true, false, COUNTER_START / 1e6,
      COUNTER_INC / 1e6, 0, 0.0},
-    {"hw.gpu.throttle.utilization/gpu", true, false, COUNTER_RATIO, 0, 0, 0.0},
+    {"hw.frequency.throttle_utilization/gpu", true, false, COUNTER_RATIO, 0, 0,
+     0.0},
 };
 
 static int expect_double_eq(double expect, double actual) {
@@ -830,7 +836,7 @@ static void compose_name(char *buf, size_t bufsize, const char *name,
         "hw.name",
         "hw.model",
         "hw.type",
-        "hw.gpu.subdevice",
+        "com.intel.subdevice_id",
         "hw.gpu.fabric.remote_port",
         "hw.gpu.fabric.port",
         "hw.gpu.fabric.link",
@@ -865,12 +871,16 @@ int plugin_dispatch_metric_family(metric_family_t const *fam) {
 
   for (size_t m = 0; m < fam->metric.num; m++) {
     double value = metric2double(fam->type, metric[m].value);
+    /* the mock reports errors only in the "compute" category.
+     * Look the label up before compose_name() re-sorts the labels, which
+     * breaks metric_label_get(). */
+    const char *category = metric_label_get(&metric[m], "error.category");
+    bool other_category = category != NULL && strcmp(category, "compute") != 0;
     compose_name(name, sizeof(name), fam->name, &metric[m]);
     if (globs.verbose & VERBOSE_METRICS) {
       fprintf(stderr, "METRIC: %s: %g\n", name, value);
     }
-    /* for now, ignore per-category errors */
-    if (strncmp(name, "hw.gpu.errors", strlen("hw.gpu.errors")) == 0) {
+    if (other_category) {
       return 0;
     }
     for (int v = 0; v < (int)STATIC_ARRAY_SIZE(valid_metrics); v++) {

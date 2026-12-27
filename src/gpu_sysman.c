@@ -988,14 +988,8 @@ static void gpu_submit(gpu_device_t *gpu, metric_family_t *fam) {
     if (config.logmetrics) {
       const char *type = "<type>";
       char *labels[] = {
-          "hw.gpu.memory.io.direction",
-          "network.io.direction",
-          "hw.gpu.clock",
-          "hw.gpu.memory.location",
-          "hw.sensor_location",
-          "hw.memory.type",
-          "hw.gpu.frequency.type",
-          "hw.gpu.task",
+          "network.io.direction", "hw.frequency.domain", "hw.memory.location",
+          "hw.sensor_location",   "hw.memory.type",      "hw.gpu.task",
           "error.type",
       };
       for (size_t i = 0; i < STATIC_ARRAY_SIZE(labels); i++) {
@@ -1060,11 +1054,11 @@ static void ras_submit(gpu_device_t *gpu, const char *name, const char *help,
 
   m.value.counter = value;
   if (category) {
-    metric_label_set(&m, "hw.gpu.error.category", category);
+    metric_label_set(&m, "error.category", category);
   }
   metric_label_set(&m, "error.type", type);
   if (subdev) {
-    metric_label_set(&m, "hw.gpu.subdevice", subdev);
+    metric_label_set(&m, "com.intel.subdevice_id", subdev);
   }
   metric_family_metric_append(&fam, m);
   metric_reset(&m);
@@ -1180,13 +1174,16 @@ static bool gpu_ras(gpu_device_t *gpu) {
         category = "unknown";
       }
       if (correctable || props.type == ZES_RAS_ERROR_TYPE_UNCORRECTABLE) {
-        ras_submit(gpu, "hw.gpu.errors",
-                   "Total count of GPU errors, by error category", category,
+        ras_submit(gpu, "hw.errors", "Total count of GPU errors", category,
                    type, subdev, value);
       }
     }
-    ras_submit(gpu, "hw.errors", "Total count of GPU errors in all categories",
-               NULL, type, subdev, total);
+    /* per-category counters and the total share one metric name, so report
+     * the total only when categories are not reported separately */
+    if (gpu->disabled.ras_separate) {
+      ras_submit(gpu, "hw.errors", "Total count of GPU errors", NULL, type,
+                 subdev, total);
+    }
     ok = true;
   }
   free(ras);
@@ -1197,7 +1194,7 @@ static void metric_set_subdev(metric_t *m, bool onsub, uint32_t subid) {
   if (onsub) {
     char buf[8];
     snprintf(buf, sizeof(buf), "%d", subid);
-    metric_label_set(m, "hw.gpu.subdevice", buf);
+    metric_label_set(m, "com.intel.subdevice_id", buf);
   }
 }
 
@@ -1211,7 +1208,7 @@ static ze_result_t set_mem_labels(zes_mem_handle_t mem, metric_t *metric) {
     return ret;
   }
   metric_label_set(metric, "hw.memory.type", map_mem_type(props.type));
-  metric_label_set(metric, "hw.gpu.memory.location",
+  metric_label_set(metric, "hw.memory.location",
                    map_mem_location(props.location));
   metric_set_subdev(metric, props.onSubdevice, props.subdeviceId);
   return ZE_RESULT_SUCCESS;
@@ -1295,7 +1292,7 @@ static bool gpu_mems(gpu_device_t *gpu, unsigned int cache_idx) {
     /* get health status from last i.e. zeroeth sample */
     const char *health = map_mem_health(gpu->memory[0][i].health);
     if (health) {
-      metric_label_set(&metric, "hw.gpu.memory.health", health);
+      metric_label_set(&metric, "hw.memory.health", health);
     }
     double mem_used;
     if (config.samples < 2) {
@@ -1329,7 +1326,7 @@ static bool gpu_mems(gpu_device_t *gpu, unsigned int cache_idx) {
       }
       /* smallest used amount of memory within interval */
       mem_used = mem_size - free_max;
-      metric_label_set(&metric, "hw.gpu.sample.function", "min");
+      metric_label_set(&metric, "aggregation", "min");
       if (config.output & OUTPUT_BASE) {
         metric.value.up_down = mem_used;
         metric_family_metric_append(&fam_bytes, metric);
@@ -1342,7 +1339,7 @@ static bool gpu_mems(gpu_device_t *gpu, unsigned int cache_idx) {
       }
       /* largest used amount of memory within interval */
       mem_used = mem_size - free_min;
-      metric_label_set(&metric, "hw.gpu.sample.function", "max");
+      metric_label_set(&metric, "aggregation", "max");
       if (config.output & OUTPUT_BASE) {
         metric.value.up_down = mem_used;
         metric_family_metric_append(&fam_bytes, metric);
@@ -1374,9 +1371,9 @@ typedef struct {
 } direction_label_t;
 
 static const direction_label_t mem_direction = {
-    .name = "hw.gpu.memory.io.direction",
-    .read = "read",
-    .write = "write",
+    .name = "network.io.direction",
+    .read = "receive",
+    .write = "transmit",
 };
 
 static const direction_label_t fabric_direction = {
@@ -1441,19 +1438,19 @@ static bool gpu_mems_bw(gpu_device_t *gpu) {
   metric_family_t fam_ratio = {
       .help = "Average GPU memory bandwidth utilization ratio (0-1) over "
               "query interval",
-      .name = "hw.gpu.memory.io.utilization",
+      .name = "hw.memory.bandwidth.utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
   metric_family_t fam_rate = {
       .help = "GPU memory bandwidth usage rate",
-      .name = "hw.gpu.memory.io.rate",
+      .name = "hw.memory.io.rate",
       .unit = "By/s",
       .type = METRIC_TYPE_UP_DOWN,
   };
   metric_family_t fam_counter = {
       .help = "Total GPU memory traffic",
-      .name = "hw.gpu.memory.io",
+      .name = "hw.memory.io",
       .unit = "By",
       .type = METRIC_TYPE_COUNTER,
   };
@@ -1549,7 +1546,7 @@ static ze_result_t set_freq_labels(zes_freq_handle_t freq, metric_t *metric,
   default:
     type = "unknown";
   }
-  metric_label_set(metric, "hw.gpu.clock", type);
+  metric_label_set(metric, "hw.frequency.domain", type);
   metric_set_subdev(metric, props.onSubdevice, props.subdeviceId);
   return ZE_RESULT_SUCCESS;
 }
@@ -1585,7 +1582,7 @@ static void set_freq_throttled_label(metric_t *metric,
     if (!found) {
       reason = "unknown";
     }
-    metric_label_set(metric, "hw.gpu.throttle.reason", reason);
+    metric_label_set(metric, "com.intel.speed.throttle_reason", reason);
   }
 }
 
@@ -1625,14 +1622,27 @@ static bool gpu_freqs(gpu_device_t *gpu, unsigned int cache_idx) {
 
   metric_family_t fam_freq = {
       .help = "Sampled GPU clock frequency",
-      .name = "hw.gpu.frequency",
+      .name = "hw.frequency",
       .unit = "Hz",
       .type = METRIC_TYPE_GAUGE,
   };
   metric_family_t fam_ratio = {
       .help = "Sampled GPU clock frequency ratio vs (non-overclocked) max "
               "frequency",
-      .name = "hw.gpu.frequency_ratio",
+      .name = "hw.frequency.utilization",
+      .unit = "1",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_t fam_req = {
+      .help = "Sampled requested GPU clock frequency",
+      .name = "hw.frequency.request",
+      .unit = "Hz",
+      .type = METRIC_TYPE_GAUGE,
+  };
+  metric_family_t fam_req_ratio = {
+      .help = "Sampled requested GPU clock frequency ratio vs "
+              "(non-overclocked) max frequency",
+      .name = "hw.frequency.request.utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
@@ -1671,21 +1681,19 @@ static bool gpu_freqs(gpu_device_t *gpu, unsigned int cache_idx) {
        */
       value = gpu->frequency[0][i].request;
       if (value >= 0) {
-        metric_label_set(&metric, "hw.gpu.frequency.type", "request");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = value * 1e6; /* MHz => Hz */
-          metric_family_metric_append(&fam_freq, metric);
+          metric_family_metric_append(&fam_req, metric);
           reported_base = true;
         }
         if ((config.output & OUTPUT_RATIO) && maxfreq > 0) {
           metric.value.gauge = value / maxfreq;
-          metric_family_metric_append(&fam_ratio, metric);
+          metric_family_metric_append(&fam_req_ratio, metric);
           reported_ratio = true;
         }
       }
       value = gpu->frequency[0][i].actual;
       if (value >= 0) {
-        metric_label_set(&metric, "hw.gpu.frequency.type", "actual");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = value * 1e6; /* MHz => Hz */
           metric_family_metric_append(&fam_freq, metric);
@@ -1723,33 +1731,31 @@ static bool gpu_freqs(gpu_device_t *gpu, unsigned int cache_idx) {
       }
       set_freq_throttled_label(&metric, reasons);
       if (req_max >= 0.0) {
-        metric_label_set(&metric, "hw.gpu.frequency.type", "request");
-        metric_label_set(&metric, "hw.gpu.sample.function", "min");
+        metric_label_set(&metric, "aggregation", "min");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = req_min * 1e6; /* MHz => Hz */
-          metric_family_metric_append(&fam_freq, metric);
+          metric_family_metric_append(&fam_req, metric);
           reported_base = true;
         }
         if ((config.output & OUTPUT_RATIO) && maxfreq > 0) {
           metric.value.gauge = req_min / maxfreq;
-          metric_family_metric_append(&fam_ratio, metric);
+          metric_family_metric_append(&fam_req_ratio, metric);
           reported_ratio = true;
         }
-        metric_label_set(&metric, "hw.gpu.sample.function", "max");
+        metric_label_set(&metric, "aggregation", "max");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = req_max * 1e6; /* MHz => Hz */
-          metric_family_metric_append(&fam_freq, metric);
+          metric_family_metric_append(&fam_req, metric);
           reported_base = true;
         }
         if ((config.output & OUTPUT_RATIO) && maxfreq > 0) {
           metric.value.gauge = req_max / maxfreq;
-          metric_family_metric_append(&fam_ratio, metric);
+          metric_family_metric_append(&fam_req_ratio, metric);
           reported_ratio = true;
         }
       }
       if (act_max >= 0.0) {
-        metric_label_set(&metric, "hw.gpu.frequency.type", "actual");
-        metric_label_set(&metric, "hw.gpu.sample.function", "min");
+        metric_label_set(&metric, "aggregation", "min");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = act_min * 1e6; /* MHz => Hz */
           metric_family_metric_append(&fam_freq, metric);
@@ -1760,7 +1766,7 @@ static bool gpu_freqs(gpu_device_t *gpu, unsigned int cache_idx) {
           metric_family_metric_append(&fam_ratio, metric);
           reported_ratio = true;
         }
-        metric_label_set(&metric, "hw.gpu.sample.function", "max");
+        metric_label_set(&metric, "aggregation", "max");
         if (config.output & OUTPUT_BASE) {
           metric.value.gauge = act_max * 1e6; /* MHz => Hz */
           metric_family_metric_append(&fam_freq, metric);
@@ -1782,11 +1788,11 @@ static bool gpu_freqs(gpu_device_t *gpu, unsigned int cache_idx) {
       break;
     }
   }
-  if (reported_base) {
-    gpu_submit(gpu, &fam_freq);
-  }
-  if (reported_ratio) {
-    gpu_submit(gpu, &fam_ratio);
+  metric_family_t *fams[] = {&fam_freq, &fam_ratio, &fam_req, &fam_req_ratio};
+  for (size_t j = 0; j < STATIC_ARRAY_SIZE(fams); j++) {
+    if (fams[j]->metric.num > 0) {
+      gpu_submit(gpu, fams[j]);
+    }
   }
   free(freqs);
   return ok;
@@ -1831,13 +1837,13 @@ static bool gpu_freqs_throttle(gpu_device_t *gpu) {
 
   metric_family_t fam_ratio = {
       .help = "Ratio (0-1) of GPU clock being throttled during query interval",
-      .name = "hw.gpu.throttle.utilization",
+      .name = "hw.frequency.throttle_utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
   metric_family_t fam_counter = {
       .help = "Total time GPU clock has been throttled",
-      .name = "hw.gpu.throttle.time",
+      .name = "hw.frequency.throttle_time",
       .unit = "s",
       .type = METRIC_TYPE_COUNTER_FP,
   };
@@ -1929,7 +1935,7 @@ static bool gpu_temps(gpu_device_t *gpu) {
   metric_family_t fam_ratio = {
       .help = "GPU temperature sensor value ratio to its max value when "
               "queried",
-      .name = "hw.gpu.temperature_ratio",
+      .name = "hw.temperature.utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
@@ -2097,7 +2103,7 @@ static bool gpu_fabrics(gpu_device_t *gpu) {
   metric_family_t fam_ratio = {
       .help =
           "Average fabric port bandwidth usage ratio (0-1) over query interval",
-      .name = "hw.gpu.io.utilization",
+      .name = "hw.gpu.bandwidth.utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
@@ -2396,7 +2402,7 @@ static bool gpu_powers(gpu_device_t *gpu) {
   metric_family_t fam_ratio = {
       .help = "Ratio of average GPU power usage vs sustained or burst "
               "power limit",
-      .name = "hw.gpu.power.utilization",
+      .name = "hw.power.utilization",
       .unit = "1",
       .type = METRIC_TYPE_GAUGE,
   };
@@ -2483,7 +2489,7 @@ static bool gpu_powers(gpu_device_t *gpu) {
             limit = burst.power;
           }
           if (limit > 0) {
-            metric_label_set(&metric, "hw.gpu.power.limit_type", name);
+            metric_label_set(&metric, "com.intel.power.limit.level", name);
             metric.value.gauge = 1000 * energy_diff / (limit * time_diff);
             metric_family_metric_append(&fam_ratio, metric);
             reported_ratio = true;
