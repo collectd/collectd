@@ -413,17 +413,19 @@ static int handle_dns(const char *buf, int len) {
 }
 
 static int handle_udp(const struct udphdr *udp, int len) {
-  char buf[PCAP_SNAPLEN];
-  if (len < (int)sizeof(*udp))
+  if (len < 0 || (size_t)len <= sizeof(*udp)) {
     return 0;
-  if (len - (int)sizeof(*udp) > (int)sizeof(buf))
-    return 0;
+  }
+
   if ((ntohs(udp->UDP_DEST) != 53) && (ntohs(udp->UDP_SRC) != 53))
     return 0;
-  memcpy(buf, udp + 1, len - sizeof(*udp));
-  if (0 == handle_dns(buf, len - sizeof(*udp)))
-    return 0;
-  return 1;
+
+  size_t buf_sz = (size_t)len - sizeof(*udp);
+  assert(buf_sz > 0);
+  char buf[buf_sz];
+  memcpy(buf, udp + 1, buf_sz);
+
+  return handle_dns(buf, (int)buf_sz);
 }
 
 #if HAVE_IPV6
