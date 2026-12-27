@@ -2047,6 +2047,12 @@ pkglib_LTLIBRARIES += protocols.la
 protocols_la_SOURCES = src/protocols.c
 protocols_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 protocols_la_LIBADD = libignorelist.la
+
+test_plugin_protocols_SOURCES = src/protocols_test.c
+test_plugin_protocols_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_protocols_LDADD = libplugin_mock.la libignorelist.la
+check_PROGRAMS += test_plugin_protocols
+TESTS += test_plugin_protocols
 endif
 
 if BUILD_PLUGIN_REDFISH
