@@ -118,7 +118,7 @@ static void float_counter_add(float_counter_t *fc, float val) /* {{{ */
 {
   uint64_t tmp;
 
-  if (val < 0.0)
+  if (!isfinite(val) || (val < 0.0) || (val >= (float)UINT32_MAX))
     return;
 
   tmp = (uint64_t)val;
