@@ -157,7 +157,6 @@ static pcap_t *pcap_obj;
 
 static ip_list_t *IgnoreList;
 
-#if HAVE_PCAP_H
 static void (*Callback)(const rfc1035_header_t *);
 
 static int query_count_intvl;
@@ -167,7 +166,6 @@ static struct bpf_timeval last_ts;
 #else
 static struct timeval last_ts;
 #endif /* __OpenBSD__ */
-#endif /* HAVE_PCAP_H */
 
 static int cmp_in6_addr(const struct in6_addr *a, const struct in6_addr *b) {
   int i;
@@ -236,18 +234,31 @@ void ignore_list_add_name(const char *name) {
   freeaddrinfo(ai_list);
 }
 
-#if HAVE_PCAP_H
-static void in6_addr_from_buffer(struct in6_addr *ia, const void *buf,
-                                 size_t buf_len, int family) {
+static int in6_addr_from_buffer(struct in6_addr *ia, const void *buf,
+                                size_t buf_len, int family) {
   memset(ia, 0, sizeof(struct in6_addr));
-  if ((AF_INET == family) && (sizeof(uint32_t) == buf_len)) {
+
+  switch (family) {
+  case AF_INET:
+    if (buf_len != sizeof(uint32_t)) {
+      return 0;
+    }
     ia->s6_addr[10] = 0xFF;
     ia->s6_addr[11] = 0xFF;
     memcpy(ia->s6_addr + 12, buf, buf_len);
-  } else if ((AF_INET6 == family) && (sizeof(struct in6_addr) == buf_len)) {
+    return 1;
+
+  case AF_INET6:
+    if (buf_len != sizeof(struct in6_addr)) {
+      return 0;
+    }
     memcpy(ia, buf, buf_len);
+    return 1;
+
+  default:
+    return 0;
   }
-} /* void in6_addr_from_buffer */
+}
 
 void dnstop_set_pcap_obj(pcap_t *po) { pcap_obj = po; }
 
@@ -402,17 +413,19 @@ static int handle_dns(const char *buf, int len) {
 }
 
 static int handle_udp(const struct udphdr *udp, int len) {
-  char buf[PCAP_SNAPLEN];
-  if (len < (int)sizeof(*udp))
+  if (len < 0 || (size_t)len <= sizeof(*udp)) {
     return 0;
-  if (len - (int)sizeof(*udp) > (int)sizeof(buf))
-    return 0;
+  }
+
   if ((ntohs(udp->UDP_DEST) != 53) && (ntohs(udp->UDP_SRC) != 53))
     return 0;
-  memcpy(buf, udp + 1, len - sizeof(*udp));
-  if (0 == handle_dns(buf, len - sizeof(*udp)))
-    return 0;
-  return 1;
+
+  size_t buf_sz = (size_t)len - sizeof(*udp);
+  assert(buf_sz > 0);
+  char buf[buf_sz];
+  memcpy(buf, udp + 1, buf_sz);
+
+  return handle_dns(buf, (int)buf_sz);
 }
 
 #if HAVE_IPV6
@@ -424,8 +437,9 @@ static int handle_ipv6(struct ip6_hdr *ipv6, int len) {
   struct in6_addr c_src_addr;
   uint16_t payload_len;
 
-  if (len < (int)sizeof(struct ip6_hdr))
+  if (len < 0 || (size_t)len < sizeof(struct ip6_hdr)) {
     return 0;
+  }
 
   offset = sizeof(struct ip6_hdr);
   nexthdr = ipv6->ip6_nxt;
@@ -492,27 +506,33 @@ static int handle_ipv6(__attribute__((unused)) void *pkg,
 
 static int handle_ip(const struct ip *ip, int len) {
   char buf[PCAP_SNAPLEN];
-  int offset;
   struct in6_addr c_src_addr;
   struct in6_addr c_dst_addr;
 
-  if (len < (int)sizeof(struct ip))
+  if (len < 0 || (size_t)len < sizeof(struct ip)) {
     return 0;
+  }
 
   if (ip->ip_v == 6)
     return handle_ipv6((void *)ip, len);
 
-  offset = ip->ip_hl << 2;
-  if ((offset < (int)sizeof(struct ip)) || (offset > len) ||
-      ((len - offset) > (int)sizeof(buf)))
+  int success = in6_addr_from_buffer(&c_src_addr, &ip->ip_src.s_addr,
+                                     sizeof(ip->ip_src.s_addr), AF_INET) &&
+                in6_addr_from_buffer(&c_dst_addr, &ip->ip_dst.s_addr,
+                                     sizeof(ip->ip_dst.s_addr), AF_INET);
+  if (!success) {
     return 0;
+  }
 
-  in6_addr_from_buffer(&c_src_addr, &ip->ip_src.s_addr,
-                       sizeof(ip->ip_src.s_addr), AF_INET);
-  in6_addr_from_buffer(&c_dst_addr, &ip->ip_dst.s_addr,
-                       sizeof(ip->ip_dst.s_addr), AF_INET);
   if (ignore_list_match(&c_src_addr))
     return 0;
+
+  int offset = ip->ip_hl << 2;
+  if ((size_t)offset < sizeof(struct ip) || offset > len ||
+      (len - offset) > (int)sizeof(buf)) {
+    return 0;
+  }
+
   if (IPPROTO_UDP != ip->ip_p)
     return 0;
   memcpy(buf, ((char *)ip) + offset, len - offset);
@@ -584,16 +604,14 @@ static int handle_raw(const u_char *pkt, int len) {
 #endif
 
 static int handle_ether(const u_char *pkt, int len) {
-  char buf[PCAP_SNAPLEN];
-  struct ether_header *e = (void *)pkt;
-  unsigned short etype;
-
   if (len < ETHER_HDR_LEN)
     return 0;
-  etype = ntohs(e->ether_type);
 
+  struct ether_header *e = (void *)pkt;
   pkt += ETHER_HDR_LEN;
   len -= ETHER_HDR_LEN;
+
+  unsigned short etype = ntohs(e->ether_type);
   if (ETHERTYPE_8021Q == etype) {
     if (len < 4)
       return 0;
@@ -601,8 +619,11 @@ static int handle_ether(const u_char *pkt, int len) {
     pkt += 4;
     len -= 4;
   }
+
   if ((ETHERTYPE_IP != etype) && (ETHERTYPE_IPV6 != etype))
     return 0;
+
+  char buf[PCAP_SNAPLEN];
   if (len > (int)sizeof(buf))
     return 0;
   memcpy(buf, pkt, len);
@@ -642,57 +663,62 @@ static int handle_linux_sll(const u_char *pkt, int len) {
 }
 #endif /* DLT_LINUX_SLL */
 
-/* public function */
-void handle_pcap(u_char *udata, const struct pcap_pkthdr *hdr,
-                 const u_char *pkt) {
-  int status;
+int handle_packet(int datalink, u_char *udata, const struct pcap_pkthdr *hdr,
+                  const u_char *pkt) {
+  int success = 1;
 
   if (hdr->caplen < ETHER_HDR_LEN)
-    return;
+    return 0;
 
-  switch (pcap_datalink(pcap_obj)) {
+  switch (datalink) {
   case DLT_EN10MB:
-    status = handle_ether(pkt, hdr->caplen);
+    success = handle_ether(pkt, hdr->caplen);
     break;
 #if HAVE_NET_IF_PPP_H
   case DLT_PPP:
-    status = handle_ppp(pkt, hdr->caplen);
+    success = handle_ppp(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_LOOP
   case DLT_LOOP:
-    status = handle_loop(pkt, hdr->caplen);
+    success = handle_loop(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_RAW
   case DLT_RAW:
-    status = handle_raw(pkt, hdr->caplen);
+    success = handle_raw(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_LINUX_SLL
   case DLT_LINUX_SLL:
-    status = handle_linux_sll(pkt, hdr->caplen);
+    success = handle_linux_sll(pkt, hdr->caplen);
     break;
 #endif
   case DLT_NULL:
-    status = handle_null(pkt, hdr->caplen);
+    success = handle_null(pkt, hdr->caplen);
     break;
 
   default:
     ERROR("handle_pcap: unsupported data link type %d",
           pcap_datalink(pcap_obj));
-    status = 0;
+    success = 0;
     break;
   } /* switch (pcap_datalink(pcap_obj)) */
 
-  if (0 == status)
-    return;
+  if (success) {
+    query_count_intvl++;
+    query_count_total++;
+    last_ts = hdr->ts;
+  }
 
-  query_count_intvl++;
-  query_count_total++;
-  last_ts = hdr->ts;
+  return success;
 }
-#endif /* HAVE_PCAP_H */
+
+/* public function */
+void handle_pcap(u_char *udata, const struct pcap_pkthdr *hdr,
+                 const u_char *pkt) {
+  handle_packet(pcap_datalink(pcap_obj), udata, hdr, pkt);
+}
 
 const char *qtype_str(int t) {
   static char buf[32];

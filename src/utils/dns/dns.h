@@ -78,6 +78,12 @@ void dnstop_set_pcap_obj(pcap_t *po);
 void dnstop_set_callback(void (*cb)(const rfc1035_header_t *));
 
 void ignore_list_add_name(const char *name);
+
+/* handle_packet parses a DNS packet and, if successful, calls the registered
+ * callback. Returns 1 on success and 0 on failure. */
+int handle_packet(int datalink, u_char *udata, const struct pcap_pkthdr *hdr,
+                  const u_char *pkt);
+
 #if HAVE_PCAP_H
 void handle_pcap(u_char *udata, const struct pcap_pkthdr *hdr,
                  const u_char *pkt);

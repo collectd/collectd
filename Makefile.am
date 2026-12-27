@@ -1138,6 +1138,17 @@ dns_la_SOURCES = \
 dns_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPCAP_CPPFLAGS)
 dns_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBPCAP_LDFLAGS)
 dns_la_LIBADD = $(BUILD_WITH_LIBPCAP_LIBS)
+
+if BUILD_FUZZERS
+noinst_PROGRAMS += fuzz_utils_dns
+fuzz_utils_dns_SOURCES = \
+	src/utils/dns/dns_fuzz.c \
+	src/utils/dns/dns.c \
+	src/utils/dns/dns.h
+fuzz_utils_dns_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPCAP_CPPFLAGS)
+fuzz_utils_dns_LDFLAGS = $(LIB_FUZZING_ENGINE) $(BUILD_WITH_LIBPCAP_LDFLAGS)
+fuzz_utils_dns_LDADD = libplugin_mock.la $(BUILD_WITH_LIBPCAP_LIBS)
+endif
 endif
 
 if BUILD_PLUGIN_DPDKEVENTS

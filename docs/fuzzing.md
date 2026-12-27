@@ -2,8 +2,9 @@
 
 collectd builds [libFuzzer](https://llvm.org/docs/LibFuzzer.html) harnesses
 for the parsers that process untrusted input: the binary network protocol (in
-libcollectdclient and in the network plugin) and the plain text protocol used
-by the unixsock and exec plugins. Each harness runs the parser under
+libcollectdclient and in the network plugin), the plain text protocol used
+by the unixsock and exec plugins, and DNS packets sniffed by the dns plugin.
+Each harness runs the parser under
 instrumentation from Clang's sanitizers, so the fuzzer finds out-of-bounds
 accesses, leaks, undefined behavior, and — through explicit invariant checks
 in the harness — parsing results that are malformed without crashing.
@@ -87,8 +88,9 @@ file to the fuzzer binary directly:
 | `fuzz_libcollectd_network_parse` | `lcc_network_parse()` in libcollectdclient | `src/libcollectdclient/network_parse_fuzz.c` |
 | `fuzz_utils_cmds` | `cmd_parse()` in libcmds (plain text protocol) | `src/utils/cmds/cmds_fuzz.c` |
 | `fuzz_plugin_network` | `parse_packet()` in the network plugin | `src/network_fuzz.c` |
+| `fuzz_utils_dns` | `handle_packet()` in the DNS packet parser | `src/utils/dns/dns_fuzz.c` |
 
-All three harnesses use the first input byte as a configuration byte and pass
+All four harnesses use the first input byte as a configuration byte and pass
 the remaining bytes to the parser. This makes the fuzzer cover configuration
 paths that a fixed harness setup could not reach, for example signature
 verification and decryption of signed and encrypted network packets:
@@ -101,6 +103,9 @@ verification and decryption of signed and encrypted network packets:
   no effect.
 * `fuzz_utils_cmds` uses bit 0 to enable a default host name for
   identifiers.
+* `fuzz_utils_dns` uses the first byte to select the data link type of the
+  frame, for example Ethernet or raw IP, from the types that `handle_packet()`
+  supports in this build.
 
 The harnesses do more than parse: they check the results. Each one validates
 the structures the parser produces and aborts on a violation, so the fuzzer
