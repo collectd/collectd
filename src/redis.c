@@ -359,27 +359,49 @@ static void *c_redisCommand(redis_node_t *rn, const char *format, ...) {
   return reply;
 } /* void c_redisCommand */
 
+static int redis_parse_value_after_prefix(char const *s, char const *prefix,
+                                          value_t *v, int ds_type) {
+  s = strstr(s, prefix);
+  if (s == NULL) {
+    return -1;
+  }
+
+  s += strlen(prefix);
+
+  size_t value_len = strspn(s, "0123456789.");
+  if (value_len == 0) {
+    ERROR("redis plugin: Unable to parse value after \"%s\": field is empty",
+          prefix);
+    return -1;
+  }
+
+  if (value_len >= MAX_REDIS_VAL_SIZE) {
+    ERROR("redis plugin: Unable to parse value after \"%s\": value too long",
+          prefix);
+    return -1;
+  }
+
+  char buf[value_len + 1];
+
+  sstrncpy(buf, s, sizeof(buf));
+  buf[value_len] = 0;
+
+  if (parse_value(buf, v, ds_type) == -1) {
+    ERROR("redis plugin: Unable to parse value after \"%s\": "
+          "parse_value(\"%s\") failed",
+          prefix, buf);
+    return -1;
+  }
+
+  return 0;
+}
+
 static int redis_get_info_value(char const *info_line, char const *field_name,
                                 int ds_type, value_t *val) {
-  char *str = strstr(info_line, field_name);
-  static char buf[MAX_REDIS_VAL_SIZE];
-  if (str) {
-    int i;
+  char prefix[strlen(field_name) + 2];
+  ssnprintf(prefix, sizeof(prefix), "%s:", field_name);
 
-    str += strlen(field_name) + 1; /* also skip the ':' */
-    for (i = 0; (*str && (isdigit((unsigned char)*str) || *str == '.'));
-         i++, str++)
-      buf[i] = *str;
-    buf[i] = '\0';
-
-    if (parse_value(buf, val, ds_type) == -1) {
-      WARNING("redis plugin: Unable to parse field `%s'.", field_name);
-      return -1;
-    }
-
-    return 0;
-  }
-  return -1;
+  return redis_parse_value_after_prefix(info_line, prefix, val, ds_type);
 } /* int redis_get_info_value */
 
 static int redis_handle_info(char *node, char const *info_line,
@@ -471,7 +493,7 @@ static int redis_handle_query(redis_node_t *rn, redis_query_t *rq) /* {{{ */
   return 0;
 } /* }}} int redis_handle_query */
 
-static int redis_db_stats(const char *node, char const *info_line) /* {{{ */
+static void redis_db_stats(const char *node, char const *info_line) /* {{{ */
 {
   /* redis_db_stats parses and dispatches Redis database statistics,
    * currently the number of keys for each database.
@@ -480,34 +502,21 @@ static int redis_db_stats(const char *node, char const *info_line) /* {{{ */
    */
 
   for (int db = 0; db < REDIS_DEF_DB_COUNT; db++) {
-    static char buf[MAX_REDIS_VAL_SIZE];
-    static char field_name[12];
-    static char db_id[4];
-    value_t val;
-    char *str;
-    int i;
-
+    char field_name[24];
     ssnprintf(field_name, sizeof(field_name), "db%d:keys=", db);
 
-    str = strstr(info_line, field_name);
-    if (!str)
+    value_t val = {.gauge = NAN};
+    int status = redis_parse_value_after_prefix(info_line, field_name, &val,
+                                                DS_TYPE_GAUGE);
+    if (status != 0) {
       continue;
-
-    str += strlen(field_name);
-    for (i = 0; (*str && isdigit((int)*str)); i++, str++)
-      buf[i] = *str;
-    buf[i] = '\0';
-
-    if (parse_value(buf, &val, DS_TYPE_GAUGE) != 0) {
-      WARNING("redis plugin: Unable to parse field `%s'.", field_name);
-      return -1;
     }
 
+    char db_id[8];
     ssnprintf(db_id, sizeof(db_id), "%d", db);
+
     redis_submit(node, "records", db_id, val);
   }
-  return 0;
-
 } /* }}} int redis_db_stats */
 
 static void redis_cpu_usage(const char *node, char const *info_line) {
@@ -647,6 +656,14 @@ static void redis_read_server_info(redis_node_t *rn) {
 
   if ((rr = c_redisCommand(rn, "INFO")) == NULL) {
     WARNING("redis plugin: unable to get INFO from node `%s'.", rn->name);
+    return;
+  }
+
+  if (rr->type != REDIS_REPLY_STRING) {
+    WARNING("redis plugin: node `%s' `INFO' returned unsupported redis type "
+            "%i.",
+            rn->name, rr->type);
+    freeReplyObject(rr);
     return;
   }
 
