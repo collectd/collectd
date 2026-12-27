@@ -229,9 +229,9 @@ static grpc::Status marshal_meta_data(meta_data_t *meta,
     }
 
     (*mutable_meta_data)[grpc::string(key)] = md_value;
-
-    strarray_free(meta_data_keys, meta_data_keys_len);
   }
+
+  strarray_free(meta_data_keys, meta_data_keys_len);
 
   return grpc::Status::OK;
 }
@@ -269,6 +269,7 @@ static grpc::Status unmarshal_meta_data(const grpcMetadata &rpc_metadata,
       break;
     default:
       meta_data_destroy(*md_out);
+      *md_out = nullptr;
       return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
                           grpc::string("Metadata of unknown type"));
     }
@@ -462,7 +463,7 @@ private:
     grpc::Status status = grpc::Status::OK;
     char *name = NULL;
     while (uc_iterator_next(iter, &name) == 0) {
-      value_list_t vl;
+      value_list_t vl = {0};
       if (parse_identifier_vl(name, &vl) != 0) {
         status = grpc::Status(grpc::StatusCode::INTERNAL,
                               grpc::string("failed to parse identifier"));
@@ -492,6 +493,8 @@ private:
         status =
             grpc::Status(grpc::StatusCode::INTERNAL,
                          grpc::string("failed to retrieve value metadata"));
+        sfree(vl.values);
+        break;
       }
 
       value_lists->push(vl);
@@ -520,6 +523,7 @@ private:
 
       value_lists->pop();
       sfree(vl.values);
+      meta_data_destroy(vl.meta);
     }
 
     return grpc::Status::OK;
