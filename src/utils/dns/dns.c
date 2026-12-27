@@ -234,18 +234,31 @@ void ignore_list_add_name(const char *name) {
   freeaddrinfo(ai_list);
 }
 
-#if HAVE_PCAP_H
-static void in6_addr_from_buffer(struct in6_addr *ia, const void *buf,
-                                 size_t buf_len, int family) {
+static int in6_addr_from_buffer(struct in6_addr *ia, const void *buf,
+                                size_t buf_len, int family) {
   memset(ia, 0, sizeof(struct in6_addr));
-  if ((AF_INET == family) && (sizeof(uint32_t) == buf_len)) {
+
+  switch (family) {
+  case AF_INET:
+    if (buf_len != sizeof(uint32_t)) {
+      return 0;
+    }
     ia->s6_addr[10] = 0xFF;
     ia->s6_addr[11] = 0xFF;
     memcpy(ia->s6_addr + 12, buf, buf_len);
-  } else if ((AF_INET6 == family) && (sizeof(struct in6_addr) == buf_len)) {
+    return 1;
+
+  case AF_INET6:
+    if (buf_len != sizeof(struct in6_addr)) {
+      return 0;
+    }
     memcpy(ia, buf, buf_len);
+    return 1;
+
+  default:
+    return 0;
   }
-} /* void in6_addr_from_buffer */
+}
 
 void dnstop_set_pcap_obj(pcap_t *po) { pcap_obj = po; }
 
@@ -490,27 +503,33 @@ static int handle_ipv6(__attribute__((unused)) void *pkg,
 
 static int handle_ip(const struct ip *ip, int len) {
   char buf[PCAP_SNAPLEN];
-  int offset;
   struct in6_addr c_src_addr;
   struct in6_addr c_dst_addr;
 
-  if (len < (int)sizeof(struct ip))
+  if (len < 0 || (size_t)len < sizeof(struct ip)) {
     return 0;
+  }
 
   if (ip->ip_v == 6)
     return handle_ipv6((void *)ip, len);
 
-  offset = ip->ip_hl << 2;
-  if ((offset < (int)sizeof(struct ip)) || (offset > len) ||
-      ((len - offset) > (int)sizeof(buf)))
+  int success = in6_addr_from_buffer(&c_src_addr, &ip->ip_src.s_addr,
+                                     sizeof(ip->ip_src.s_addr), AF_INET) &&
+                in6_addr_from_buffer(&c_dst_addr, &ip->ip_dst.s_addr,
+                                     sizeof(ip->ip_dst.s_addr), AF_INET);
+  if (!success) {
     return 0;
+  }
 
-  in6_addr_from_buffer(&c_src_addr, &ip->ip_src.s_addr,
-                       sizeof(ip->ip_src.s_addr), AF_INET);
-  in6_addr_from_buffer(&c_dst_addr, &ip->ip_dst.s_addr,
-                       sizeof(ip->ip_dst.s_addr), AF_INET);
   if (ignore_list_match(&c_src_addr))
     return 0;
+
+  int offset = ip->ip_hl << 2;
+  if ((size_t)offset < sizeof(struct ip) || offset > len ||
+      (len - offset) > (int)sizeof(buf)) {
+    return 0;
+  }
+
   if (IPPROTO_UDP != ip->ip_p)
     return 0;
   memcpy(buf, ((char *)ip) + offset, len - offset);
