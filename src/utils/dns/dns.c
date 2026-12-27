@@ -321,18 +321,15 @@ static int rfc1035NameUnpack(const char *buf, size_t sz, off_t *off, char *name,
 }
 
 static int handle_dns(const char *buf, int len) {
-  rfc1035_header_t qh;
-  uint16_t us;
-  off_t offset;
-  char *t;
-  int status;
-
   /* The DNS header is 12 bytes long */
   if (len < DNS_MSG_HDR_SZ)
     return 0;
 
+  uint16_t us;
   memcpy(&us, buf + 0, 2);
-  qh.id = ntohs(us);
+  rfc1035_header_t qh = {
+      .id = ntohs(us),
+  };
 
   memcpy(&us, buf + 2, 2);
   us = ntohs(us);
@@ -359,9 +356,8 @@ static int handle_dns(const char *buf, int len) {
   memcpy(&us, buf + 10, 2);
   qh.arcount = ntohs(us);
 
-  offset = DNS_MSG_HDR_SZ;
-  memset(qh.qname, '\0', MAX_QNAME_SZ);
-  status = rfc1035NameUnpack(buf, len, &offset, qh.qname, MAX_QNAME_SZ);
+  off_t offset = DNS_MSG_HDR_SZ;
+  int status = rfc1035NameUnpack(buf, len, &offset, qh.qname, sizeof(qh.qname));
   if (status != 0) {
     INFO("utils_dns: handle_dns: rfc1035NameUnpack failed "
          "with status %i.",
@@ -370,6 +366,8 @@ static int handle_dns(const char *buf, int len) {
   }
   if ('\0' == qh.qname[0])
     sstrncpy(qh.qname, ".", sizeof(qh.qname));
+
+  char *t;
   while ((t = strchr(qh.qname, '\n')))
     *t = ' ';
   while ((t = strchr(qh.qname, '\r')))
@@ -378,14 +376,15 @@ static int handle_dns(const char *buf, int len) {
     *t = tolower((int)*t);
 
   /* A reply without a question section can end right after the header. */
-  qh.qtype = 0;
-  qh.qclass = 0;
   if ((offset + 4) <= len) {
     memcpy(&us, buf + offset, 2);
     qh.qtype = ntohs(us);
     memcpy(&us, buf + offset + 2, 2);
     qh.qclass = ntohs(us);
   } else if (qh.qdcount != 0) {
+    /* The header announces a question section, but the message ends before
+     * the QTYPE and QCLASS fields fit: it is truncated, so ignore it rather
+     * than dispatching a callback with an incomplete question. */
     return 0;
   }
 
@@ -477,7 +476,7 @@ static int handle_ipv6(struct ip6_hdr *ipv6, int len) {
 
   return 1; /* Success */
 } /* int handle_ipv6 */
-  /* #endif HAVE_IPV6 */
+/* #endif HAVE_IPV6 */
 
 #else  /* if !HAVE_IPV6 */
 static int handle_ipv6(__attribute__((unused)) void *pkg,
@@ -616,7 +615,7 @@ static int handle_linux_sll(const u_char *pkt, int len) {
     uint16_t addr_len;
     uint8_t addr[8];
     uint16_t proto_type;
-  } * hdr;
+  } *hdr;
   uint16_t etype;
 
   if ((0 > len) || ((unsigned int)len < sizeof(struct sll_header)))
