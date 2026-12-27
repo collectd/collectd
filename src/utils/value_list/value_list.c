@@ -437,15 +437,19 @@ plugin_value_list_to_metric_family(value_list_t const *vl, data_set_t const *ds,
     status = status || metric_label_set(&m, "plugin", vl->plugin);
   }
 
-  status = status || metric_family_metric_append(fam, m);
+  if (status == 0) {
+    /* The append operation clones the metadata owned by the value list. */
+    m.meta = vl->meta;
+    status = metric_family_metric_append(fam, m);
+    m.meta = NULL;
+  }
+  metric_reset(&m);
   if (status != 0) {
-    metric_reset(&m);
     metric_family_free(fam);
     errno = status;
     return NULL;
   }
 
-  metric_reset(&m);
   return fam;
 }
 

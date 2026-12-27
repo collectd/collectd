@@ -151,6 +151,7 @@ DEF_TEST(value_list_to_metric_family) {
       EXPECT_EQ_UINT64(1, fam->metric.num);
 
       metric_t const *m = fam->metric.ptr;
+      OK(m->meta == NULL);
       EXPECT_EQ_STR(cases[i].want_direction[j],
                     metric_label_get(m, "direction"));
       EXPECT_EQ_STR(cases[i].plugin_instance,
@@ -163,9 +164,50 @@ DEF_TEST(value_list_to_metric_family) {
   return 0;
 }
 
+DEF_TEST(value_list_metadata) {
+  data_source_t sources[] = {{.name = "rx", .type = DS_TYPE_DERIVE},
+                             {.name = "tx", .type = DS_TYPE_DERIVE}};
+  data_set_t ds = {
+      .type = "if_octets", .ds_num = STATIC_ARRAY_SIZE(sources), .ds = sources};
+  value_t values[] = {{.derive = 1}, {.derive = 2}};
+  value_list_t vl = {.plugin = "interface",
+                     .type = "if_octets",
+                     .values = values,
+                     .values_len = STATIC_ARRAY_SIZE(values),
+                     .meta = meta_data_create()};
+  CHECK_NOT_NULL(vl.meta);
+  CHECK_ZERO(meta_data_add_boolean(vl.meta, "network:received", true));
+  CHECK_ZERO(meta_data_add_string(vl.meta, "network:username", "alice"));
+
+  metric_family_t *families[STATIC_ARRAY_SIZE(values)];
+  for (size_t i = 0; i < vl.values_len; i++) {
+    families[i] = plugin_value_list_to_metric_family(&vl, &ds, i);
+    CHECK_NOT_NULL(families[i]);
+    EXPECT_EQ_UINT64(1, families[i]->metric.num);
+    CHECK_NOT_NULL(families[i]->metric.ptr[0].meta);
+    OK(families[i]->metric.ptr[0].meta != vl.meta);
+  }
+
+  /* Each metric must outlive the input and its sibling. */
+  meta_data_destroy(vl.meta);
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(families); i++) {
+    meta_data_t *meta = families[i]->metric.ptr[0].meta;
+    bool received = false;
+    CHECK_ZERO(meta_data_get_boolean(meta, "network:received", &received));
+    OK(received);
+    char *username = NULL;
+    CHECK_ZERO(meta_data_get_string(meta, "network:username", &username));
+    EXPECT_EQ_STR("alice", username);
+    sfree(username);
+    metric_family_free(families[i]);
+  }
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(parse_values);
   RUN_TEST(value_list_to_metric_family);
+  RUN_TEST(value_list_metadata);
 
   END_TEST;
 }
