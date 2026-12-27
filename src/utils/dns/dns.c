@@ -437,8 +437,9 @@ static int handle_ipv6(struct ip6_hdr *ipv6, int len) {
   struct in6_addr c_src_addr;
   uint16_t payload_len;
 
-  if (len < (int)sizeof(struct ip6_hdr))
+  if (len < 0 || (size_t)len < sizeof(struct ip6_hdr)) {
     return 0;
+  }
 
   offset = sizeof(struct ip6_hdr);
   nexthdr = ipv6->ip6_nxt;
