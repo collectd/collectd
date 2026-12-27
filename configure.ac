@@ -7388,7 +7388,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_curl="no (requires v5 compatibility mode)"
 	plugin_curl_json="no (requires v5 compatibility mode)"
 	plugin_dbi="no (requires v5 compatibility mode)"
-	plugin_dns="no (requires v5 compatibility mode)"
 	plugin_dpdkevents="no (requires v5 compatibility mode)"
 	plugin_dpdkstat="no (requires v5 compatibility mode)"
 	plugin_dpdk_telemetry="no (requires v5 compatibility mode)"

@@ -59,8 +59,8 @@ static int select_numeric_qtype = 1;
 #define PCAP_SNAPLEN 1460
 static char *pcap_device;
 
-static derive_t tr_queries;
-static derive_t tr_responses;
+static counter_t tr_queries;
+static counter_t tr_responses;
 static counter_list_t *qtype_list;
 static counter_list_t *opcode_list;
 static counter_list_t *rcode_list;
@@ -72,6 +72,57 @@ static pthread_mutex_t traffic_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t qtype_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t opcode_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rcode_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+enum {
+  FAM_TRAFFIC,
+  FAM_QUERIES,
+  FAM_MESSAGES,
+  FAM_RESPONSES,
+  FAM_MAX,
+};
+
+static char const *const direction_label = "dns.traffic.direction";
+static char const *const query_direction = "query";
+static char const *const response_direction = "response";
+
+static char const *const qtype_label = "dns.question.type";
+static char const *const opcode_label = "dns.opcode";
+static char const *const rcode_label = "dns.response.code";
+
+static metric_family_t const fams_template[FAM_MAX] = {
+    [FAM_TRAFFIC] =
+        {
+            .name = "dns.traffic",
+            .help = "Bytes of DNS query and response traffic observed on the "
+                    "network interface.",
+            .unit = "By",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_QUERIES] =
+        {
+            .name = "dns.queries",
+            .help = "DNS queries observed on the network interface, by "
+                    "question type.",
+            .unit = "{query}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_MESSAGES] =
+        {
+            .name = "dns.messages",
+            .help = "DNS messages observed on the network interface, by "
+                    "opcode.",
+            .unit = "{message}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+    [FAM_RESPONSES] =
+        {
+            .name = "dns.responses",
+            .help = "DNS responses observed on the network interface, by "
+                    "response code.",
+            .unit = "{response}",
+            .type = METRIC_TYPE_COUNTER,
+        },
+};
 
 /*
  * Private functions
@@ -309,86 +360,61 @@ static int dns_init(void) {
   return 0;
 } /* int dns_init */
 
-static void submit_derive(const char *type, const char *type_instance,
-                          derive_t value) {
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = &(value_t){.derive = value};
-  vl.values_len = 1;
-  sstrncpy(vl.plugin, "dns", sizeof(vl.plugin));
-  sstrncpy(vl.type, type, sizeof(vl.type));
-  sstrncpy(vl.type_instance, type_instance, sizeof(vl.type_instance));
-
-  plugin_dispatch_values(&vl);
-} /* void submit_derive */
-
-static void submit_octets(derive_t queries, derive_t responses) {
-  value_t values[] = {
-      {.derive = queries},
-      {.derive = responses},
-  };
-  value_list_t vl = VALUE_LIST_INIT;
-
-  vl.values = values;
-  vl.values_len = STATIC_ARRAY_SIZE(values);
-  sstrncpy(vl.plugin, "dns", sizeof(vl.plugin));
-  sstrncpy(vl.type, "dns_octets", sizeof(vl.type));
-
-  plugin_dispatch_values(&vl);
-} /* void submit_octets */
-
-static int dns_read(void) {
-  unsigned int keys[T_MAX];
-  unsigned int values[T_MAX];
-  int len;
-
-  counter_list_t *ptr;
-
+static void dns_read_internal(metric_family_t fams[static FAM_MAX]) {
   pthread_mutex_lock(&traffic_mutex);
-  values[0] = tr_queries;
-  values[1] = tr_responses;
+  counter_t tr_queries_local = tr_queries;
+  counter_t tr_responses_local = tr_responses;
   pthread_mutex_unlock(&traffic_mutex);
 
-  if ((values[0] != 0) || (values[1] != 0))
-    submit_octets(values[0], values[1]);
+  /* Don't dispatch an all-zero traffic family before any DNS packet has
+   * been observed. */
+  if ((tr_queries_local != 0) || (tr_responses_local != 0)) {
+    metric_family_append(&fams[FAM_TRAFFIC], direction_label, query_direction,
+                         (value_t){.counter = tr_queries_local}, NULL);
+    metric_family_append(&fams[FAM_TRAFFIC], direction_label,
+                         response_direction,
+                         (value_t){.counter = tr_responses_local}, NULL);
+  }
 
   pthread_mutex_lock(&qtype_mutex);
-  for (ptr = qtype_list, len = 0; (ptr != NULL) && (len < T_MAX);
-       ptr = ptr->next, len++) {
-    keys[len] = ptr->key;
-    values[len] = ptr->value;
+  for (counter_list_t *ptr = qtype_list; ptr != NULL; ptr = ptr->next) {
+    metric_family_append(&fams[FAM_QUERIES], qtype_label,
+                         qtype_str((int)ptr->key),
+                         (value_t){.counter = ptr->value}, NULL);
   }
   pthread_mutex_unlock(&qtype_mutex);
 
-  for (int i = 0; i < len; i++) {
-    DEBUG("dns plugin: qtype = %u; counter = %u;", keys[i], values[i]);
-    submit_derive("dns_qtype", qtype_str(keys[i]), values[i]);
-  }
-
   pthread_mutex_lock(&opcode_mutex);
-  for (ptr = opcode_list, len = 0; (ptr != NULL) && (len < T_MAX);
-       ptr = ptr->next, len++) {
-    keys[len] = ptr->key;
-    values[len] = ptr->value;
+  for (counter_list_t *ptr = opcode_list; ptr != NULL; ptr = ptr->next) {
+    metric_family_append(&fams[FAM_MESSAGES], opcode_label,
+                         opcode_str((int)ptr->key),
+                         (value_t){.counter = ptr->value}, NULL);
   }
   pthread_mutex_unlock(&opcode_mutex);
 
-  for (int i = 0; i < len; i++) {
-    DEBUG("dns plugin: opcode = %u; counter = %u;", keys[i], values[i]);
-    submit_derive("dns_opcode", opcode_str(keys[i]), values[i]);
-  }
-
   pthread_mutex_lock(&rcode_mutex);
-  for (ptr = rcode_list, len = 0; (ptr != NULL) && (len < T_MAX);
-       ptr = ptr->next, len++) {
-    keys[len] = ptr->key;
-    values[len] = ptr->value;
+  for (counter_list_t *ptr = rcode_list; ptr != NULL; ptr = ptr->next) {
+    metric_family_append(&fams[FAM_RESPONSES], rcode_label,
+                         rcode_str((int)ptr->key),
+                         (value_t){.counter = ptr->value}, NULL);
   }
   pthread_mutex_unlock(&rcode_mutex);
+} /* void dns_read_internal */
 
-  for (int i = 0; i < len; i++) {
-    DEBUG("dns plugin: rcode = %u; counter = %u;", keys[i], values[i]);
-    submit_derive("dns_rcode", rcode_str(keys[i]), values[i]);
+static int dns_read(void) {
+  metric_family_t fams[FAM_MAX];
+  memcpy(fams, fams_template, sizeof(fams));
+
+  dns_read_internal(fams);
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(fams); i++) {
+    int status = plugin_dispatch_metric_family(&fams[i]);
+    if (status != 0) {
+      ERROR("dns plugin: plugin_dispatch_metric_family failed: %s",
+            STRERROR(status));
+    }
+
+    metric_family_metric_reset(&fams[i]);
   }
 
   return 0;

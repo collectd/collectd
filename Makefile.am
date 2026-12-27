@@ -1139,6 +1139,16 @@ dns_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPCAP_CPPFLAGS)
 dns_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBPCAP_LDFLAGS)
 dns_la_LIBADD = $(BUILD_WITH_LIBPCAP_LIBS)
 
+test_plugin_dns_SOURCES = \
+	src/dns_test.c \
+	src/utils/dns/dns.c \
+	src/utils/dns/dns.h
+test_plugin_dns_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBPCAP_CPPFLAGS)
+test_plugin_dns_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBPCAP_LDFLAGS)
+test_plugin_dns_LDADD = libplugin_mock.la $(BUILD_WITH_LIBPCAP_LIBS)
+check_PROGRAMS += test_plugin_dns
+TESTS += test_plugin_dns
+
 if BUILD_FUZZERS
 noinst_PROGRAMS += fuzz_utils_dns
 fuzz_utils_dns_SOURCES = \
