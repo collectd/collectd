@@ -270,6 +270,23 @@ static int ut_config_host(const threshold_t *th_orig, oconfig_item_t *ci) {
 /* }}} */
 
 /*
+ * ssnprintf returns the number of characters which would have been written,
+ * so advancing the buffer by the return value can move it past the end of
+ * the buffer. ut_advance instead advances only by what was really written.
+ */
+static void ut_advance(char **buf, size_t *bufsize, int status) {
+  if (status <= 0)
+    return;
+
+  size_t len = (size_t)status;
+  if (len >= *bufsize)
+    len = *bufsize - 1;
+
+  *buf += len;
+  *bufsize -= len;
+}
+
+/*
  * int ut_report_state
  *
  * Checks if the `state' differs from the old state and creates a notification
@@ -336,23 +353,19 @@ static int ut_report_state(const data_set_t *ds, const value_list_t *vl,
   n.time = vl->time;
 
   status = ssnprintf(buf, bufsize, "Host %s, plugin %s", vl->host, vl->plugin);
-  buf += status;
-  bufsize -= status;
+  ut_advance(&buf, &bufsize, status);
 
   if (vl->plugin_instance[0] != '\0') {
     status = ssnprintf(buf, bufsize, " (instance %s)", vl->plugin_instance);
-    buf += status;
-    bufsize -= status;
+    ut_advance(&buf, &bufsize, status);
   }
 
   status = ssnprintf(buf, bufsize, " type %s", vl->type);
-  buf += status;
-  bufsize -= status;
+  ut_advance(&buf, &bufsize, status);
 
   if (vl->type_instance[0] != '\0') {
     status = ssnprintf(buf, bufsize, " (instance %s)", vl->type_instance);
-    buf += status;
-    bufsize -= status;
+    ut_advance(&buf, &bufsize, status);
   }
 
   plugin_notification_meta_add_string(&n, "DataSource", ds->ds[ds_index].name);
