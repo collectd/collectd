@@ -377,13 +377,17 @@ static int handle_dns(const char *buf, int len) {
   for (t = qh.qname; *t; t++)
     *t = tolower((int)*t);
 
-  if ((offset + 4) > len)
+  /* A reply without a question section can end right after the header. */
+  qh.qtype = 0;
+  qh.qclass = 0;
+  if ((offset + 4) <= len) {
+    memcpy(&us, buf + offset, 2);
+    qh.qtype = ntohs(us);
+    memcpy(&us, buf + offset + 2, 2);
+    qh.qclass = ntohs(us);
+  } else if (qh.qdcount != 0) {
     return 0;
-
-  memcpy(&us, buf + offset, 2);
-  qh.qtype = ntohs(us);
-  memcpy(&us, buf + offset + 2, 2);
-  qh.qclass = ntohs(us);
+  }
 
   qh.length = (uint16_t)len;
 
