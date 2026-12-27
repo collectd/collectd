@@ -262,34 +262,39 @@ static int rfc1035NameUnpack(const char *buf, size_t sz, off_t *off, char *name,
   unsigned char c;
   size_t len;
   static int loop_detect;
+
   if (loop_detect > 2)
     return 4; /* compression loop */
   if (ns == 0)
     return 4; /* probably compression loop */
+
   do {
     if ((*off) >= ((off_t)sz))
       break;
     c = *(buf + (*off));
     if (c > 191) {
       /* blasted compression */
-      int rc;
-      unsigned short s;
-      off_t ptr;
+      if (sz - (size_t)*off < sizeof(uint16_t)) {
+        return EINVAL;
+      }
+
+      uint16_t s;
       memcpy(&s, buf + (*off), sizeof(s));
       s = ntohs(s);
       (*off) += sizeof(s);
-      /* Sanity check */
-      if ((*off) >= ((off_t)sz))
-        return 1; /* message too short */
-      ptr = s & 0x3FFF;
+      assert((size_t)*off <= sz);
+
+      off_t ptr = s & 0x3FFF;
       /* Make sure the pointer is inside this message */
       if (ptr >= ((off_t)sz))
         return 2; /* bad compression ptr */
       if (ptr < DNS_MSG_HDR_SZ)
         return 2; /* bad compression ptr */
+
       loop_detect++;
-      rc = rfc1035NameUnpack(buf, sz, &ptr, name + no, ns - no);
+      int rc = rfc1035NameUnpack(buf, sz, &ptr, name + no, ns - no);
       loop_detect--;
+
       return rc;
     } else if (c > RFC1035_MAXLABELSZ) {
       /*
