@@ -157,7 +157,6 @@ static pcap_t *pcap_obj;
 
 static ip_list_t *IgnoreList;
 
-#if HAVE_PCAP_H
 static void (*Callback)(const rfc1035_header_t *);
 
 static int query_count_intvl;
@@ -167,7 +166,6 @@ static struct bpf_timeval last_ts;
 #else
 static struct timeval last_ts;
 #endif /* __OpenBSD__ */
-#endif /* HAVE_PCAP_H */
 
 static int cmp_in6_addr(const struct in6_addr *a, const struct in6_addr *b) {
   int i;
@@ -642,57 +640,62 @@ static int handle_linux_sll(const u_char *pkt, int len) {
 }
 #endif /* DLT_LINUX_SLL */
 
-/* public function */
-void handle_pcap(u_char *udata, const struct pcap_pkthdr *hdr,
-                 const u_char *pkt) {
-  int status;
+int handle_packet(int datalink, u_char *udata, const struct pcap_pkthdr *hdr,
+                  const u_char *pkt) {
+  int success = 1;
 
   if (hdr->caplen < ETHER_HDR_LEN)
-    return;
+    return 0;
 
-  switch (pcap_datalink(pcap_obj)) {
+  switch (datalink) {
   case DLT_EN10MB:
-    status = handle_ether(pkt, hdr->caplen);
+    success = handle_ether(pkt, hdr->caplen);
     break;
 #if HAVE_NET_IF_PPP_H
   case DLT_PPP:
-    status = handle_ppp(pkt, hdr->caplen);
+    success = handle_ppp(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_LOOP
   case DLT_LOOP:
-    status = handle_loop(pkt, hdr->caplen);
+    success = handle_loop(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_RAW
   case DLT_RAW:
-    status = handle_raw(pkt, hdr->caplen);
+    success = handle_raw(pkt, hdr->caplen);
     break;
 #endif
 #ifdef DLT_LINUX_SLL
   case DLT_LINUX_SLL:
-    status = handle_linux_sll(pkt, hdr->caplen);
+    success = handle_linux_sll(pkt, hdr->caplen);
     break;
 #endif
   case DLT_NULL:
-    status = handle_null(pkt, hdr->caplen);
+    success = handle_null(pkt, hdr->caplen);
     break;
 
   default:
     ERROR("handle_pcap: unsupported data link type %d",
           pcap_datalink(pcap_obj));
-    status = 0;
+    success = 0;
     break;
   } /* switch (pcap_datalink(pcap_obj)) */
 
-  if (0 == status)
-    return;
+  if (success) {
+    query_count_intvl++;
+    query_count_total++;
+    last_ts = hdr->ts;
+  }
 
-  query_count_intvl++;
-  query_count_total++;
-  last_ts = hdr->ts;
+  return success;
 }
-#endif /* HAVE_PCAP_H */
+
+/* public function */
+void handle_pcap(u_char *udata, const struct pcap_pkthdr *hdr,
+                 const u_char *pkt) {
+  handle_packet(pcap_datalink(pcap_obj), udata, hdr, pkt);
+}
 
 const char *qtype_str(int t) {
   static char buf[32];
