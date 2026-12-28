@@ -142,6 +142,7 @@ wireless
 #write_graphite
 write_http
 write_influxdb_udp
+write_iotdb
 #write_kafka
 write_log
 #write_mongodb

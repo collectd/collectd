@@ -107,6 +107,7 @@ vserver
 wireless
 write_http
 write_influxdb_udp
+write_iotdb
 write_log
 write_prometheus
 write_stackdriver

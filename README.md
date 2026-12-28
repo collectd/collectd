@@ -579,6 +579,9 @@ ways.
     requests. The transmitted data is either in a form understood by the
     Exec plugin or formatted in JSON.
 
+  - **write_iotdb:**
+    Sends values to Apache IoTDB using the Table REST API.
+
   - **write_kafka:**
     Sends data to Apache Kafka, a distributed queue.
 
@@ -822,7 +825,7 @@ To compile collectd from source you will need:
 
 * **libcurl** _(optional):_
   If you want to use the `apache`, `ascent`, `bind`, `curl`, `curl_json`,
-  `curl_xml`, `nginx`, or `write_http` plugin.
+  `curl_xml`, `nginx`, `write_http`, or `write_iotdb` plugin.
   <http://curl.haxx.se/>
 
 * **libdbi** _(optional):_
