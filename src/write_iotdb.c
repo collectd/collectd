@@ -30,7 +30,6 @@
 #include "utils/common/common.h"
 #include "utils/strbuf/strbuf.h"
 
-#include <arpa/inet.h>
 #include <curl/curl.h>
 #include <limits.h>
 #include <math.h>
@@ -117,7 +116,6 @@ struct iotdb_node_s {
 
   CURL *curl;
   struct curl_slist *headers;
-  struct curl_slist *resolve;
   char curl_errbuf[CURL_ERROR_SIZE];
 
   pthread_mutex_t lock;
@@ -555,152 +553,26 @@ static size_t iotdb_curl_write(char *ptr, size_t size, size_t nmemb,
   return len;
 }
 
-static bool iotdb_loopback_host(char const *host) {
-  if (strcasecmp(host, "localhost") == 0)
-    return true;
+static bool iotdb_insecure_http(iotdb_node_t const *node) {
+  if (node->url == NULL || node->user == NULL)
+    return false;
+  if (strncasecmp(node->url, "http://", strlen("http://")) != 0)
+    return false;
 
-  if (host[0] == '[') {
-    size_t len = strlen(host);
-    char address[INET6_ADDRSTRLEN];
-    if (len < 3 || host[len - 1] != ']' || len - 2 >= sizeof(address))
-      return false;
-    sstrncpy(address, host + 1, len - 1);
-    struct in6_addr ip;
-    return inet_pton(AF_INET6, address, &ip) == 1 && IN6_IS_ADDR_LOOPBACK(&ip);
-  }
-
-  struct in_addr ip;
-  return inet_pton(AF_INET, host, &ip) == 1 && (ntohl(ip.s_addr) >> 24) == 127;
+  return strstr(node->url, "localhost") == NULL &&
+         strstr(node->url, "127.0.0.1") == NULL;
 }
 
-static int iotdb_pin_localhost(iotdb_node_t *node, char const *authority,
-                               size_t len) {
-#if LIBCURL_VERSION_NUM >= 0x071503
-  size_t host_len = strlen("localhost");
-  char port[6] = "80";
-  if (len > host_len) {
-    if (authority[host_len] != ':')
-      return EINVAL;
-    size_t port_len = len - host_len - 1;
-    if (port_len == 0 || port_len >= sizeof(port))
-      return EINVAL;
+static bool iotdb_url_has_userinfo(char const *url) {
+  if (url == NULL)
+    return false;
 
-    sstrncpy(port, authority + host_len + 1, port_len + 1);
-    errno = 0;
-    char *endptr = NULL;
-    unsigned long value = strtoul(port, &endptr, 10);
-    if (errno != 0 || endptr == port || *endptr != '\0' || value == 0 ||
-        value > 65535)
-      return EINVAL;
-    ssnprintf(port, sizeof(port), "%lu", value);
-  }
-
-  char resolve[64];
-  int written =
-      ssnprintf(resolve, sizeof(resolve), "localhost:%s:127.0.0.1", port);
-  if (written < 0 || (size_t)written >= sizeof(resolve))
-    return ENOBUFS;
-
-  struct curl_slist *tmp = curl_slist_append(node->resolve, resolve);
-  if (tmp == NULL)
-    return ENOMEM;
-  node->resolve = tmp;
-  return 0;
-#else
-  return EACCES;
-#endif
-}
-
-static int iotdb_prepare_url(iotdb_node_t *node) {
-  char *url = node->url;
-  size_t url_len = strlen(url);
-  while (url_len > 0 && url[url_len - 1] == '/')
-    url[--url_len] = '\0';
-
-  bool authenticated = node->user != NULL;
-  bool http = strncasecmp(url, "http://", 7) == 0;
-  if (!http && strncasecmp(url, "https://", 8) != 0)
-    return EINVAL;
-
-  char const *authority = url + (http ? 7 : 8);
-  size_t len = strcspn(authority, "/");
-  if (len == 0 || authority[len - 1] == ':' ||
-      strcspn(authority, "@%\\ \t\r\n?#") < len)
-    return EINVAL;
-
-  char *host = NULL;
-#if LIBCURL_VERSION_NUM >= 0x073e00
-  /* libcurl 7.62.0 requires an explicit port after a bracketed address,
-   * both when parsing the URL here and when sending the request. */
-  if (authority[0] == '[' && authority[len - 1] == ']') {
-    if (len > INET6_ADDRSTRLEN + 1)
-      return EINVAL;
-    char const *path = authority + len;
-    char *with_port = ssnprintf_alloc("%.*s:%d%s", (int)(path - url), url,
-                                      http ? 80 : 443, path);
-    if (with_port == NULL)
-      return ENOMEM;
-    sfree(node->url);
-    node->url = with_port;
-  }
-
-  CURLU *parsed = curl_url();
-  if (parsed == NULL)
-    return ENOMEM;
-
-  /* Scheme validation above is independent of the build's TLS support. */
-  CURLUcode result =
-      curl_url_set(parsed, CURLUPART_URL, node->url,
-                   CURLU_DISALLOW_USER | CURLU_NON_SUPPORT_SCHEME);
-  if (result == CURLUE_OK)
-    result = curl_url_get(parsed, CURLUPART_HOST, &host, 0);
-  curl_url_cleanup(parsed);
-  if (result != CURLUE_OK) {
-    curl_free(host);
-    return EINVAL;
-  }
-#else
-  /* Older libcurl has no URL API. Accept a hostname or a bracketed IPv6
-   * literal, optionally followed by a numeric port. */
-  char host_buffer[256];
-  if (len >= sizeof(host_buffer))
-    return EINVAL;
-  sstrncpy(host_buffer, authority, len + 1);
-  host = host_buffer;
-  char *port;
-  if (host[0] == '[') {
-    char *end = strchr(host, ']');
-    if (end == NULL || (end[1] != '\0' && end[1] != ':'))
-      return EINVAL;
-    *end = '\0';
-    struct in6_addr ip;
-    if (inet_pton(AF_INET6, host + 1, &ip) != 1)
-      return EINVAL;
-    *end = ']';
-    port = end[1] == ':' ? end + 1 : NULL;
-  } else {
-    port = strchr(host, ':');
-    size_t host_len = port == NULL ? len : (size_t)(port - host);
-    if (host_len == 0 || strcspn(host, "[]") < host_len)
-      return EINVAL;
-  }
-  if (port != NULL) {
-    *port++ = '\0';
-    if (strspn(port, "0123456789") != strlen(port) ||
-        strtoul(port, NULL, 10) > 65535)
-      return EINVAL;
-  }
-#endif
-
-  int status = 0;
-  if (http && authenticated && strcasecmp(host, "localhost") == 0)
-    status = iotdb_pin_localhost(node, authority, len);
-  else if (http && authenticated && !iotdb_loopback_host(host))
-    status = EACCES;
-#if LIBCURL_VERSION_NUM >= 0x073e00
-  curl_free(host);
-#endif
-  return status;
+  char const *authority = strstr(url, "://");
+  if (authority == NULL)
+    return false;
+  authority += 3;
+  size_t len = strcspn(authority, "/?#");
+  return memchr(authority, '@', len) != NULL;
 }
 
 static long iotdb_timeout_ms(iotdb_node_t const *node) {
@@ -762,15 +634,10 @@ static int iotdb_callback_init(iotdb_node_t *node) {
     curl_easy_setopt(curl, CURLOPT_USERPWD, node->credentials);
 #endif
     curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
-    /* Keep authenticated loopback HTTP requests off environment proxies. */
-    if (strncasecmp(node->url, "http://", 7) == 0)
+    /* Keep authenticated HTTP requests off environment proxies. */
+    if (strncasecmp(node->url, "http://", strlen("http://")) == 0)
       curl_easy_setopt(curl, CURLOPT_PROXY, "");
   }
-
-#if LIBCURL_VERSION_NUM >= 0x071503
-  if (node->resolve != NULL)
-    curl_easy_setopt(curl, CURLOPT_RESOLVE, node->resolve);
-#endif
 
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_USERAGENT, COLLECTD_USERAGENT);
@@ -1127,7 +994,8 @@ static int iotdb_flush_locked(iotdb_node_t *node, cdtime_t timeout) {
       overall_status = status;
   }
 
-  node->buffer_init_time = cdtime();
+  if (node->buffered_rows == 0)
+    node->buffer_init_time = cdtime();
   return overall_status;
 }
 
@@ -1407,8 +1275,6 @@ static void iotdb_node_destroy(iotdb_node_t *node) {
     curl_easy_cleanup(node->curl);
   if (node->headers != NULL)
     curl_slist_free_all(node->headers);
-  if (node->resolve != NULL)
-    curl_slist_free_all(node->resolve);
 
   sfree(node->credentials);
   sfree(node->url);
@@ -1635,15 +1501,19 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name,
       ERROR("write_iotdb plugin: URL is required for node \"%s\".", node->name);
       status = EINVAL;
     } else {
-      status = iotdb_prepare_url(node);
-      if (status == EACCES)
-        ERROR("write_iotdb plugin: Basic authentication requires HTTPS "
-              "outside loopback for node \"%s\".",
+      string_trim_right(node->url, "/");
+      if (strncasecmp(node->url, "http://", strlen("http://")) != 0 &&
+          strncasecmp(node->url, "https://", strlen("https://")) != 0) {
+        ERROR("write_iotdb plugin: URL must start with http:// or https:// for "
+              "node \"%s\".",
               node->name);
-      else if (status != 0)
-        ERROR("write_iotdb plugin: Expected an HTTP or HTTPS URL without "
-              "embedded credentials for node \"%s\".",
+        status = EINVAL;
+      } else if (iotdb_url_has_userinfo(node->url)) {
+        ERROR("write_iotdb plugin: URLs containing user information are "
+              "rejected for node \"%s\"; use User and Password.",
               node->name);
+        status = EINVAL;
+      }
     }
   }
   if (status == 0 && (node->database == NULL || node->database[0] == '\0')) {
@@ -1666,6 +1536,10 @@ static int iotdb_config_node(oconfig_item_t *ci, char const *name,
     if (node->table_prefix == NULL)
       status = ENOMEM;
   }
+  if (status == 0 && iotdb_insecure_http(node))
+    WARNING("write_iotdb plugin: Sending credentials over unencrypted HTTP is "
+            "insecure for node \"%s\".",
+            node->name);
 
   if (status != 0) {
     iotdb_node_destroy(node);

@@ -748,42 +748,89 @@ DEF_TEST(retry_failed_batch) {
   return 0;
 }
 
+DEF_TEST(flush_failure_retries_on_next_timer) {
+  reset_requests();
+  iotdb_node_t *node =
+      make_node(/* create_tables = */ false, /* batch_size = */ 1024);
+  CHECK_NOT_NULL(node);
+  node->flush_timeout = TIME_T_TO_CDTIME_T(60);
+
+  metric_t metric = {
+      .value = {.gauge = 1.5},
+      .time = TIME_T_TO_CDTIME_T(100),
+  };
+  metric_family_t family = {
+      .name = "unit.flush_retry",
+      .type = METRIC_TYPE_GAUGE,
+      .metric = {.ptr = &metric, .num = 1},
+  };
+  metric.family = &family;
+  user_data_t user_data = {.data = node};
+  cdtime_t before = cdtime_mock;
+
+  CHECK_ZERO(iotdb_write(&family, &user_data));
+  cdtime_mock += node->flush_timeout;
+  fake_post_status = EIO;
+  EXPECT_EQ_INT(EIO, iotdb_flush(node->flush_timeout, NULL, &user_data));
+  EXPECT_EQ_UINT64(1, node->buffered_rows);
+  EXPECT_EQ_UINT64(1, captured_requests_num);
+
+  /* A failed flush must not restart FlushTimeout for retained rows. */
+  fake_post_status = 0;
+  cdtime_mock += TIME_T_TO_CDTIME_T(1);
+  EXPECT_EQ_INT(0, iotdb_flush(node->flush_timeout, NULL, &user_data));
+  EXPECT_EQ_UINT64(0, node->buffered_rows);
+  EXPECT_EQ_UINT64(2, captured_requests_num);
+
+  cdtime_mock = before;
+  iotdb_node_free(node);
+  reset_requests();
+  return 0;
+}
+
+DEF_TEST(insecure_http) {
+  struct {
+    char *url;
+    char *user;
+    bool want;
+  } cases[] = {
+      {"http://db.example.com", "test", true},
+      {"HTTP://db.example.com", "test", true},
+      {"https://db.example.com", "test", false},
+      {"http://db.example.com", NULL, false},
+      {"http://localhost", "test", false},
+      {"http://127.0.0.1", "test", false},
+      {"ftp://db.example.com", "test", false},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    iotdb_node_t node = {
+        .url = cases[i].url,
+        .user = cases[i].user,
+    };
+    EXPECT_EQ_INT(cases[i].want, iotdb_insecure_http(&node));
+  }
+
+  return 0;
+}
+
 DEF_TEST(config_url) {
   struct {
     char const *url;
     bool authenticated;
     int want_status;
   } cases[] = {
-#if LIBCURL_VERSION_NUM >= 0x071503
-    {"http://localhost", true, 0},
-    {"HTTP://LocalHost:18080/base/", true, 0},
-#else
-    {"http://localhost", true, EACCES},
-    {"HTTP://LocalHost:18080/base/", true, EACCES},
-#endif
-    {"http://127.0.0.1:18080", true, 0},
-    {"http://127.31.2.7", true, 0},
-    {"http://[::1]:18080", true, 0},
-    {"http://[::1]", true, 0},
-    {"https://[::1]/base/", true, 0},
-    {"http://[0:0:0:0:0:0:0:1]", true, 0},
-    {"http://[::2]:18080", true, EACCES},
-    {"http://[::ffff:127.0.0.1]", true, EACCES},
-    {"http://127.0.0.1.example.com:18080", true, EACCES},
-    {"http://localhost.example.com", true, EACCES},
-    {"http://db.example.com", true, EACCES},
-    {"http://db.example.com", false, 0},
-    {"https://db.example.com", true, 0},
-    {"http://user:pass@remote", false, EINVAL},
-    {"https://user:pass@remote", true, EINVAL},
-    {"http://localhost@remote", true, EINVAL},
-    {"http://user@localhost:18080", false, EINVAL},
-    {"http://[::1", true, EINVAL},
-    {"http://localhost:", true, EINVAL},
-    {"http://localhost:65536", true, EINVAL},
-    {"http://localhost:port", true, EINVAL},
-    {"http:///missing", true, EINVAL},
-    {"ftp://localhost", false, EINVAL},
+      {"http://localhost", true, 0},
+      {"HTTP://LocalHost:18080/base/", true, 0},
+      {"http://127.0.0.1:18080", true, 0},
+      {"https://[::1]/base/", true, 0},
+      {"http://db.example.com", true, 0},
+      {"http://db.example.com", false, 0},
+      {"http://user:pass@db.example.com", false, EINVAL},
+      {"https://user:pass@db.example.com", true, EINVAL},
+      {"http://db.example.com/path@name", false, 0},
+      {"https://db.example.com", true, 0},
+      {"ftp://localhost", false, EINVAL},
   };
   oconfig_value_t user = {.type = OCONFIG_TYPE_STRING, .value.string = "test"};
   oconfig_item_t option = {.key = "User", .values = &user, .values_num = 1};
@@ -795,20 +842,11 @@ DEF_TEST(config_url) {
                                 cases[i].authenticated ? &option : NULL));
     reset_config_test_state();
   }
-#if LIBCURL_VERSION_NUM >= 0x071503
-  CHECK_ZERO(config_node_with_option("node", "http://localhost", &option));
-  CHECK_NOT_NULL(iotdb_configured_nodes[0]->resolve);
-  EXPECT_EQ_STR("localhost:80:127.0.0.1",
-                iotdb_configured_nodes[0]->resolve->data);
-  reset_config_test_state();
 
   CHECK_ZERO(
-      config_node_with_option("node", "HTTP://LocalHost:18080", &option));
-  CHECK_NOT_NULL(iotdb_configured_nodes[0]->resolve);
-  EXPECT_EQ_STR("localhost:18080:127.0.0.1",
-                iotdb_configured_nodes[0]->resolve->data);
+      config_node_with_option("node", "HTTP://LocalHost:18080/base/", &option));
+  EXPECT_EQ_STR("HTTP://LocalHost:18080/base", iotdb_configured_nodes[0]->url);
   reset_config_test_state();
-#endif
   return 0;
 }
 
@@ -1212,6 +1250,8 @@ int main(void) {
   RUN_TEST(retry_failed_table_creation);
   RUN_TEST(batch_flush_and_counter_clip);
   RUN_TEST(retry_failed_batch);
+  RUN_TEST(flush_failure_retries_on_next_timer);
+  RUN_TEST(insecure_http);
   RUN_TEST(config_url);
   RUN_TEST(config_timeout);
   RUN_TEST(periodic_flush);

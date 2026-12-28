@@ -11734,12 +11734,10 @@ Within each B<Node> block, the following options are available:
 
 Base URL of the IoTDB REST service, for example
 C<http://127.0.0.1:18080>. Mandatory. Supply credentials through B<User> and
-B<Password>. URLs containing user information are rejected. Basic
-authentication requires HTTPS except for C<localhost>, IPv4 loopback
-addresses in C<127.0.0.0/8> and C<[::1]>. The plugin checks the host without
-a DNS lookup. Authenticated HTTP C<localhost> requests are pinned to
-C<127.0.0.1>. Such requests are rejected when libcurl is older than 7.21.3.
-Authenticated HTTP requests to loopback bypass proxies.
+B<Password>. URLs containing user information are rejected. HTTPS is
+recommended. Sending credentials over unencrypted HTTP logs a warning, except
+when the URL contains C<localhost> or C<127.0.0.1>. Authenticated HTTP
+requests bypass environment proxies.
 
 =item B<Database> I<Database>
 
