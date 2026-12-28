@@ -1,4 +1,68 @@
 ## What's Changed
+* fix(putval): Fix double free of meta data with multiple value lists. by @octo in https://github.com/collectd/collectd/pull/4590
+* fix: Reject times and intervals that don't fit into `cdtime_t`. by @octo in https://github.com/collectd/collectd/pull/4594
+* cmds: Fix field splitting of quoted strings in `cmd_split()`. by @octo in https://github.com/collectd/collectd/pull/4597
+* ci(semantic_release): Pin the versions of the npm packages. by @bzed in https://github.com/collectd/collectd/pull/4611
+* fix(ovs_stats): Fix use of deleted bridges and check OVSDB values. by @bzed in https://github.com/collectd/collectd/pull/4613
+* fix(dpdkevents): Check the size of the keep-alive shared memory. by @bzed in https://github.com/collectd/collectd/pull/4617
+* fix(dpdk_telemetry): Free the parsed JSON object. by @bzed in https://github.com/collectd/collectd/pull/4619
+* fix(sysevent): Handle JSON messages without a message field. by @bzed in https://github.com/collectd/collectd/pull/4621
+* fix(notify_email): Fix buffer indexes and line breaks in the subject. by @bzed in https://github.com/collectd/collectd/pull/4623
+* fix(apache): Limit the size of the server status response. by @bzed in https://github.com/collectd/collectd/pull/4627
+* fix(ascent): Handle empty and oversized responses. by @bzed in https://github.com/collectd/collectd/pull/4629
+* fix(threshold): Handle lookups when no threshold is configured. by @bzed in https://github.com/collectd/collectd/pull/4630
+* fix(powerdns): Limit the size of a response. by @bzed in https://github.com/collectd/collectd/pull/4632
+* fix(ras): Fix the bounds check of the CPU number. by @bzed in https://github.com/collectd/collectd/pull/4634
+* fix(ted): Limit the package size. by @bzed in https://github.com/collectd/collectd/pull/4635
+* fix(slurm): Handle failed requests and check indexes. by @bzed in https://github.com/collectd/collectd/pull/4637
+* fix(db_query): Print the name of the missing metadata column. by @bzed in https://github.com/collectd/collectd/pull/4639
+* fix(format_kairosdb): Escape host and plugin names. by @bzed in https://github.com/collectd/collectd/pull/4641
+* fix(fbhash): Warn about duplicate keys. by @bzed in https://github.com/collectd/collectd/pull/4642
+* fix(ceph): Limit the size of a response. by @bzed in https://github.com/collectd/collectd/pull/4644
+* fix(daemon): Don't free the caller's meta data if cloning fails. by @bzed in https://github.com/collectd/collectd/pull/4646
+* fix(gmond): Free decoded messages. by @bzed in https://github.com/collectd/collectd/pull/4647
+* fix(libcollectdclient): Avoid integer overflows when allocating memory. by @bzed in https://github.com/collectd/collectd/pull/4648
+* fix(mysql): Handle NULL values in query results. by @bzed in https://github.com/collectd/collectd/pull/4650
+* fix(redfish): Skip properties of unsupported JSON types. by @bzed in https://github.com/collectd/collectd/pull/4652
+* fix(teamspeak2): Set a timeout for the connection. by @bzed in https://github.com/collectd/collectd/pull/4654
+* fix(format_json): Escape the keys of meta data. by @bzed in https://github.com/collectd/collectd/pull/4656
+* fix(write_influxdb_udp): Drop points that do not fit into a packet. by @bzed in https://github.com/collectd/collectd/pull/4657
+* fix(write_syslog): Escape fields in messages. by @bzed in https://github.com/collectd/collectd/pull/4658
+* fix(write_sensu): Escape all strings in JSON output. by @bzed in https://github.com/collectd/collectd/pull/4660
+* fix(snmp): Check the error index of responses. by @bzed in https://github.com/collectd/collectd/pull/4661
+* fix(dpdk): Create the helper's shared memory exclusively. by @bzed in https://github.com/collectd/collectd/pull/4664
+* fix(apache): Verify the peer by default. by @bzed in https://github.com/collectd/collectd/pull/4625
+* chore: Remove the `curl_jolokia` plugin. by @octo in https://github.com/collectd/collectd/pull/4667
+* fix(ovs): Don't free callbacks that are in use and limit the message size. by @bzed in https://github.com/collectd/collectd/pull/4662
+* fix(message_parser): Don't lose messages and stay within the buffer. by @bzed in https://github.com/collectd/collectd/pull/4696
+* fix: Don't use freed memory in the dpdkstat, python, redfish and sysevent plugins. by @bzed in https://github.com/collectd/collectd/pull/4698
+* fix: Set socket timeouts in six plugins. by @bzed in https://github.com/collectd/collectd/pull/4703
+* fix: Limit the size of HTTP responses. by @bzed in https://github.com/collectd/collectd/pull/4705
+* fix: Fix memory and resource leaks in several plugins. by @bzed in https://github.com/collectd/collectd/pull/4707
+* fix: Check data from devices and the file system. by @bzed in https://github.com/collectd/collectd/pull/4709
+* fix: Check data from the server in the apache, ceph, chrony and ovs plugins. by @bzed in https://github.com/collectd/collectd/pull/4711
+* fix(write_stackdriver): Don't crash on error replies with an empty body. by @bzed in https://github.com/collectd/collectd/pull/4713
+* fix: Protect credentials and replies in the dbi, powerdns and redis plugins. by @bzed in https://github.com/collectd/collectd/pull/4715
+* fix(daemon): Only send cache events to subscribed callbacks. by @bzed in https://github.com/collectd/collectd/pull/4717
+* fix(libcollectdclient): Fix signing and encrypting packets. by @bzed in https://github.com/collectd/collectd/pull/4719
+* fix(common): Replace line breaks in escaped strings. by @bzed in https://github.com/collectd/collectd/pull/4721
+* fix(daemon): Replace control characters in log messages. by @bzed in https://github.com/collectd/collectd/pull/4723
+* fix(collectd_network.py): Reject parts shorter than their header. by @bzed in https://github.com/collectd/collectd/pull/4726
+* fix(collection3): Limit the size of graphs. by @bzed in https://github.com/collectd/collectd/pull/4728
+* fix(Collectd::Unixsock): Don't let arguments add commands. by @bzed in https://github.com/collectd/collectd/pull/4730
+* fix(snmp_agent): Use one lock order and lock when removing instances. by @bzed in https://github.com/collectd/collectd/pull/4659
+* fix(notify_nagios): Sanitize notifications written to the Nagios command file. by @octo in https://github.com/collectd/collectd/pull/4750
+* fix: Fix locking in the write_riemann and postgresql plugins and keep hostname_g valid. by @bzed in https://github.com/collectd/collectd/pull/4700
+* fix(threshold): Don't write past the notification message when it is … by @octo in https://github.com/collectd/collectd/pull/4753
+* fix(pinba): Ignore time values that are not finite or out of range. by @octo in https://github.com/collectd/collectd/pull/4755
+* fix(grpc): Free metadata keys and cached metadata once. by @octo in https://github.com/collectd/collectd/pull/4757
+* fix(dns): Harden the DNS packet parser against malformed packets. by @octo in https://github.com/collectd/collectd/pull/4760
+* fix(redis): Bound the copy of values from INFO replies and unify their parsing. by @octo in https://github.com/collectd/collectd/pull/4765
+
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-5.13.3...collectd-5.13.4
+
+## What's Changed
 * fix(amqp): Prevent stack overflow from broker-supplied body size. by @octo in https://github.com/collectd/collectd/pull/4571
 * fix(curl_json): Prevent stack exhaustion from long JSON keys and values. by @octo in https://github.com/collectd/collectd/pull/4582
 
