@@ -1436,6 +1436,7 @@
 #<Plugin protocols>
 #	Value "/^Tcp:/"
 #	IgnoreSelected false
+#	ReportUnmapped true
 #</Plugin>
 
 #<Plugin python>

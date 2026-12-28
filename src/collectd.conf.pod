@@ -8458,27 +8458,36 @@ Available configuration options:
 
 =item B<Value> I<Selector>
 
-Selects whether or not to select a specific value. The string being matched is
-of the form "I<Protocol>:I<ValueName>", where I<Protocol> will be used as the
-plugin instance and I<ValueName> will be used as type instance. An example of
-the string being used would be C<Tcp:RetransSegs>.
+Selects whether or not to collect a specific statistic. The string being
+matched is of the form "I<Protocol>:I<Statistic>", where I<Protocol> is the
+section name of the statistics file, e.g. C<Tcp>, and I<Statistic> is one of
+its statistics, e.g. C<RetransSegs>. An example of the string being used would
+be C<Tcp:RetransSegs>.
 
-You can use regular expressions to match a large number of values with just one
-configuration option. To select all "extended" I<TCP> values, you could use the
-following statement:
+You can use regular expressions to match a large number of statistics with
+just one configuration option. To select all "extended" I<TCP> statistics, you
+could use the following statement:
 
   Value "/^TcpExt:/"
 
-Whether only matched values are selected or all matched values are ignored
-depends on the B<IgnoreSelected>. By default, only matched values are selected.
-If no value is configured at all, all values will be selected.
+Whether only matched statistics are selected or all matched statistics are
+ignored depends on the B<IgnoreSelected>. By default, only matched statistics
+are selected. If no value is configured at all, all statistics will be selected.
 
 See F</"IGNORELISTS"> for details.
 
 =item B<IgnoreSelected> B<true>|B<false>
 
 If set to B<true>, inverts the selection made by B<Value>, i.E<nbsp>e. all
-matching values will be ignored.
+matching statistics will be ignored.
+
+=item B<ReportUnmapped> B<true>|B<false>
+
+If set to B<true>, statistics that are not represented by one of the
+C<system.network.linux.*> metrics are reported as
+C<system.network.linux.protocol.statistic>, with the protocol and the name of
+the statistic as labels. This includes, for example, the "extended" I<TCP>
+statistics of C<TcpExt>. Default: B<false>.
 
 =back
 
