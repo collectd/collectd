@@ -1,4 +1,77 @@
 ## What's Changed
+* fix(putval): Fix double free of meta data with multiple value lists. by @octo in https://github.com/collectd/collectd/pull/4591
+* fix(daemon): Don't call `bsearch()` with a NULL array in `label_set_lookup()`. by @octo in https://github.com/collectd/collectd/pull/4592
+* fix: Reject times and intervals that don't fit into `cdtime_t`. by @octo in https://github.com/collectd/collectd/pull/4593
+* cmds: Fix field splitting of quoted strings in `cmd_split()`. by @octo in https://github.com/collectd/collectd/pull/4596
+* feat(unixsock): Support the PUTMETRIC command. by @octo in https://github.com/collectd/collectd/pull/4600
+* fix(swap): Fix the minor page fault count and fault type label. by @octo in https://github.com/collectd/collectd/pull/4601
+* feat(fhcount): Migrate the fhcount plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4602
+* feat(filecount): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4605
+* fix(configfile): Read config files with white space in their path. by @Claniel in https://github.com/collectd/collectd/pull/4608
+* feat(iptables): Migrate to the v6 metrics API. by @octo in https://github.com/collectd/collectd/pull/4607
+* fix(daemon): Preserve counter rates for queued samples. by @ashie in https://github.com/collectd/collectd/pull/4604
+* fix(rrdtool): Rework the mapping of labels to RRD file paths. by @octo in https://github.com/collectd/collectd/pull/4576
+* feat(daemon): Support printing of long log lines. by @octo in https://github.com/collectd/collectd/pull/4610
+* ci(semantic_release): Pin the versions of the npm packages. by @bzed in https://github.com/collectd/collectd/pull/4612
+* fix(ovs_stats): Fix use of deleted bridges and check OVSDB values. by @bzed in https://github.com/collectd/collectd/pull/4614
+* fix(dpdkevents): Check the size of the keep-alive shared memory. by @bzed in https://github.com/collectd/collectd/pull/4618
+* fix(dpdk_telemetry): Free the parsed JSON object. by @bzed in https://github.com/collectd/collectd/pull/4620
+* fix(sysevent): Handle JSON messages without a message field. by @bzed in https://github.com/collectd/collectd/pull/4622
+* fix(notify_email): Fix buffer indexes and line breaks in the subject. by @bzed in https://github.com/collectd/collectd/pull/4624
+* fix(apache): Limit the size of the server status response. by @bzed in https://github.com/collectd/collectd/pull/4628
+* fix(threshold): Handle lookups when no threshold is configured. by @bzed in https://github.com/collectd/collectd/pull/4631
+* fix(powerdns): Limit the size of a response. by @bzed in https://github.com/collectd/collectd/pull/4633
+* fix(ted): Limit the package size. by @bzed in https://github.com/collectd/collectd/pull/4636
+* fix(slurm): Handle failed requests and check indexes. by @bzed in https://github.com/collectd/collectd/pull/4638
+* fix(db_query): Print the name of the missing metadata column. by @bzed in https://github.com/collectd/collectd/pull/4640
+* fix(fbhash): Warn about duplicate keys. by @bzed in https://github.com/collectd/collectd/pull/4643
+* fix(ceph): Limit the size of a response. by @bzed in https://github.com/collectd/collectd/pull/4645
+* fix(libcollectdclient): Avoid integer overflows when allocating memory. by @bzed in https://github.com/collectd/collectd/pull/4649
+* fix(mysql): Handle NULL values in query results. by @bzed in https://github.com/collectd/collectd/pull/4651
+* fix(redfish): Skip properties of unsupported JSON types. by @bzed in https://github.com/collectd/collectd/pull/4653
+* fix(teamspeak2): Set a timeout for the connection. by @bzed in https://github.com/collectd/collectd/pull/4655
+* fix(dpdk): Create the helper's shared memory exclusively. by @bzed in https://github.com/collectd/collectd/pull/4665
+* fix(apache): Verify the peer by default. by @bzed in https://github.com/collectd/collectd/pull/4626
+* chore: Remove the `curl_jolokia` plugin. by @octo in https://github.com/collectd/collectd/pull/4666
+* fix(ovs): Don't free callbacks that are in use and limit the message size. by @bzed in https://github.com/collectd/collectd/pull/4663
+* feat(sensors): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4609
+* test: Add libFuzzer harnesses for the network protocol parsers and cmd_parse. by @octo in https://github.com/collectd/collectd/pull/4599
+* feat(hugepages): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4695
+* fix(message_parser): Don't lose messages and stay within the buffer. by @bzed in https://github.com/collectd/collectd/pull/4697
+* fix: Don't use freed memory in the dpdkstat, redfish and sysevent plugins. by @bzed in https://github.com/collectd/collectd/pull/4699
+* fix(daemon): Keep hostname_g if the name is unchanged. by @bzed in https://github.com/collectd/collectd/pull/4701
+* fix: Set socket timeouts in six plugins. by @bzed in https://github.com/collectd/collectd/pull/4704
+* fix: Limit the size of HTTP responses. by @bzed in https://github.com/collectd/collectd/pull/4706
+* fix: Fix memory and resource leaks in several plugins. by @bzed in https://github.com/collectd/collectd/pull/4708
+* fix: Check data from devices and the file system. by @bzed in https://github.com/collectd/collectd/pull/4710
+* fix: Check data from the server in the apache, ceph and chrony plugins. by @bzed in https://github.com/collectd/collectd/pull/4712
+* fix(write_stackdriver): Don't crash on error replies with an empty body. by @bzed in https://github.com/collectd/collectd/pull/4714
+* fix: Protect credentials and replies in the dbi and powerdns plugins. by @bzed in https://github.com/collectd/collectd/pull/4716
+* fix(daemon): Only send cache events to subscribed callbacks. by @bzed in https://github.com/collectd/collectd/pull/4718
+* fix(libcollectdclient): Fix signing and encrypting packets. by @bzed in https://github.com/collectd/collectd/pull/4720
+* fix(write_http): Send all metrics of a metric family with the Command format. by @bzed in https://github.com/collectd/collectd/pull/4722
+* fix(daemon): Replace control characters in log messages. by @bzed in https://github.com/collectd/collectd/pull/4724
+* fix(collectd_network.py): Reject parts shorter than their header. by @bzed in https://github.com/collectd/collectd/pull/4727
+* fix(collection3): Limit the size of graphs. by @bzed in https://github.com/collectd/collectd/pull/4729
+* fix(Collectd::Unixsock): Don't let arguments add commands. by @bzed in https://github.com/collectd/collectd/pull/4731
+* feat(fscache): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4702
+* feat(tcpconns): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4747
+* feat(vmem): Migrate the vmem plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4748
+* fix(notify_nagios): Sanitize notifications written to the Nagios command file. by @octo in https://github.com/collectd/collectd/pull/4752
+* fix(value_list): Preserve metadata when converting value lists to metrics. by @ashie in https://github.com/collectd/collectd/pull/4749
+* fix(gpu_sysman, gpu_nvidia): Use XPUMD names where OpenTelemetry defines none. by @octo in https://github.com/collectd/collectd/pull/4523
+* fix(dns): Harden the DNS packet parser against malformed packets. by @octo in https://github.com/collectd/collectd/pull/4759
+* test(dns): Add a libFuzzer harness for the DNS packet parser. by @octo in https://github.com/collectd/collectd/pull/4762
+* feat(dns): Migrate the plugin to the v6 API. by @octo in https://github.com/collectd/collectd/pull/4763
+* fix(pinba): Ignore time values that are not finite or out of range. by @octo in https://github.com/collectd/collectd/pull/4764
+* fix(redis): Bound the copy of values from INFO replies and unify their parsing. - #4766 by @octo in https://github.com/collectd/collectd/pull/4767
+
+## New Contributors
+* @Claniel made their first contribution in https://github.com/collectd/collectd/pull/4608
+
+**Full Changelog**: https://github.com/collectd/collectd/compare/collectd-6.4.0...collectd-6.5.0
+
+## What's Changed
 * fix(lua): Fix crash and leaks when passing metadata to Lua. by @octo in https://github.com/collectd/collectd/pull/4560
 * feat(df): Add the `HostRoot` option for reporting the host's file systems. by @octo in https://github.com/collectd/collectd/pull/4553
 * fix(metadata): Propagate allocation failures when cloning metadata. by @ashie in https://github.com/collectd/collectd/pull/4562
