@@ -319,6 +319,24 @@ DEF_TEST(format_metric_family) {
                   "unit_test{job=\"example.com\",instance=\"\"} 42\n"
                   "\n",
       },
+      {
+          .name = "help is escaped",
+          .pfam =
+              {
+                  .name = "unit_test",
+                  .help = "first\nsecond \\ \"third\"",
+                  .type = METRIC_TYPE_GAUGE,
+                  .metrics =
+                      (prometheus_metric_t[]){
+                          {.value.gauge = 42.0},
+                      },
+                  .metrics_num = 1,
+              },
+          .want = "# HELP unit_test first\\nsecond \\\\ \"third\"\n"
+                  "# TYPE unit_test gauge\n"
+                  "unit_test{job=\"example.com\",instance=\"\"} 42\n"
+                  "\n",
+      },
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
