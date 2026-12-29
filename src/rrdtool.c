@@ -60,9 +60,9 @@ typedef struct rrd_queue_s rrd_queue_t;
  * Private variables
  */
 static const char *config_keys[] = {
-    "CacheTimeout", "CacheFlush",      "CreateFilesAsync", "DataDir",
-    "StepSize",     "HeartBeat",       "RRARows",          "RRATimespan",
-    "XFF",          "WritesPerSecond", "RandomTimeout"};
+    "CacheTimeout", "CacheFlush", "CreateFilesAsync", "DataDir",
+    "StepSize",     "HeartBeat",  "RRARows",          "RRATimespan",
+    "RRASingle",    "XFF",        "WritesPerSecond",  "RandomTimeout"};
 static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 /* If datadir is zero, the daemon's basedir is used. If stepsize or heartbeat
@@ -78,6 +78,8 @@ static rrdcreate_config_t rrdcreate_config = {
 
     /* timespans = */ NULL,
     /* timespans_num = */ 0,
+
+    /* rrasingle = */ 0,
 
     /* consolidation_functions = */ NULL,
     /* consolidation_functions_num = */ 0,
@@ -954,6 +956,11 @@ static int rrd_config(const char *key, const char *value) {
           /* compar = */ rrd_compare_numeric);
 
     free(value_copy);
+  } else if (strcasecmp("RRASingle", key) == 0) {
+    if (IS_TRUE(value)) {
+      rrdcreate_config.rrasingle = 1;
+      NOTICE("rrdtool plugin: RRASingle = true: creating only AVERAGE RRAs");
+    }
   } else if (strcasecmp("XFF", key) == 0) {
     double tmp = atof(value);
     if ((tmp < 0.0) || (tmp >= 1.0)) {

@@ -181,6 +181,9 @@ static int rra_get(char ***ret, metric_t const *m,
     rts_num = rra_timespans_num;
   }
 
+  if (cfg->rrasingle)
+    rra_types_num = 1;
+
   rra_max = rts_num * rra_types_num;
   assert(rra_max > 0);
 
