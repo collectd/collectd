@@ -388,9 +388,10 @@ static int format_metric(yajl_gen gen, metric_t const *m) {
  *   ],
  * }
  */
-/* format_time_series formats a TimeSeries object. Returns EAGAIN when a
- * cumulative metric is seen for the first time and cannot be sent to
- * Stackdriver due to lack of state. */
+/* format_time_series formats a TimeSeries object. Returns EAGAIN when a sample
+ * cannot be sent to Stackdriver: the first sample of a cumulative metric,
+ * cumulative samples that predate the start time or value, and non-finite
+ * values. */
 static int format_time_series(yajl_gen gen, metric_t const *m,
                               sd_resource_t *res) {
   uc_first_metric_result_t start = uc_first_metric(m);
@@ -407,12 +408,20 @@ static int format_time_series(yajl_gen gen, metric_t const *m,
     }
     break;
   case METRIC_TYPE_COUNTER:
-  case METRIC_TYPE_COUNTER_FP:
-    // for cumulative metrics the interval must not be zero.
-    if (start.time == m->time) {
+    // For cumulative metrics the interval must be positive. The sample may be
+    // older than the start time or lower than the start value if the cache
+    // rejected it, or if the counter was reset while it was in the write queue.
+    if (m->time <= start.time || m->value.counter < start.value.counter) {
       return EAGAIN;
     }
     break;
+  case METRIC_TYPE_COUNTER_FP: {
+    double diff = m->value.counter_fp - start.value.counter_fp;
+    if (m->time <= start.time || !isfinite(diff) || diff < 0) {
+      return EAGAIN;
+    }
+    break;
+  }
   case METRIC_TYPE_UP_DOWN:
     break;
   case METRIC_TYPE_UP_DOWN_FP:
