@@ -186,6 +186,7 @@ DEF_TEST(classify_entries) {
   EXPECT_EQ_UINT64(ras_metrics_server.ras_upi_errors, 1);
 
   free(ras_metrics_server.per_CPU);
+  ras_metrics_server.per_CPU = NULL;
   return 0;
 }
 
@@ -249,6 +250,49 @@ DEF_TEST(convert_to_number) {
   ret = convert_to_number("-1", &number);
   EXPECT_EQ_INT(0, ret ? 1 : 0);
 
+  ret = convert_to_number(NULL, &number);
+  EXPECT_EQ_INT(0, ret ? 1 : 0);
+
+  // an ERANGE left behind by an earlier call must not cause a failure
+  errno = ERANGE;
+  ret = convert_to_number("123", &number);
+  EXPECT_EQ_INT(1, ret ? 1 : 0);
+  EXPECT_EQ_INT(123, number);
+
+  return 0;
+}
+
+DEF_TEST(callback) {
+  clear_ras_metrics_server();
+  max_id = 0;
+
+  // valid row
+  char *valid[] = {"5", "1", "FRC error", "foo"};
+  EXPECT_EQ_INT(0, callback(NULL, 4, valid, NULL));
+  EXPECT_EQ_INT(5, max_id);
+  EXPECT_EQ_UINT64(1, ras_metrics_server.per_CPU[1].ras_frc_errors);
+
+  // rows without a usable id are ignored and don't change max_id
+  char *bad_ids[] = {NULL, "foo", "-1", "99999999999999999999"};
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(bad_ids); i++) {
+    char *row[] = {bad_ids[i], "1", "FRC error", "foo"};
+    EXPECT_EQ_INT(0, callback(NULL, 4, row, NULL));
+    EXPECT_EQ_INT(5, max_id);
+    EXPECT_EQ_UINT64(1, ras_metrics_server.per_CPU[1].ras_frc_errors);
+  }
+
+  // rows with a valid id but other unusable columns are skipped for good
+  char *null_columns[] = {"6", NULL, NULL, NULL};
+  EXPECT_EQ_INT(0, callback(NULL, 4, null_columns, NULL));
+  EXPECT_EQ_INT(6, max_id);
+
+  char *bad_cpu[] = {"7", "2", "FRC error", "foo"};
+  EXPECT_EQ_INT(0, callback(NULL, 4, bad_cpu, NULL));
+  EXPECT_EQ_INT(7, max_id);
+  EXPECT_EQ_UINT64(1, ras_metrics_server.per_CPU[1].ras_frc_errors);
+
+  free(ras_metrics_server.per_CPU);
+  ras_metrics_server.per_CPU = NULL;
   return 0;
 }
 
@@ -256,5 +300,6 @@ int main(void) {
   RUN_TEST(classify_entries);
   RUN_TEST(safe_incremented_counter);
   RUN_TEST(convert_to_number);
+  RUN_TEST(callback);
   END_TEST;
 }
