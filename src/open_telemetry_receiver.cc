@@ -307,6 +307,7 @@ static grpc::Status dispatch_resource_metrics(ResourceMetrics rm,
 
   grpc::Status s = unmarshal_resource(rm.resource(), &resource);
   if (!s.ok()) {
+    label_set_reset(&resource);
     return s;
   }
 
@@ -314,6 +315,7 @@ static grpc::Status dispatch_resource_metrics(ResourceMetrics rm,
     for (auto m : sm.metrics()) {
       grpc::Status s = dispatch_metric(m, resource, ps);
       if (!s.ok()) {
+        label_set_reset(&resource);
         return s;
       }
     }
