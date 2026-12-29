@@ -158,9 +158,11 @@ static int zookeeper_query(char *buffer, size_t buffer_size) {
   memset(buffer, 0, buffer_size);
   buffer_fill = 0;
 
-  while ((status = (int)recv(sk, buffer + buffer_fill,
-                             buffer_size - buffer_fill, /* flags = */ 0)) !=
-         0) {
+  /* Leave space for the null byte. If the buffer is full, the size passed to
+   * recv(2) is zero and it returns zero. */
+  while ((status =
+              (int)recv(sk, buffer + buffer_fill, buffer_size - 1 - buffer_fill,
+                        /* flags = */ 0)) != 0) {
     if (status < 0) {
       /* EAGAIN means that the receive timeout expired. */
       if (errno == EINTR)
@@ -177,6 +179,13 @@ static int zookeeper_query(char *buffer, size_t buffer_size) {
   if (buffer_fill == 0) {
     WARNING("zookeeper: No data returned by MNTR command.");
     status = -1;
+  } else if (buffer_fill == buffer_size - 1) {
+    /* The last line may be incomplete, don't report a truncated number. */
+    char *last_newline = strrchr(buffer, '\n');
+    if (last_newline != NULL)
+      *last_newline = 0;
+    else
+      buffer[0] = 0;
   }
 
   close(sk);
@@ -184,7 +193,7 @@ static int zookeeper_query(char *buffer, size_t buffer_size) {
 } /* int zookeeper_query */
 
 static int zookeeper_read(void) {
-  char buf[4096];
+  char buf[16384];
   char *ptr;
   char *save_ptr;
   char *line;
