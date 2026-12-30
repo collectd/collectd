@@ -339,8 +339,11 @@ static void format_metric_family(strbuf_t *buf,
 
   if (pfam->help == NULL)
     strbuf_printf(buf, "# HELP %s\n", family_name.ptr);
-  else
-    strbuf_printf(buf, "# HELP %s %s\n", family_name.ptr, pfam->help);
+  else {
+    strbuf_printf(buf, "# HELP %s ", family_name.ptr);
+    strbuf_print_escaped(buf, pfam->help, "\\\n", '\\');
+    strbuf_print(buf, "\n");
+  }
   strbuf_printf(buf, "# TYPE %s %s\n", family_name.ptr, type);
 
   for (size_t i = 0; i < pfam->metrics_num; i++) {

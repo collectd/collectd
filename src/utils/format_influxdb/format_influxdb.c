@@ -31,7 +31,7 @@
 
 #include "utils/format_influxdb/format_influxdb.h"
 
-#define NEED_ESCAPE "\\ ,=\""
+#define NEED_ESCAPE "\\ ,=\"\n\r"
 #define ESCAPE_CHAR '\\'
 
 #define ERR_COMBINE(err, f)                                                    \
@@ -47,8 +47,8 @@ static int format_metric_identity(strbuf_t *sb, metric_t const *m) {
     ERR_COMBINE(err,
                 strbuf_print_escaped(sb, label.name, NEED_ESCAPE, ESCAPE_CHAR));
     ERR_COMBINE(err, strbuf_printf(sb, "="));
-    ERR_COMBINE(err,
-                strbuf_print_escaped(sb, label.value, "\\ ,=\"", ESCAPE_CHAR));
+    ERR_COMBINE(
+        err, strbuf_print_escaped(sb, label.value, NEED_ESCAPE, ESCAPE_CHAR));
   }
   ERR_COMBINE(err, strbuf_printf(sb, " "));
   return err;
