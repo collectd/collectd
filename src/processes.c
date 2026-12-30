@@ -1137,6 +1137,8 @@ static void ps_dispatch_procstat_entry(procstat_t const *ps,
   if (pse->has_delay) {
     ps_dispatch_delay(resource, pse);
   }
+
+  label_set_reset(&resource);
 }
 
 /* submit info about specific process (e.g.: memory taken, cpu usage, etc..)
