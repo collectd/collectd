@@ -720,7 +720,7 @@ static int nl_connect() {
   struct sockaddr_nl sa_nl = {
       .nl_family = AF_NETLINK,
       .nl_groups = RTMGRP_LINK,
-      .nl_pid = getpid(),
+      .nl_pid = 0, // The PID can be in use, let the kernel pick.
   };
 
   nl_sock = socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE);
