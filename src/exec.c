@@ -889,6 +889,10 @@ static int exec_read(void) /* {{{ */
       pthread_detach(t);
     } else {
       ERROR("exec plugin: plugin_thread_create failed.");
+      /* exec_read_one() did not run, so it cannot clear the flag. */
+      pthread_mutex_lock(&pl_lock);
+      pl->flags &= ~PL_RUNNING;
+      pthread_mutex_unlock(&pl_lock);
     }
   } /* for (pl) */
 
