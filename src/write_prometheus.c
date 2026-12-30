@@ -650,6 +650,11 @@ metric_family_create(char *name, data_set_t const *ds, value_list_t const *vl,
       "write_prometheus plugin: '%s' Type: '%s', Dstype: '%s', Dsname: '%s'",
       vl->plugin, vl->type, DS_TYPE_TO_STRING(ds->ds[ds_index].type),
       ds->ds[ds_index].name);
+  /* Line breaks and backslashes have a special meaning in the text format. */
+  for (char *c = help; *c != 0; c++) {
+    if (*c == '\n' || *c == '\\')
+      *c = '_';
+  }
   msg->help = strdup(help);
 
   msg->type = (ds->ds[ds_index].type == DS_TYPE_GAUGE)

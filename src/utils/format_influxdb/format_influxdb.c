@@ -62,6 +62,10 @@ static int format_influxdb_escape_string(char *buffer, size_t buffer_size,
         (string[src_pos] == '"')) {
       BUFFER_ADD('\\');
       BUFFER_ADD(string[src_pos]);
+    } else if ((string[src_pos] == '\n') || (string[src_pos] == '\r')) {
+      /* A line break would start a new point. */
+      BUFFER_ADD('\\');
+      BUFFER_ADD((string[src_pos] == '\n') ? 'n' : 'r');
     } else
       BUFFER_ADD(string[src_pos]);
   } /* for */
