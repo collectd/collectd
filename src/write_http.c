@@ -375,6 +375,9 @@ static void wh_callback_free(void *data) {
     pthread_mutex_unlock(&cb->curl_lock);
     return;
   }
+  /* This was the last reference, so nobody else uses cb anymore. wh_flush()
+   * acquires curl_lock itself and must be called without holding it. */
+  pthread_mutex_unlock(&cb->curl_lock);
 
   wh_flush(/* timeout = */ 0, NULL, &(user_data_t){.data = cb});
 
@@ -403,7 +406,6 @@ static void wh_callback_free(void *data) {
   sfree(cb->clientkeypass);
   sfree(cb->metrics_prefix);
 
-  pthread_mutex_unlock(&cb->curl_lock);
   pthread_mutex_destroy(&cb->curl_lock);
   pthread_mutex_destroy(&cb->send_buffer_lock);
 
