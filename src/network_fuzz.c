@@ -71,8 +71,6 @@ static void check_labels(label_set_t labels) {
 }
 
 static void check_metric(metric_t const *m, metric_type_t type) {
-  if (m->time == 0)
-    abort();
   check_labels(m->label);
 
   /* Read the value so that the sanitizers can check it. */

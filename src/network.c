@@ -480,18 +480,58 @@ static int network_dispatch_values(value_list_t *vl, /* {{{ */
   return 0;
 } /* }}} int network_dispatch_values */
 
-/* network_dispatch_metric_family dispatches the metrics in fam and resets fam
- * to zero. */
-static void network_dispatch_metric_family(metric_family_t *fam) /* {{{ */
+/* network_family_is_complete returns true if fam carries everything a metric
+ * family received from another host must carry: a non-empty name and resource
+ * labels, for example host.name. The time and unit may be unset;
+ * plugin_dispatch_metric_family() fills them in. Resource attributes must
+ * never be synthesized from the collectd 5 identity. */
+static bool network_family_is_complete(metric_family_t const *fam) /* {{{ */
 {
-  if (fam->metric.num != 0) {
-    plugin_dispatch_metric_family(fam);
-    stats_values_dispatched += (derive_t)fam->metric.num;
+  static c_complain_t complaint = C_COMPLAIN_INIT_STATIC;
+
+  if (fam->metric.num == 0) {
+    return false;
   }
 
+  if ((fam->name == NULL) || (fam->name[0] == 0)) {
+    c_complain(LOG_WARNING, &complaint,
+               "network plugin: Refusing to dispatch a metric family "
+               "without a name.");
+    return false;
+  }
+
+  if (fam->resource.num == 0) {
+    c_complain(LOG_WARNING, &complaint,
+               "network plugin: Refusing to dispatch metric family \"%s\" "
+               "without resource attributes.",
+               fam->name);
+    return false;
+  }
+
+  return true;
+} /* }}} bool network_family_is_complete */
+
+/* network_family_reset frees the memory held by fam and resets it to zero.
+ * The name, unit and type reference the packet buffer or staged parts, which
+ * outlive fam, and are dropped without freeing. */
+static void network_family_reset(metric_family_t *fam) /* {{{ */
+{
   metric_family_metric_reset(fam);
   label_set_reset(&fam->resource);
   *fam = (metric_family_t){0};
+} /* }}} void network_family_reset */
+
+/* network_dispatch_metric_family dispatches the metrics in fam. Incomplete
+ * metric families, see network_family_is_complete(), are not dispatched. The
+ * caller owns "fam" and resets it with network_family_reset() afterwards. */
+static void network_dispatch_metric_family(metric_family_t const *fam) /* {{{ */
+{
+  if (network_family_is_complete(fam)) {
+    plugin_dispatch_metric_family(fam);
+    stats_values_dispatched += (derive_t)fam->metric.num;
+  } else {
+    stats_values_not_dispatched += (derive_t)fam->metric.num;
+  }
 } /* }}} void network_dispatch_metric_family */
 
 static int network_dispatch_notification(notification_t *n) /* {{{ */
@@ -1507,8 +1547,7 @@ static int parse_packet(sockent_t *se, /* {{{ */
   memset(&vl, '\0', sizeof(vl));
   status = 0;
 
-  while ((status == 0) && (0 < buffer_size) &&
-         ((unsigned int)buffer_size > sizeof(part_header_t))) {
+  while (status == 0 && buffer_size > sizeof(part_header_t)) {
     uint16_t pkg_length;
     uint16_t pkg_type;
 
@@ -1678,9 +1717,14 @@ static int parse_packet(sockent_t *se, /* {{{ */
       if (status != 0)
         break;
 
+      /* TYPE_FAMILY_NAME starts a new metric family. Dispatch the currently
+       * staged metric family first, re-initialize the staging area, then set
+       * the new metric family name. */
       network_dispatch_metric_family(&fam);
+      network_family_reset(&fam);
 
-      /* The strings point into the packet buffer, which outlives fam. */
+      /* The `fam.name` and `fam.unit` strings point into the packet buffer and
+       * must not be freed. */
       fam.name = name;
       if ((staged_unit != NULL) && (strlen(staged_unit) != 0))
         fam.unit = staged_unit;
@@ -1734,6 +1778,7 @@ static int parse_packet(sockent_t *se, /* {{{ */
   } /* while (buffer_size > sizeof (part_header_t)) */
 
   network_dispatch_metric_family(&fam);
+  network_family_reset(&fam);
   label_set_reset(&staged_resource);
   label_set_reset(&staged_label);
   meta_data_destroy(meta);

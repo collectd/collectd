@@ -112,7 +112,8 @@ detects malformed parsing results, not only crashes. For example,
 `fuzz_plugin_network` intercepts every metric family the plugin dispatches —
 using `fake_plugin_dispatch_metric_family()` from `plugin_mock.h` — and
 requires a non-empty name, at least one resource label, a known metric type,
-non-empty label names and values, and a set time. `fuzz_utils_cmds` frees
+and non-empty label names and values. The time and unit may be unset, since
+the daemon fills them in. `fuzz_utils_cmds` frees
 every parsed command with `cmd_destroy()`, so LeakSanitizer detects memory
 leaks in the parser.
 

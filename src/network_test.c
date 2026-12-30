@@ -21,17 +21,17 @@
 
 #define TEST_PLUGIN_NETWORK 1
 
-/* Capture the metric families dispatched by parse_packet(). */
-#define plugin_dispatch_metric_family test_dispatch_metric_family
-
 #include "network.c" /* (sic) */
 
+#include "plugin_mock.h"
 #include "testing.h"
 
+/* Capture the metric families dispatched by parse_packet(), via
+ * fake_plugin_dispatch_metric_family(). */
 static metric_family_t *dispatched[8];
 static size_t dispatched_num;
 
-int test_dispatch_metric_family(metric_family_t const *fam) {
+static int test_dispatch_metric_family(metric_family_t const *fam) {
   if (dispatched_num >= STATIC_ARRAY_SIZE(dispatched))
     return ENOBUFS;
 
@@ -561,6 +561,43 @@ DEF_TEST(parse_packet_metric_errors) {
       },
       {
           .name = "known type",
+          .data = {/* resource attribute */ 0x03,
+                   0x00,
+                   0x00,
+                   0x08,
+                   'a',
+                   0x00,
+                   'b',
+                   0x00,
+                   /* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name */ 0x03,
+                   0x10,
+                   0x00,
+                   0x06,
+                   'x',
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 32,
+          .want_dispatched = 1,
+      },
+      {
+          .name = "family without resource attributes",
           .data = {/* type */ 0x03,
                    0x13,
                    0x00,
@@ -586,7 +623,43 @@ DEF_TEST(parse_packet_metric_errors) {
                    0,
                    0x2a},
           .data_len = 24,
-          .want_dispatched = 1,
+          .want_dispatched = 0,
+      },
+      {
+          .name = "family with an empty name",
+          .data = {/* resource attribute */ 0x03,
+                   0x00,
+                   0x00,
+                   0x08,
+                   'a',
+                   0x00,
+                   'b',
+                   0x00,
+                   /* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name (empty string) */ 0x03,
+                   0x10,
+                   0x00,
+                   0x05,
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 31,
+          .want_dispatched = 0,
       },
   };
 
@@ -606,6 +679,8 @@ DEF_TEST(parse_packet_metric_errors) {
 }
 
 int main(void) {
+  fake_plugin_dispatch_metric_family(test_dispatch_metric_family);
+
   RUN_TEST(parse_packet);
   RUN_TEST(parse_part_number);
   RUN_TEST(parse_packet_short_number_part);
