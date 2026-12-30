@@ -298,12 +298,24 @@ static pthread_t receive_thread_id;
 static int dispatch_thread_running;
 static pthread_t dispatch_thread_id;
 
+/* send_state_t mirrors the state of the decoder on the receiving end. It is
+ * used to only send the parts that differ from the previous metric. */
+typedef struct {
+  label_set_t resource;
+  char *family_name;
+  char *family_unit;
+  uint16_t family_type;
+  label_set_t label;
+  cdtime_t time;
+  cdtime_t interval;
+} send_state_t;
+
 /* Buffer in which to-be-sent network packets are constructed. */
 static char *send_buffer;
 static char *send_buffer_ptr;
 static int send_buffer_fill;
 static cdtime_t send_buffer_last_update;
-static value_list_t send_buffer_vl = VALUE_LIST_INIT;
+static send_state_t send_buffer_state;
 static pthread_mutex_t send_buffer_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* XXX: These counters are incremented from one place only. The spot in which
@@ -323,16 +335,26 @@ static derive_t stats_values_not_sent;
 /*
  * Private functions
  */
-static bool check_receive_okay(const value_list_t *vl) /* {{{ */
+static bool check_receive_okay(metric_t const *m) /* {{{ */
 {
-  /* TODO(#3675): Loop detection relies on the "network:time_sent" meta data
-   * that is added to the cache when sending. Sending is not yet implemented
-   * for collectd 6, so there is nothing to check. */
+  /* Metrics without a timestamp are refused, just like the collectd 5 code
+   * refuses value lists without a time, see network_dispatch_values(). */
+  if (m->time == 0)
+    return false;
+
+  uint64_t time_sent = 0;
+  int status =
+      uc_meta_data_get_unsigned_int(m, "network:time_sent", &time_sent);
+
+  /* This is a value we already sent. Don't allow it to be received again in
+   * order to avoid looping. */
+  if ((status == 0) && (time_sent >= ((uint64_t)m->time)))
+    return false;
+
   return true;
 } /* }}} bool check_receive_okay */
 
-/* TODO(#3675): Call this function from add_to_buffer(). */
-__attribute__((unused)) static bool check_send_okay(metric_t const *m) /* {{{ */
+static bool check_send_okay(metric_t const *m) /* {{{ */
 {
   bool received = 0;
   int status;
@@ -393,51 +415,29 @@ static bool check_send_notify_okay(const notification_t *n) /* {{{ */
   return !received;
 } /* }}} bool check_send_notify_okay */
 
-static int network_dispatch_values(value_list_t *vl, /* {{{ */
-                                   const char *username,
-                                   struct sockaddr_storage *address) {
-  int status;
-
-  if ((vl->time == 0) || (strlen(vl->host) == 0) || (strlen(vl->plugin) == 0) ||
-      (strlen(vl->type) == 0))
-    return -EINVAL;
-
-  if (!check_receive_okay(vl)) {
-#if COLLECT_DEBUG
-    char name[6 * DATA_MAX_NAME_LEN];
-    FORMAT_VL(name, sizeof(name), vl);
-    name[sizeof(name) - 1] = '\0';
-    DEBUG("network plugin: network_dispatch_values: "
-          "NOT dispatching %s.",
-          name);
-#endif
-    stats_values_not_dispatched++;
-    return 0;
-  }
-
-  assert(vl->meta == NULL);
-
-  vl->meta = meta_data_create();
-  if (vl->meta == NULL) {
+/* network_meta_data returns the meta data that is attached to received values
+ * and metrics. Returns NULL on error. */
+static meta_data_t *network_meta_data(char const *username, /* {{{ */
+                                      struct sockaddr_storage *address) {
+  meta_data_t *meta = meta_data_create();
+  if (meta == NULL) {
     ERROR("network plugin: meta_data_create failed.");
-    return -ENOMEM;
+    return NULL;
   }
 
-  status = meta_data_add_boolean(vl->meta, "network:received", 1);
+  int status = meta_data_add_boolean(meta, "network:received", 1);
   if (status != 0) {
     ERROR("network plugin: meta_data_add_boolean failed.");
-    meta_data_destroy(vl->meta);
-    vl->meta = NULL;
-    return status;
+    meta_data_destroy(meta);
+    return NULL;
   }
 
   if (username != NULL) {
-    status = meta_data_add_string(vl->meta, "network:username", username);
+    status = meta_data_add_string(meta, "network:username", username);
     if (status != 0) {
       ERROR("network plugin: meta_data_add_string failed.");
-      meta_data_destroy(vl->meta);
-      vl->meta = NULL;
-      return status;
+      meta_data_destroy(meta);
+      return NULL;
     }
   }
 
@@ -448,19 +448,33 @@ static int network_dispatch_values(value_list_t *vl, /* {{{ */
                          NULL, 0, NI_NUMERICHOST | NI_NUMERICSERV);
     if (status != 0) {
       ERROR("network plugin: getnameinfo failed: %s", gai_strerror(status));
-      meta_data_destroy(vl->meta);
-      vl->meta = NULL;
-      return status;
+      meta_data_destroy(meta);
+      return NULL;
     }
 
-    status = meta_data_add_string(vl->meta, "network:ip_address", host);
+    status = meta_data_add_string(meta, "network:ip_address", host);
     if (status != 0) {
       ERROR("network plugin: meta_data_add_string failed.");
-      meta_data_destroy(vl->meta);
-      vl->meta = NULL;
-      return status;
+      meta_data_destroy(meta);
+      return NULL;
     }
   }
+
+  return meta;
+} /* }}} meta_data_t *network_meta_data */
+
+static int network_dispatch_values(value_list_t *vl, /* {{{ */
+                                   const char *username,
+                                   struct sockaddr_storage *address) {
+  if ((vl->time == 0) || (strlen(vl->host) == 0) || (strlen(vl->plugin) == 0) ||
+      (strlen(vl->type) == 0))
+    return -EINVAL;
+
+  assert(vl->meta == NULL);
+
+  vl->meta = network_meta_data(username, address);
+  if (vl->meta == NULL)
+    return -ENOMEM;
 
   plugin_dispatch_values(vl);
   stats_values_dispatched++;
@@ -470,6 +484,60 @@ static int network_dispatch_values(value_list_t *vl, /* {{{ */
 
   return 0;
 } /* }}} int network_dispatch_values */
+
+/* network_family_is_complete returns true if fam carries everything a metric
+ * family received from another host must carry: a non-empty name and resource
+ * labels, for example host.name. The time and unit may be unset;
+ * plugin_dispatch_metric_family() fills them in. Resource attributes must
+ * never be synthesized from the collectd 5 identity. */
+static bool network_family_is_complete(metric_family_t const *fam) /* {{{ */
+{
+  static c_complain_t complaint = C_COMPLAIN_INIT_STATIC;
+
+  if (fam->metric.num == 0) {
+    return false;
+  }
+
+  if ((fam->name == NULL) || (fam->name[0] == 0)) {
+    c_complain(LOG_WARNING, &complaint,
+               "network plugin: Refusing to dispatch a metric family "
+               "without a name.");
+    return false;
+  }
+
+  if (fam->resource.num == 0) {
+    c_complain(LOG_WARNING, &complaint,
+               "network plugin: Refusing to dispatch metric family \"%s\" "
+               "without resource attributes.",
+               fam->name);
+    return false;
+  }
+
+  return true;
+} /* }}} bool network_family_is_complete */
+
+/* network_family_reset frees the memory held by fam and resets it to zero.
+ * The name, unit and type reference the packet buffer or staged parts, which
+ * outlive fam, and are dropped without freeing. */
+static void network_family_reset(metric_family_t *fam) /* {{{ */
+{
+  metric_family_metric_reset(fam);
+  label_set_reset(&fam->resource);
+  *fam = (metric_family_t){0};
+} /* }}} void network_family_reset */
+
+/* network_dispatch_metric_family dispatches the metrics in fam. Incomplete
+ * metric families, see network_family_is_complete(), are not dispatched. The
+ * caller owns "fam" and resets it with network_family_reset() afterwards. */
+static void network_dispatch_metric_family(metric_family_t const *fam) /* {{{ */
+{
+  if (network_family_is_complete(fam)) {
+    plugin_dispatch_metric_family(fam);
+    stats_values_dispatched += (derive_t)fam->metric.num;
+  } else {
+    stats_values_not_dispatched += (derive_t)fam->metric.num;
+  }
+} /* }}} void network_dispatch_metric_family */
 
 static int network_dispatch_notification(notification_t *n) /* {{{ */
 {
@@ -597,98 +665,100 @@ static gcry_cipher_hd_t network_get_aes256_cypher(sockent_t *se, /* {{{ */
 } /* }}} int network_get_aes256_cypher */
 #endif /* HAVE_GCRYPT_H */
 
-/* TODO(#3675): Call this function from add_to_buffer(). */
-__attribute__((unused)) static int write_part_values(char **ret_buffer,
-                                                     size_t *ret_buffer_len,
-                                                     const data_set_t *ds,
-                                                     const value_list_t *vl) {
-  char *packet_ptr;
-  size_t packet_len;
-  int num_values;
-
-  part_header_t pkg_ph;
-  uint16_t pkg_num_values;
-  uint8_t *pkg_values_types;
-  value_t *pkg_values;
-
-  size_t offset;
-
-  num_values = vl->values_len;
-  packet_len = sizeof(part_header_t) + sizeof(uint16_t) +
-               (num_values * sizeof(uint8_t)) + (num_values * sizeof(value_t));
-
-  if (*ret_buffer_len < packet_len)
-    return -1;
-
-  pkg_values_types = malloc(num_values * sizeof(*pkg_values_types));
-  if (pkg_values_types == NULL) {
-    ERROR("network plugin: write_part_values: malloc failed.");
-    return -1;
+static uint16_t metric_type_to_wire(metric_type_t type) {
+  switch (type) {
+  case METRIC_TYPE_GAUGE:
+    return WIRE_TYPE_GAUGE;
+  case METRIC_TYPE_COUNTER:
+    return WIRE_TYPE_COUNTER;
+  case METRIC_TYPE_COUNTER_FP:
+    return WIRE_TYPE_COUNTER_FP;
+  case METRIC_TYPE_UP_DOWN:
+    return WIRE_TYPE_UP_DOWN;
+  case METRIC_TYPE_UP_DOWN_FP:
+    return WIRE_TYPE_UP_DOWN_FP;
+  case METRIC_TYPE_UNTYPED:
+    break;
   }
-
-  pkg_values = malloc(num_values * sizeof(*pkg_values));
-  if (pkg_values == NULL) {
-    free(pkg_values_types);
-    ERROR("network plugin: write_part_values: malloc failed.");
-    return -1;
-  }
-
-  pkg_ph.type = htons(TYPE_VALUES);
-  pkg_ph.length = htons(packet_len);
-
-  pkg_num_values = htons((uint16_t)vl->values_len);
-
-  for (int i = 0; i < num_values; i++) {
-    pkg_values_types[i] = (uint8_t)ds->ds[i].type;
-    switch (ds->ds[i].type) {
-    case DS_TYPE_COUNTER:
-      pkg_values[i].counter = htonll(vl->values[i].counter);
-      break;
-
-    case DS_TYPE_GAUGE:
-      pkg_values[i].gauge = htond(vl->values[i].gauge);
-      break;
-
-    case DS_TYPE_DERIVE:
-      pkg_values[i].derive = htonll(vl->values[i].derive);
-      break;
-
-    default:
-      free(pkg_values_types);
-      free(pkg_values);
-      ERROR("network plugin: write_part_values: "
-            "Unknown data source type: %i",
-            ds->ds[i].type);
-      return -1;
-    } /* switch (ds->ds[i].type) */
-  }   /* for (num_values) */
-
-  /*
-   * Use `memcpy' to write everything to the buffer, because the pointer
-   * may be unaligned and some architectures, such as SPARC, can't handle
-   * that.
-   */
-  packet_ptr = *ret_buffer;
-  offset = 0;
-  memcpy(packet_ptr + offset, &pkg_ph, sizeof(pkg_ph));
-  offset += sizeof(pkg_ph);
-  memcpy(packet_ptr + offset, &pkg_num_values, sizeof(pkg_num_values));
-  offset += sizeof(pkg_num_values);
-  memcpy(packet_ptr + offset, pkg_values_types, num_values * sizeof(uint8_t));
-  offset += num_values * sizeof(uint8_t);
-  memcpy(packet_ptr + offset, pkg_values, num_values * sizeof(value_t));
-  offset += num_values * sizeof(value_t);
-
-  assert(offset == packet_len);
-
-  *ret_buffer = packet_ptr + packet_len;
-  *ret_buffer_len -= packet_len;
-
-  free(pkg_values_types);
-  free(pkg_values);
-
   return 0;
-} /* int write_part_values */
+}
+
+static metric_type_t metric_type_from_wire(uint16_t type) {
+  switch (type) {
+  case WIRE_TYPE_GAUGE:
+    return METRIC_TYPE_GAUGE;
+  case WIRE_TYPE_COUNTER:
+    return METRIC_TYPE_COUNTER;
+  case WIRE_TYPE_COUNTER_FP:
+    return METRIC_TYPE_COUNTER_FP;
+  case WIRE_TYPE_UP_DOWN:
+    return METRIC_TYPE_UP_DOWN;
+  case WIRE_TYPE_UP_DOWN_FP:
+    return METRIC_TYPE_UP_DOWN_FP;
+  }
+  return METRIC_TYPE_UNTYPED;
+}
+
+/* value_to_wire returns the value as an integer in host byte order, suitable
+ * for write_part_number(). Floating point values use the same encoding as
+ * gauges in TYPE_VALUES parts. */
+static uint64_t value_to_wire(value_t v, metric_type_t type) {
+  if (!IS_DOUBLE(type))
+    return v.counter;
+
+  double d = htond(v.gauge);
+  uint64_t raw = 0;
+  memcpy(&raw, &d, sizeof(raw));
+  return ntohll(raw);
+}
+
+/* value_from_wire is the inverse of value_to_wire(). */
+static value_t value_from_wire(uint64_t wire, metric_type_t type) {
+  if (!IS_DOUBLE(type))
+    return (value_t){.counter = wire};
+
+  uint64_t raw = htonll(wire);
+  double d = 0;
+  memcpy(&d, &raw, sizeof(d));
+  return (value_t){.gauge = ntohd(d)};
+}
+
+static int write_part(char **ret_buffer, size_t *ret_buffer_len, int type,
+                      void const *payload, size_t payload_len) {
+  part_header_t head = {0};
+  size_t part_len = sizeof(head) + payload_len;
+  if (*ret_buffer_len < part_len)
+    return -ENOBUFS;
+
+  head.type = htons(type);
+  head.length = htons(part_len);
+
+  memcpy(*ret_buffer, &head, sizeof(head));
+  memcpy(*ret_buffer + sizeof(head), payload, payload_len);
+
+  *ret_buffer += part_len;
+  *ret_buffer_len -= part_len;
+  return 0;
+} /* int write_part */
+
+static int write_part_uint16(char **ret_buffer, size_t *ret_buffer_len,
+                             int type, uint16_t value) {
+  value = htons(value);
+  return write_part(ret_buffer, ret_buffer_len, type, &value, sizeof(value));
+} /* int write_part_uint16 */
+
+/* write_part_label writes a part holding two null terminated strings. */
+static int write_part_label(char **ret_buffer, size_t *ret_buffer_len, int type,
+                            char const *name, char const *value) {
+  size_t name_size = strlen(name) + 1;
+  size_t value_size = strlen(value) + 1;
+
+  char payload[name_size + value_size];
+  memcpy(payload, name, name_size);
+  memcpy(payload + name_size, value, value_size);
+
+  return write_part(ret_buffer, ret_buffer_len, type, payload, sizeof(payload));
+} /* int write_part_label */
 
 static int write_part_number(char **ret_buffer, size_t *ret_buffer_len,
                              int type, uint64_t value) {
@@ -703,7 +773,7 @@ static int write_part_number(char **ret_buffer, size_t *ret_buffer_len,
   packet_len = sizeof(pkg_head) + sizeof(pkg_value);
 
   if (*ret_buffer_len < packet_len)
-    return -1;
+    return -ENOBUFS;
 
   pkg_head.type = htons(type);
   pkg_head.length = htons(packet_len);
@@ -736,7 +806,7 @@ static int write_part_string(char **ret_buffer, size_t *ret_buffer_len,
 
   buffer_len = 2 * sizeof(uint16_t) + str_len + 1;
   if (*ret_buffer_len < buffer_len)
-    return -1;
+    return -ENOBUFS;
 
   pkg_type = htons(type);
   pkg_length = htons(buffer_len);
@@ -1010,6 +1080,101 @@ static int parse_part_string(void **ret_buffer, size_t *ret_buffer_len,
 
   return 0;
 } /* int parse_part_string */
+
+static int parse_part_uint16(void **ret_buffer, size_t *ret_buffer_len,
+                             uint16_t *value) {
+  char *buffer = *ret_buffer;
+  size_t exp_size = sizeof(part_header_t) + sizeof(*value);
+
+  part_header_t head = {0};
+  memcpy(&head, buffer, sizeof(head));
+  if ((*ret_buffer_len < exp_size) || (ntohs(head.length) != exp_size)) {
+    WARNING("network plugin: parse_part_uint16: Invalid part length: "
+            "Chunk of size %" PRIsz " expected, but header claims %" PRIu16
+            " bytes and the buffer holds %" PRIsz " bytes.",
+            exp_size, ntohs(head.length), *ret_buffer_len);
+    return -1;
+  }
+
+  uint16_t tmp = 0;
+  memcpy(&tmp, buffer + sizeof(head), sizeof(tmp));
+  *value = ntohs(tmp);
+
+  *ret_buffer = buffer + exp_size;
+  *ret_buffer_len -= exp_size;
+  return 0;
+} /* int parse_part_uint16 */
+
+/* parse_part_strings parses a part that holds exactly "num" null terminated
+ * strings. The returned pointers point into the buffer. */
+static int parse_part_strings(void **ret_buffer, size_t *ret_buffer_len,
+                              char **ret_strings, size_t num) {
+  char *buffer = *ret_buffer;
+
+  part_header_t head = {0};
+  memcpy(&head, buffer, sizeof(head));
+  size_t part_len = (size_t)ntohs(head.length);
+
+  if ((part_len > *ret_buffer_len) || (part_len <= sizeof(head)) ||
+      (buffer[part_len - 1] != 0)) {
+    WARNING("network plugin: parse_part_strings: Invalid part: The part is "
+            "%" PRIsz " bytes long and must end with a null byte; the buffer "
+            "holds %" PRIsz " bytes.",
+            part_len, *ret_buffer_len);
+    return -1;
+  }
+
+  char *ptr = buffer + sizeof(head);
+  char *end = buffer + part_len;
+  for (size_t i = 0; i < num; i++) {
+    if (ptr >= end) {
+      WARNING("network plugin: parse_part_strings: Part holds fewer than "
+              "%" PRIsz " strings.",
+              num);
+      return -1;
+    }
+    ret_strings[i] = ptr;
+    ptr += strlen(ptr) + 1;
+  }
+  if (ptr != end) {
+    WARNING("network plugin: parse_part_strings: Part holds more than "
+            "%" PRIsz " strings.",
+            num);
+    return -1;
+  }
+
+  *ret_buffer = end;
+  *ret_buffer_len -= part_len;
+  return 0;
+} /* int parse_part_strings */
+
+/* parse_part_label parses a TYPE_RESOURCE_ATTRIBUTE or TYPE_METRIC_LABEL part
+ * and applies it to "labels". A label with an empty value is removed. If both,
+ * name and value, are empty, all labels are removed. */
+static int parse_part_label(void **ret_buffer, size_t *ret_buffer_len,
+                            label_set_t *labels) {
+  char *strings[2] = {0};
+  int status = parse_part_strings(ret_buffer, ret_buffer_len, strings,
+                                  STATIC_ARRAY_SIZE(strings));
+  if (status != 0)
+    return status;
+
+  char const *name = strings[0];
+  char const *value = strings[1];
+
+  if (strlen(name) != 0)
+    return label_set_update(labels, name, value);
+
+  if (strlen(value) != 0) {
+    WARNING("network plugin: parse_part_label: Received a label with an empty "
+            "name and non-empty value \"%s\".",
+            value);
+    return -1;
+  }
+
+  label_set_reset(labels);
+  return 0;
+} /* int parse_part_label */
 
 /* Forward declaration: parse_part_sign_sha256 and parse_part_encr_aes256 call
  * parse_packet and vice versa. */
@@ -1366,6 +1531,22 @@ static int parse_packet(sockent_t *se, /* {{{ */
   value_list_t vl = VALUE_LIST_INIT;
   notification_t n = {0};
 
+  /* The metric family that received metrics are added to. Metrics can only be
+   * added after a TYPE_FAMILY_NAME part has been received, i.e. when the name
+   * is not NULL. */
+  metric_family_t fam = {0};
+  /* Metric family fields that take effect with the next TYPE_FAMILY_NAME. */
+  label_set_t staged_resource = {0};
+  char *staged_unit = NULL;
+  uint16_t staged_type = 0;
+  /* Labels of the next metric. */
+  label_set_t staged_label = {0};
+  /* Time and interval of the next metric, see TYPE_TIME, TYPE_TIME_HR,
+   * TYPE_INTERVAL and TYPE_INTERVAL_HR. */
+  cdtime_t staged_time = 0;
+  cdtime_t staged_interval = 0;
+  meta_data_t *meta = NULL;
+
 #if HAVE_GCRYPT_H
   int packet_was_signed = (flags & PP_SIGNED);
   int packet_was_encrypted = (flags & PP_ENCRYPTED);
@@ -1375,8 +1556,7 @@ static int parse_packet(sockent_t *se, /* {{{ */
   memset(&vl, '\0', sizeof(vl));
   status = 0;
 
-  while ((status == 0) && (0 < buffer_size) &&
-         ((unsigned int)buffer_size > sizeof(part_header_t))) {
+  while (status == 0 && buffer_size > sizeof(part_header_t)) {
     uint16_t pkg_length;
     uint16_t pkg_type;
 
@@ -1460,26 +1640,32 @@ static int parse_packet(sockent_t *se, /* {{{ */
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
       if (status == 0) {
-        vl.time = TIME_T_TO_CDTIME_T(tmp);
-        n.time = TIME_T_TO_CDTIME_T(tmp);
+        staged_time = TIME_T_TO_CDTIME_T(tmp);
+        vl.time = staged_time;
+        n.time = staged_time;
       }
     } else if (pkg_type == TYPE_TIME_HR) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
       if (status == 0) {
-        vl.time = (cdtime_t)tmp;
-        n.time = (cdtime_t)tmp;
+        staged_time = (cdtime_t)tmp;
+        vl.time = staged_time;
+        n.time = staged_time;
       }
     } else if (pkg_type == TYPE_INTERVAL) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
-      if (status == 0)
-        vl.interval = TIME_T_TO_CDTIME_T(tmp);
+      if (status == 0) {
+        staged_interval = TIME_T_TO_CDTIME_T(tmp);
+        vl.interval = staged_interval;
+      }
     } else if (pkg_type == TYPE_INTERVAL_HR) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
-      if (status == 0)
-        vl.interval = (cdtime_t)tmp;
+      if (status == 0) {
+        staged_interval = (cdtime_t)tmp;
+        vl.interval = staged_interval;
+      }
     } else if (pkg_type == TYPE_HOST) {
       status =
           parse_part_string(&buffer, &buffer_size, vl.host, sizeof(vl.host));
@@ -1534,6 +1720,69 @@ static int parse_packet(sockent_t *se, /* {{{ */
       status = parse_part_number(&buffer, &buffer_size, &tmp);
       if (status == 0)
         n.severity = (int)tmp;
+    } else if (pkg_type == TYPE_RESOURCE_ATTRIBUTE) {
+      status = parse_part_label(&buffer, &buffer_size, &staged_resource);
+    } else if (pkg_type == TYPE_FAMILY_UNIT) {
+      status = parse_part_strings(&buffer, &buffer_size, &staged_unit, 1);
+    } else if (pkg_type == TYPE_FAMILY_TYPE) {
+      status = parse_part_uint16(&buffer, &buffer_size, &staged_type);
+    } else if (pkg_type == TYPE_FAMILY_NAME) {
+      char *name = NULL;
+      status = parse_part_strings(&buffer, &buffer_size, &name, 1);
+      if (status != 0)
+        break;
+
+      /* TYPE_FAMILY_NAME starts a new metric family. Dispatch the currently
+       * staged metric family first, re-initialize the staging area, then set
+       * the new metric family name. */
+      network_dispatch_metric_family(&fam);
+      network_family_reset(&fam);
+
+      /* The `fam.name` and `fam.unit` strings point into the packet buffer and
+       * must not be freed. */
+      fam.name = name;
+      if ((staged_unit != NULL) && (strlen(staged_unit) != 0))
+        fam.unit = staged_unit;
+      fam.type = metric_type_from_wire(staged_type);
+      status = label_set_clone(&fam.resource, staged_resource);
+    } else if (pkg_type == TYPE_METRIC_LABEL) {
+      status = parse_part_label(&buffer, &buffer_size, &staged_label);
+    } else if (pkg_type == TYPE_METRIC_VALUE) {
+      uint64_t tmp = 0;
+      status = parse_part_number(&buffer, &buffer_size, &tmp);
+      if (status != 0)
+        break;
+
+      if (fam.name == NULL) {
+        WARNING("network plugin: parse_packet: Received a metric value "
+                "without a metric family.");
+        status = -1;
+        break;
+      }
+
+      /* A newer sender may use metric types that we don't know about. */
+      if (fam.type == METRIC_TYPE_UNTYPED) {
+        stats_values_not_dispatched++;
+        continue;
+      }
+
+      if (meta == NULL)
+        meta = network_meta_data(username, address);
+
+      metric_t m = {
+          .family = &fam,
+          .label = staged_label,
+          .value = value_from_wire(tmp, fam.type),
+          .time = staged_time,
+          .interval = staged_interval,
+          .meta = meta,
+      };
+      if (!check_receive_okay(&m)) {
+        stats_values_not_dispatched++;
+        continue;
+      }
+
+      status = metric_family_metric_append(&fam, m);
     } else {
       DEBUG("network plugin: parse_packet: Unknown part"
             " type: 0x%04hx",
@@ -1542,6 +1791,12 @@ static int parse_packet(sockent_t *se, /* {{{ */
       buffer_size -= (size_t)pkg_length;
     }
   } /* while (buffer_size > sizeof (part_header_t)) */
+
+  network_dispatch_metric_family(&fam);
+  network_family_reset(&fam);
+  label_set_reset(&staged_resource);
+  label_set_reset(&staged_label);
+  meta_data_destroy(meta);
 
   if (status == 0 && buffer_size > 0)
     WARNING("network plugin: parse_packet: Received truncated "
@@ -2421,13 +2676,21 @@ static void *receive_thread(void __attribute__((unused)) * arg) {
   return network_receive() ? (void *)1 : (void *)0;
 } /* void *receive_thread */
 
+static void send_state_reset(send_state_t *state) {
+  label_set_reset(&state->resource);
+  sfree(state->family_name);
+  sfree(state->family_unit);
+  label_set_reset(&state->label);
+  *state = (send_state_t){0};
+}
+
 static void network_init_buffer(void) {
   memset(send_buffer, 0, network_config_packet_size);
   send_buffer_ptr = send_buffer;
   send_buffer_fill = 0;
   send_buffer_last_update = 0;
 
-  memset(&send_buffer_vl, 0, sizeof(send_buffer_vl));
+  send_state_reset(&send_buffer_state);
 } /* int network_init_buffer */
 
 static void network_send_buffer_plain(sockent_t *se, /* {{{ */
@@ -2627,14 +2890,166 @@ static void network_send_buffer(char *buffer, size_t buffer_len) /* {{{ */
   } /* for (sending_sockets) */
 } /* }}} void network_send_buffer */
 
-/* add_to_buffer appends the metrics in "fam" to "buffer". Returns the number
- * of bytes added to the buffer on success and a negative error code on
- * failure. Returns -ENOBUFS if the buffer is too small to hold the metrics.
+static bool label_set_shares_name(label_set_t a, label_set_t b) {
+  size_t i = 0;
+  size_t j = 0;
+  while ((i < a.num) && (j < b.num)) {
+    int cmp = strcmp(a.ptr[i].name, b.ptr[j].name);
+    if (cmp == 0)
+      return true;
+    if (cmp < 0)
+      i++;
+    else
+      j++;
+  }
+  return false;
+}
+
+/* write_label_set writes the parts required to change the label set "state"
+ * of the decoder into "want" and updates "state" accordingly. */
+static int write_label_set(char **buffer, size_t *buffer_size, /* {{{ */
+                           int type, label_set_t *state, label_set_t want) {
+  if (label_set_compare(*state, want) == 0)
+    return 0;
+
+  /* Removing labels one by one is more expensive than starting over when
+   * none of the label names is reused. */
+  if ((state->num != 0) && !label_set_shares_name(*state, want)) {
+    int status = write_part_label(buffer, buffer_size, type, "", "");
+    if (status != 0)
+      return status;
+    label_set_reset(state);
+  }
+
+  size_t i = 0;
+  size_t j = 0;
+  while ((i < state->num) || (j < want.num)) {
+    int cmp = 0;
+    if (i >= state->num)
+      cmp = 1;
+    else if (j >= want.num)
+      cmp = -1;
+    else
+      cmp = strcmp(state->ptr[i].name, want.ptr[j].name);
+
+    int status = 0;
+    if (cmp < 0) {
+      /* The label is not in "want": remove it. */
+      status =
+          write_part_label(buffer, buffer_size, type, state->ptr[i].name, "");
+      i++;
+    } else {
+      if ((cmp > 0) || (strcmp(state->ptr[i].value, want.ptr[j].value) != 0))
+        status = write_part_label(buffer, buffer_size, type, want.ptr[j].name,
+                                  want.ptr[j].value);
+      if (cmp == 0)
+        i++;
+      j++;
+    }
+    if (status != 0)
+      return status;
+  }
+
+  label_set_reset(state);
+  return -label_set_clone(state, want);
+} /* }}} int write_label_set */
+
+/* write_string writes a string part if "want" differs from "state" and
+ * updates "state" accordingly. *state may be NULL, which is treated like the
+ * empty string. Sets *ret_changed to true if a part was written. */
+static int write_string(char **buffer, size_t *buffer_size, /* {{{ */
+                        int type, char **state, char const *want,
+                        bool *ret_changed) {
+  if (strcmp((*state != NULL) ? *state : "", want) == 0)
+    return 0;
+
+  int status = write_part_string(buffer, buffer_size, type, want, strlen(want));
+  if (status != 0)
+    return status;
+
+  sfree(*state);
+  *state = strdup(want);
+  if (*state == NULL)
+    return -ENOMEM;
+
+  *ret_changed = true;
+  return 0;
+} /* }}} int write_string */
+
+/* add_to_buffer appends the metric "m" to "buffer", writing only the parts
+ * that differ from "state". Returns the number of bytes added to the buffer on
+ * success and a negative error code on failure. Returns -ENOBUFS if the buffer
+ * is too small to hold the metric.
  *
- * TODO(#3675): Serializing metric families is not yet implemented. */
+ * On failure "state" may have been updated and no longer matches the buffer.
+ * The caller must discard or flush the buffer and reset the state. */
 static int add_to_buffer(char *buffer, size_t buffer_size, /* {{{ */
-                         value_list_t *vl_def, metric_family_t const *fam) {
-  return -ENOSYS;
+                         send_state_t *state, metric_t const *m) {
+  metric_family_t const *fam = m->family;
+  char *buffer_orig = buffer;
+
+  /* Resource attributes, type and unit only take effect when the decoder
+   * reads a family name. */
+  bool family_changed = false;
+
+  if (label_set_compare(state->resource, fam->resource) != 0) {
+    int status = write_label_set(&buffer, &buffer_size, TYPE_RESOURCE_ATTRIBUTE,
+                                 &state->resource, fam->resource);
+    if (status != 0)
+      return status;
+    family_changed = true;
+  }
+
+  uint16_t type = metric_type_to_wire(fam->type);
+  if (state->family_type != type) {
+    int status =
+        write_part_uint16(&buffer, &buffer_size, TYPE_FAMILY_TYPE, type);
+    if (status != 0)
+      return status;
+    state->family_type = type;
+    family_changed = true;
+  }
+
+  int status =
+      write_string(&buffer, &buffer_size, TYPE_FAMILY_UNIT, &state->family_unit,
+                   (fam->unit != NULL) ? fam->unit : "", &family_changed);
+  if (status != 0)
+    return status;
+
+  if (family_changed)
+    sfree(state->family_name);
+  status = write_string(&buffer, &buffer_size, TYPE_FAMILY_NAME,
+                        &state->family_name, fam->name, &family_changed);
+  if (status != 0)
+    return status;
+
+  if (state->time != m->time) {
+    status = write_part_number(&buffer, &buffer_size, TYPE_TIME_HR,
+                               (uint64_t)m->time);
+    if (status != 0)
+      return status;
+    state->time = m->time;
+  }
+
+  if (state->interval != m->interval) {
+    status = write_part_number(&buffer, &buffer_size, TYPE_INTERVAL_HR,
+                               (uint64_t)m->interval);
+    if (status != 0)
+      return status;
+    state->interval = m->interval;
+  }
+
+  status = write_label_set(&buffer, &buffer_size, TYPE_METRIC_LABEL,
+                           &state->label, m->label);
+  if (status != 0)
+    return status;
+
+  status = write_part_number(&buffer, &buffer_size, TYPE_METRIC_VALUE,
+                             value_to_wire(m->value, fam->type));
+  if (status != 0)
+    return status;
+
+  return buffer - buffer_orig;
 } /* }}} int add_to_buffer */
 
 static void flush_buffer(void) {
@@ -2649,6 +3064,44 @@ static void flush_buffer(void) {
   network_init_buffer();
 }
 
+/* network_send_metric adds the metric to the send buffer. If the metric does
+ * not fit, the buffer is sent and the metric is added to the next packet. The
+ * caller must hold send_buffer_lock. */
+static int network_send_metric(metric_t const *m) {
+  int buffer_free =
+      network_config_packet_size - (send_buffer_fill + BUFF_SIG_SIZE);
+
+  int status = add_to_buffer(send_buffer_ptr, (size_t)buffer_free,
+                             &send_buffer_state, m);
+  if ((status == -ENOBUFS) && (send_buffer_fill > 0)) {
+    flush_buffer();
+
+    buffer_free = network_config_packet_size - BUFF_SIG_SIZE;
+    status = add_to_buffer(send_buffer_ptr, (size_t)buffer_free,
+                           &send_buffer_state, m);
+  }
+
+  if (status < 0) {
+    ERROR("network plugin: Adding a metric of family \"%s\" to the send "
+          "buffer failed: %s",
+          m->family->name, STRERROR(-status));
+    /* The send state may be out of sync with the buffer. */
+    network_init_buffer();
+    return -status;
+  }
+
+  /* status == bytes added to the buffer */
+  send_buffer_fill += status;
+  send_buffer_ptr += status;
+  send_buffer_last_update = cdtime();
+  stats_values_sent++;
+
+  if ((network_config_packet_size - send_buffer_fill) < 15)
+    flush_buffer();
+
+  return 0;
+} /* int network_send_metric */
+
 static int network_write(metric_family_t const *fam,
                          user_data_t __attribute__((unused)) * user_data) {
   /* listen_loop is set to non-zero in the shutdown callback, which is
@@ -2656,46 +3109,33 @@ static int network_write(metric_family_t const *fam,
    * down. */
   assert(listen_loop == 0);
 
-  pthread_mutex_lock(&send_buffer_lock);
-
-  int status = add_to_buffer(send_buffer_ptr,
-                             network_config_packet_size -
-                                 (send_buffer_fill + BUFF_SIG_SIZE),
-                             &send_buffer_vl, fam);
-  if (status >= 0) {
-    /* status == bytes added to the buffer */
-    send_buffer_fill += status;
-    send_buffer_ptr += status;
-    send_buffer_last_update = cdtime();
-
-    stats_values_sent += (derive_t)fam->metric.num;
-  } else if (status == -ENOBUFS) {
-    flush_buffer();
-
-    status = add_to_buffer(send_buffer_ptr,
-                           network_config_packet_size -
-                               (send_buffer_fill + BUFF_SIG_SIZE),
-                           &send_buffer_vl, fam);
-
-    if (status >= 0) {
-      send_buffer_fill += status;
-      send_buffer_ptr += status;
-
-      stats_values_sent += (derive_t)fam->metric.num;
-    }
+  if (metric_type_to_wire(fam->type) == 0) {
+    ERROR("network plugin: Metric family \"%s\" has unsupported type %d.",
+          fam->name, (int)fam->type);
+    return EINVAL;
   }
 
-  if (status < 0) {
-    ERROR("network plugin: Adding metric family \"%s\" to the send buffer "
-          "failed: %s",
-          fam->name, STRERROR(-status));
-  } else if ((network_config_packet_size - send_buffer_fill) < 15) {
-    flush_buffer();
+  pthread_mutex_lock(&send_buffer_lock);
+
+  int status = 0;
+  for (size_t i = 0; i < fam->metric.num; i++) {
+    metric_t const *m = fam->metric.ptr + i;
+
+    if (!check_send_okay(m)) {
+      stats_values_not_sent++;
+      continue;
+    }
+
+    uc_meta_data_add_unsigned_int(m, "network:time_sent", (uint64_t)m->time);
+
+    status = network_send_metric(m);
+    if (status != 0)
+      break;
   }
 
   pthread_mutex_unlock(&send_buffer_lock);
 
-  return (status < 0) ? -status : 0;
+  return status;
 } /* int network_write */
 
 static int network_config_set_ttl(const oconfig_item_t *ci) /* {{{ */

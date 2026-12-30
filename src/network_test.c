@@ -23,7 +23,28 @@
 
 #include "network.c" /* (sic) */
 
+#include "plugin_mock.h"
 #include "testing.h"
+
+/* Capture the metric families dispatched by parse_packet(), via
+ * fake_plugin_dispatch_metric_family(). */
+static metric_family_t *dispatched[8];
+static size_t dispatched_num;
+
+static int test_dispatch_metric_family(metric_family_t const *fam) {
+  if (dispatched_num >= STATIC_ARRAY_SIZE(dispatched))
+    return ENOBUFS;
+
+  dispatched[dispatched_num] = metric_family_clone(fam);
+  dispatched_num++;
+  return 0;
+}
+
+static void dispatched_reset(void) {
+  for (size_t i = 0; i < dispatched_num; i++)
+    metric_family_free(dispatched[i]);
+  dispatched_num = 0;
+}
 
 char *raw_packet_data[] = {
     "0000000e6c6f63616c686f7374000008000c1513676ac3a6e0970009000c00000002800000"
@@ -376,13 +397,347 @@ DEF_TEST(reconnect_dns_failure_no_fd) {
   return 0;
 }
 
+DEF_TEST(metric_family_roundtrip) {
+  cdtime_t time = TIME_T_TO_CDTIME_T(1700000000);
+  cdtime_t interval = TIME_T_TO_CDTIME_T(10);
+
+  metric_family_t families[] = {
+      {
+          .name = "system.filesystem.usage",
+          .unit = "By",
+          .type = METRIC_TYPE_UP_DOWN,
+      },
+      /* same resource, type and unit; shares a label name */
+      {
+          .name = "system.filesystem.limit",
+          .unit = "By",
+          .type = METRIC_TYPE_UP_DOWN,
+      },
+      /* different resource, type and unit; shares no label name */
+      {
+          .name = "system.cpu.utilization",
+          .type = METRIC_TYPE_GAUGE,
+      },
+  };
+  metric_family_t *usage = &families[0];
+  metric_family_t *limit = &families[1];
+  metric_family_t *cpu = &families[2];
+
+  CHECK_ZERO(
+      metric_family_resource_attribute_update(usage, "host.name", "example"));
+  CHECK_ZERO(
+      metric_family_resource_attribute_update(usage, "host.id", "c0ffee"));
+  CHECK_ZERO(
+      metric_family_resource_attribute_update(limit, "host.name", "example"));
+  CHECK_ZERO(
+      metric_family_resource_attribute_update(limit, "host.id", "c0ffee"));
+  CHECK_ZERO(
+      metric_family_resource_attribute_update(cpu, "service.name", "collectd"));
+
+  metric_t templ = {.time = time, .interval = interval};
+  CHECK_ZERO(metric_label_set(&templ, "system.device", "/dev/sda1"));
+  CHECK_ZERO(metric_family_append(usage, "system.filesystem.state", "used",
+                                  (value_t){.up_down = 1234567890123}, &templ));
+  CHECK_ZERO(metric_family_append(usage, "system.filesystem.state", "free",
+                                  (value_t){.up_down = -1}, &templ));
+  CHECK_ZERO(metric_family_append(usage, NULL, NULL, (value_t){.up_down = 42},
+                                  &templ));
+  CHECK_ZERO(metric_family_append(limit, NULL, NULL, (value_t){.up_down = 23},
+                                  &templ));
+  metric_reset(&templ);
+
+  CHECK_ZERO(metric_family_append(
+      cpu, "cpu.logical_number", "0", (value_t){.gauge = 0.25},
+      &(metric_t){.time = time + 1, .interval = interval}));
+
+  char buffer[1452] = {0};
+  size_t buffer_fill = 0;
+  send_state_t state = {0};
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(families); i++) {
+    for (size_t j = 0; j < families[i].metric.num; j++) {
+      int status =
+          add_to_buffer(buffer + buffer_fill, sizeof(buffer) - buffer_fill,
+                        &state, families[i].metric.ptr + j);
+      OK(status > 0);
+      buffer_fill += (size_t)status;
+    }
+  }
+
+  /* A metric that does not fit reports ENOBUFS. */
+  EXPECT_EQ_INT(-ENOBUFS, add_to_buffer(buffer + buffer_fill, 8, &state,
+                                        usage->metric.ptr));
+  send_state_reset(&state);
+
+  dispatched_reset();
+  sockent_t se = {0};
+  EXPECT_EQ_INT(0, parse_packet(&se, buffer, buffer_fill, 0, NULL, NULL));
+
+  EXPECT_EQ_INT(STATIC_ARRAY_SIZE(families), dispatched_num);
+  for (size_t i = 0; i < dispatched_num; i++) {
+    metric_family_t const *want = &families[i];
+    metric_family_t const *got = dispatched[i];
+
+    EXPECT_EQ_STR(want->name, got->name);
+    EXPECT_EQ_STR(want->unit, got->unit);
+    EXPECT_EQ_INT(want->type, got->type);
+    EXPECT_EQ_INT(0, label_set_compare(want->resource, got->resource));
+    EXPECT_EQ_INT(want->metric.num, got->metric.num);
+
+    for (size_t j = 0; j < got->metric.num; j++) {
+      metric_t const *want_m = want->metric.ptr + j;
+      metric_t const *got_m = got->metric.ptr + j;
+
+      EXPECT_EQ_INT(0, label_set_compare(want_m->label, got_m->label));
+      EXPECT_EQ_UINT64(want_m->time, got_m->time);
+      EXPECT_EQ_UINT64(want_m->interval, got_m->interval);
+      if (IS_DOUBLE(want->type))
+        EXPECT_EQ_DOUBLE(want_m->value.gauge, got_m->value.gauge);
+      else
+        EXPECT_EQ_UINT64(want_m->value.counter, got_m->value.counter);
+    }
+  }
+
+  dispatched_reset();
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(families); i++) {
+    metric_family_metric_reset(&families[i]);
+    label_set_reset(&families[i].resource);
+  }
+  return 0;
+}
+
+DEF_TEST(parse_packet_metric_errors) {
+  struct {
+    char const *name;
+    uint8_t data[48];
+    size_t data_len;
+    int want_status;
+    size_t want_dispatched;
+  } cases[] = {
+      {
+          .name = "value without family",
+          .data = {0x03, 0x21, 0x00, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0x2a},
+          .data_len = 12,
+          .want_status = -1,
+      },
+      {
+          .name = "label with empty name and non-empty value",
+          .data = {0x03, 0x20, 0x00, 0x07, 0x00, 'x', 0x00},
+          .data_len = 7,
+          .want_status = -1,
+      },
+      {
+          .name = "label reset",
+          .data = {0x03, 0x20, 0x00, 0x06, 0x00, 0x00},
+          .data_len = 6,
+      },
+      {
+          .name = "metrics of unknown type are skipped",
+          .data = {/* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0xff,
+                   0xff,
+                   /* name */ 0x03,
+                   0x10,
+                   0x00,
+                   0x06,
+                   'x',
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 24,
+      },
+      {
+          .name = "known type",
+          .data = {/* resource attribute */ 0x03,
+                   0x00,
+                   0x00,
+                   0x08,
+                   'a',
+                   0x00,
+                   'b',
+                   0x00,
+                   /* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name */ 0x03,
+                   0x10,
+                   0x00,
+                   0x06,
+                   'x',
+                   0x00,
+                   /* time (high resolution) */ 0x00,
+                   0x08,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 44,
+          .want_dispatched = 1,
+      },
+      {
+          .name = "metric without a timestamp",
+          .data = {/* resource attribute */ 0x03,
+                   0x00,
+                   0x00,
+                   0x08,
+                   'a',
+                   0x00,
+                   'b',
+                   0x00,
+                   /* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name */ 0x03,
+                   0x10,
+                   0x00,
+                   0x06,
+                   'x',
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 32,
+          .want_dispatched = 0,
+      },
+      {
+          .name = "family without resource attributes",
+          .data = {/* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name */ 0x03,
+                   0x10,
+                   0x00,
+                   0x06,
+                   'x',
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 24,
+          .want_dispatched = 0,
+      },
+      {
+          .name = "family with an empty name",
+          .data = {/* resource attribute */ 0x03,
+                   0x00,
+                   0x00,
+                   0x08,
+                   'a',
+                   0x00,
+                   'b',
+                   0x00,
+                   /* type */ 0x03,
+                   0x13,
+                   0x00,
+                   0x06,
+                   0x00,
+                   0x02,
+                   /* name (empty string) */ 0x03,
+                   0x10,
+                   0x00,
+                   0x05,
+                   0x00,
+                   /* value */ 0x03,
+                   0x21,
+                   0x00,
+                   0x0c,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0,
+                   0x2a},
+          .data_len = 31,
+          .want_dispatched = 0,
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("# Case %" PRIsz ": %s\n", i, cases[i].name);
+    dispatched_reset();
+
+    sockent_t se = {0};
+    EXPECT_EQ_INT(
+        cases[i].want_status,
+        parse_packet(&se, cases[i].data, cases[i].data_len, 0, NULL, NULL));
+    EXPECT_EQ_INT(cases[i].want_dispatched, dispatched_num);
+  }
+
+  dispatched_reset();
+  return 0;
+}
+
 int main(void) {
+  fake_plugin_dispatch_metric_family(test_dispatch_metric_family);
+
   RUN_TEST(parse_packet);
   RUN_TEST(parse_part_number);
   RUN_TEST(parse_packet_short_number_part);
   RUN_TEST(parse_packet_absolute_metric);
   RUN_TEST(reconnect_dns_failure_with_valid_fd);
   RUN_TEST(reconnect_dns_failure_no_fd);
+  RUN_TEST(metric_family_roundtrip);
+  RUN_TEST(parse_packet_metric_errors);
 
   END_TEST;
 }

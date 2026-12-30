@@ -33,11 +33,10 @@ Build a fuzzer with its `fuzz_*` target, for example:
 make fuzz_libcollectd_network_parse
 ```
 
-The network plugin requires the v5 compatibility mode, which the
-`fuzz_plugin_network` target depends on:
+The `fuzz_plugin_network` target builds against the network plugin:
 
 ```sh
-./configure --enable-compatibility-mode CC=clang \
+./configure CC=clang \
   CFLAGS="-g -O1 -fsanitize=fuzzer-no-link,address,undefined" \
   LIB_FUZZING_ENGINE="-fsanitize=fuzzer,address,undefined"
 make fuzz_plugin_network
@@ -113,7 +112,8 @@ detects malformed parsing results, not only crashes. For example,
 `fuzz_plugin_network` intercepts every metric family the plugin dispatches —
 using `fake_plugin_dispatch_metric_family()` from `plugin_mock.h` — and
 requires a non-empty name, at least one resource label, a known metric type,
-non-empty label names and values, and a set time. `fuzz_utils_cmds` frees
+a set time, and non-empty label names and values. The unit may be unset,
+since the daemon fills it in. `fuzz_utils_cmds` frees
 every parsed command with `cmd_destroy()`, so LeakSanitizer detects memory
 leaks in the parser.
 

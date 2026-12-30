@@ -77,4 +77,23 @@
 #define TYPE_SIGN_SHA256 0x0200
 #define TYPE_ENCR_AES256 0x0210
 
+/* Types to transmit metric families (collectd 6). Resource attributes, family
+ * unit and family type are staged and take effect when the next family name
+ * is read. Labels, time and interval are staged and used by each subsequent
+ * metric value. */
+#define TYPE_RESOURCE_ATTRIBUTE 0x0300
+#define TYPE_FAMILY_NAME 0x0310
+#define TYPE_FAMILY_UNIT 0x0311
+#define TYPE_FAMILY_HELP 0x0312 /* reserved */
+#define TYPE_FAMILY_TYPE 0x0313
+#define TYPE_METRIC_LABEL 0x0320
+#define TYPE_METRIC_VALUE 0x0321
+
+/* Values of the TYPE_FAMILY_TYPE part. */
+#define WIRE_TYPE_GAUGE 0x0001
+#define WIRE_TYPE_COUNTER 0x0002
+#define WIRE_TYPE_COUNTER_FP 0x0003
+#define WIRE_TYPE_UP_DOWN 0x0004
+#define WIRE_TYPE_UP_DOWN_FP 0x0005
+
 #endif /* NETWORK_H */

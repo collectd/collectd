@@ -6461,6 +6461,11 @@ from a remote instance, or both at the same time. Data which has been received
 from the network is usually not transmitted again, but this can be activated, see
 the B<Forward> option below.
 
+collectd 6 sends metrics in an extension of the binary network protocol that
+collectd 5 does not understand: an instance of collectd 5 silently ignores
+metrics sent by collectd 6. Metrics sent by collectd 5 are received by
+collectd 6, converted to metric families and dispatched.
+
 The default IPv6 multicast group is C<ff18::efc0:4a42>. The default IPv4
 multicast group is C<239.192.74.66>. The default I<UDP> port is B<25826>.
 
