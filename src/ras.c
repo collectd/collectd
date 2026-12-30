@@ -108,6 +108,7 @@ static bool convert_to_number(char *text, long int *number) {
         "ras plugin: Error when trying to read a numeric value. NULL value");
     return false;
   }
+  errno = 0;
   *number = strtol(text, NULL, 10);
   if (*number == STRTOL_ERROR_RET_VAL) {
     if (sizeof(text) == sizeof(char *) && text[0] == '0') {
@@ -257,8 +258,17 @@ static int callback(void *NotUsed, int argc, char **argv, char **azColName) {
   long int id;
   // argv[0] = id , argv[1] = cpu,  argv[2] = error_msg,
   // argv[3] = mcistatus_msg
-  if (convert_to_number(argv[0], &id) && convert_to_number(argv[1], &cpu) &&
-      argv[2] != NULL && argv[3] != NULL) {
+  if (!convert_to_number(argv[0], &id)) {
+    WARNING("ras plugin: Ignoring a row without a valid id.");
+    return 0;
+  }
+
+  // Also skip rows with other invalid columns the next time.
+  if (max_id < id) {
+    max_id = id;
+  }
+
+  if (convert_to_number(argv[1], &cpu) && argv[2] != NULL && argv[3] != NULL) {
     if ((cpu >= 0) && (cpu < nprocs)) {
       classify_entries(cpu, argv[2], argv[3]);
     } else {
@@ -270,11 +280,8 @@ static int callback(void *NotUsed, int argc, char **argv, char **azColName) {
   } else {
     WARNING("ras plugin: Can't read data id %s, cpu %s, error_msg %s, "
             "mcistatus_msg %s",
-            argv[0], argv[1], argv[2], argv[3]);
-  }
-
-  if (max_id < id) {
-    max_id = id;
+            argv[0], argv[1] ? argv[1] : "NULL", argv[2] ? argv[2] : "NULL",
+            argv[3] ? argv[3] : "NULL");
   }
 
   return 0;
