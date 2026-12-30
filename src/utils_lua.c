@@ -243,6 +243,10 @@ int luaC_pushvalue(lua_State *L, value_t v, int ds_type) /* {{{ */
       lua_pushnumber(L, (lua_Number)v.counter);
     else
       lua_pushinteger(L, (lua_Integer)v.counter);
+  } else if (ds_type == METRIC_TYPE_COUNTER_FP) {
+    lua_pushnumber(L, (lua_Number)v.counter_fp);
+  } else if (ds_type == METRIC_TYPE_UP_DOWN_FP) {
+    lua_pushnumber(L, (lua_Number)v.up_down_fp);
   } else {
     return -1;
   }
@@ -354,7 +358,10 @@ static int luaC_pushmetriclist(lua_State *L, metric_list_t metric) /* {{{ */
     lua_newtable(L);
     luaC_pushlabelset(L, ptr->label);
     lua_setfield(L, -2, "label");
-    luaC_pushvalue(L, ptr->value, ptr->family->type);
+    if (luaC_pushvalue(L, ptr->value, ptr->family->type) != 0) {
+      /* lua_setfield() below needs a value on the stack. */
+      lua_pushnil(L);
+    }
     lua_setfield(L, -2, "value");
     luaC_pushcdtime(L, ptr->time);
     lua_setfield(L, -2, "time");
