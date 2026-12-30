@@ -7406,7 +7406,6 @@ if test "x$enable_compatibility_mode" = "xno"; then
 	plugin_multimeter="no (requires v5 compatibility mode)"
 	plugin_mysql="no (requires v5 compatibility mode)"
 	plugin_netlink="no (requires v5 compatibility mode)"
-	plugin_network="no (requires v5 compatibility mode)"
 	plugin_nfs="no (requires v5 compatibility mode)"
 	plugin_nginx="no (requires v5 compatibility mode)"
 	plugin_ntpd="no (requires v5 compatibility mode)"

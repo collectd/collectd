@@ -33,11 +33,10 @@ Build a fuzzer with its `fuzz_*` target, for example:
 make fuzz_libcollectd_network_parse
 ```
 
-The network plugin requires the v5 compatibility mode, which the
-`fuzz_plugin_network` target depends on:
+The `fuzz_plugin_network` target builds against the network plugin:
 
 ```sh
-./configure --enable-compatibility-mode CC=clang \
+./configure CC=clang \
   CFLAGS="-g -O1 -fsanitize=fuzzer-no-link,address,undefined" \
   LIB_FUZZING_ENGINE="-fsanitize=fuzzer,address,undefined"
 make fuzz_plugin_network
