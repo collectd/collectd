@@ -337,6 +337,11 @@ static derive_t stats_values_not_sent;
  */
 static bool check_receive_okay(metric_t const *m) /* {{{ */
 {
+  /* Metrics without a timestamp are refused, just like the collectd 5 code
+   * refuses value lists without a time, see network_dispatch_values(). */
+  if (m->time == 0)
+    return false;
+
   uint64_t time_sent = 0;
   int status =
       uc_meta_data_get_unsigned_int(m, "network:time_sent", &time_sent);
@@ -1536,6 +1541,10 @@ static int parse_packet(sockent_t *se, /* {{{ */
   uint16_t staged_type = 0;
   /* Labels of the next metric. */
   label_set_t staged_label = {0};
+  /* Time and interval of the next metric, see TYPE_TIME, TYPE_TIME_HR,
+   * TYPE_INTERVAL and TYPE_INTERVAL_HR. */
+  cdtime_t staged_time = 0;
+  cdtime_t staged_interval = 0;
   meta_data_t *meta = NULL;
 
 #if HAVE_GCRYPT_H
@@ -1631,26 +1640,32 @@ static int parse_packet(sockent_t *se, /* {{{ */
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
       if (status == 0) {
-        vl.time = TIME_T_TO_CDTIME_T(tmp);
-        n.time = TIME_T_TO_CDTIME_T(tmp);
+        staged_time = TIME_T_TO_CDTIME_T(tmp);
+        vl.time = staged_time;
+        n.time = staged_time;
       }
     } else if (pkg_type == TYPE_TIME_HR) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
       if (status == 0) {
-        vl.time = (cdtime_t)tmp;
-        n.time = (cdtime_t)tmp;
+        staged_time = (cdtime_t)tmp;
+        vl.time = staged_time;
+        n.time = staged_time;
       }
     } else if (pkg_type == TYPE_INTERVAL) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
-      if (status == 0)
-        vl.interval = TIME_T_TO_CDTIME_T(tmp);
+      if (status == 0) {
+        staged_interval = TIME_T_TO_CDTIME_T(tmp);
+        vl.interval = staged_interval;
+      }
     } else if (pkg_type == TYPE_INTERVAL_HR) {
       uint64_t tmp = 0;
       status = parse_part_number(&buffer, &buffer_size, &tmp);
-      if (status == 0)
-        vl.interval = (cdtime_t)tmp;
+      if (status == 0) {
+        staged_interval = (cdtime_t)tmp;
+        vl.interval = staged_interval;
+      }
     } else if (pkg_type == TYPE_HOST) {
       status =
           parse_part_string(&buffer, &buffer_size, vl.host, sizeof(vl.host));
@@ -1758,8 +1773,8 @@ static int parse_packet(sockent_t *se, /* {{{ */
           .family = &fam,
           .label = staged_label,
           .value = value_from_wire(tmp, fam.type),
-          .time = vl.time,
-          .interval = vl.interval,
+          .time = staged_time,
+          .interval = staged_interval,
           .meta = meta,
       };
       if (!check_receive_okay(&m)) {
