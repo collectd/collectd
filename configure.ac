@@ -4726,6 +4726,67 @@ AC_SUBST([BUILD_WITH_LIBPQOS_LDFLAGS])
 AC_SUBST([BUILD_WITH_LIBPQOS_LIBS])
 # }}}
 
+# --with-libjson-c {{{
+AC_ARG_WITH([libjson-c],
+  [AS_HELP_STRING([--with-libjson-c@<:@=PREFIX@:>@], [Path to json-c (0.14 or later).])],
+  [
+    if test "x$withval" != "xno" && test "x$withval" != "xyes"; then
+      LIBJSON_C_CFLAGS="-I$withval/include"
+      LIBJSON_C_LIBS="-L$withval/lib -ljson-c"
+      with_libjson_c="yes"
+    else
+      with_libjson_c="$withval"
+    fi
+  ],
+  [with_libjson_c="yes"]
+)
+
+if test "x$with_libjson_c" = "xyes"; then
+  PKG_CHECK_MODULES([LIBJSON_C], [json-c >= 0.14],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (pkg-config could not find json-c >= 0.14)"]
+  )
+fi
+
+if test "x$with_libjson_c" = "xyes"; then
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  SAVE_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $LIBJSON_C_CFLAGS"
+  LIBS="$LIBJSON_C_LIBS $LIBS"
+
+  # These have been added in version 0.14.
+  AC_LINK_IFELSE(
+    [
+      AC_LANG_PROGRAM(
+        [[
+          #include <json-c/json.h>
+        ]],
+        [[
+          struct json_tokener *tok = json_tokener_new();
+          json_tokener_set_flags(tok, JSON_TOKENER_VALIDATE_UTF8);
+          return (int)json_tokener_get_parse_end(tok);
+        ]]
+      )
+    ],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (json-c 0.14 or later not usable)"]
+  )
+
+  CPPFLAGS="$SAVE_CPPFLAGS"
+  LIBS="$SAVE_LIBS"
+fi
+
+if test "x$with_libjson_c" = "xyes"; then
+  BUILD_WITH_LIBJSON_C_CFLAGS="$LIBJSON_C_CFLAGS"
+  BUILD_WITH_LIBJSON_C_LIBS="$LIBJSON_C_LIBS"
+fi
+
+AC_SUBST([BUILD_WITH_LIBJSON_C_CFLAGS])
+AC_SUBST([BUILD_WITH_LIBJSON_C_LIBS])
+
+AM_CONDITIONAL([BUILD_WITH_LIBJSON_C], [test "x$with_libjson_c" = "xyes"])
+# }}}
+
 # --with-libjansson {{{
 AC_ARG_WITH([libjansson],
 [AS_HELP_STRING([--with-libjansson@<:@=PREFIX@:>@], [Path to libjansson.])],
@@ -7829,6 +7890,7 @@ AC_MSG_RESULT([    libiokit  . . . . . . $with_libiokit])
 AC_MSG_RESULT([    libiptc . . . . . . . $with_libiptc])
 AC_MSG_RESULT([    libjansson  . . . . . $with_libjansson])
 AC_MSG_RESULT([    libjevents  . . . . . $with_libjevents])
+AC_MSG_RESULT([    libjson-c . . . . . . $with_libjson_c])
 AC_MSG_RESULT([    libjvm  . . . . . . . $with_java])
 AC_MSG_RESULT([    libkstat  . . . . . . $with_kstat])
 AC_MSG_RESULT([    libkvm  . . . . . . . $with_libkvm])

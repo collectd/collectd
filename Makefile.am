@@ -652,6 +652,22 @@ test_utils_json_writer_SOURCES = \
 	src/testing.h
 test_utils_json_writer_LDADD = libjson_writer.la -lm
 
+if BUILD_WITH_LIBJSON_C
+noinst_LTLIBRARIES += libjson_parser.la
+libjson_parser_la_SOURCES = \
+	src/utils/json/json_parser.c \
+	src/utils/json/json_parser.h
+libjson_parser_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBJSON_C_CFLAGS)
+libjson_parser_la_LIBADD = $(BUILD_WITH_LIBJSON_C_LIBS)
+
+check_PROGRAMS += test_utils_json_parser
+test_utils_json_parser_SOURCES = \
+	src/utils/json/json_parser_test.c \
+	src/testing.h
+test_utils_json_parser_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBJSON_C_CFLAGS)
+test_utils_json_parser_LDADD = libjson_parser.la libplugin_mock.la
+endif
+
 libstrbuf_la_SOURCES = \
 		       src/utils/strbuf/strbuf.c \
 		       src/utils/strbuf/strbuf.h
