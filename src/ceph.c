@@ -30,14 +30,11 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/json/json_parser.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <yajl/yajl_parse.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
 #ifdef HAVE_SYS_CAPABILITY_H
 #include <sys/capability.h>
 #endif
@@ -58,10 +55,6 @@
 
 #define RETRY_AVGCOUNT -1
 
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
-
 #define RETRY_ON_EINTR(ret, expr)                                              \
   while (1) {                                                                  \
     ret = expr;                                                                \
@@ -80,19 +73,6 @@
 
 /** Maximum path length for a UNIX domain socket on this system */
 #define UNIX_DOMAIN_SOCK_PATH_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
-
-/** Yajl callback returns */
-#define CEPH_CB_CONTINUE 1
-#define CEPH_CB_ABORT 0
-
-/* Longest number token accepted in a JSON reply */
-#define CEPH_MAX_NUMBER_LEN 128
-
-#if HAVE_YAJL_V2
-typedef size_t yajl_len_t;
-#else
-typedef unsigned int yajl_len_t;
-#endif
 
 /** Number of types for ceph defined in types.db */
 #define CEPH_DSET_TYPES_NUM 3
@@ -137,16 +117,15 @@ struct ceph_daemon {
 /******* JSON parsing *******/
 typedef int (*node_handler_t)(void *, const char *, const char *);
 
-/** Track state and handler while parsing JSON */
-struct yajl_struct {
+/** Track state and handler while traversing JSON */
+struct json_state {
   node_handler_t handler;
   void *handler_arg;
 
-  char *key;
-  char *stack[YAJL_MAX_DEPTH];
+  /** Keys of the enclosing objects, NULL for the root and in arrays */
+  char const *stack[JSON_PARSER_MAX_DEPTH];
   size_t depth;
 };
-typedef struct yajl_struct yajl_struct;
 
 enum perfcounter_type_d {
   PERFCOUNTER_LATENCY = 0x4,
@@ -240,15 +219,8 @@ struct cconn {
   uint32_t json_len;
 
   /** Buffer containing JSON data */
-  unsigned char *json;
-
-  /** Keep data important to yajl processing */
-  struct yajl_struct yajl;
+  char *json;
 };
-
-static int ceph_cb_null(void *ctx) { return CEPH_CB_CONTINUE; }
-
-static int ceph_cb_boolean(void *ctx, int bool_val) { return CEPH_CB_CONTINUE; }
 
 #define BUFFER_ADD(dest, src)                                                  \
   do {                                                                         \
@@ -260,21 +232,14 @@ static int ceph_cb_boolean(void *ctx, int bool_val) { return CEPH_CB_CONTINUE; }
     (dest)[dest_size - 1] = '\0';                                              \
   } while (0)
 
-static int ceph_cb_number(void *ctx, const char *number_val,
-                          yajl_len_t number_len) {
-  yajl_struct *state = (yajl_struct *)ctx;
-  char buffer[CEPH_MAX_NUMBER_LEN + 1];
+/** Call the handler for a number, with the path to it as the key */
+static int handle_number(struct json_state *state, char const *last_key,
+                         json_object *number) {
   char key[2 * DATA_MAX_NAME_LEN] = {0};
-  int status;
 
-  if (number_len > CEPH_MAX_NUMBER_LEN) {
-    ERROR("ceph plugin: Number of %zu bytes in JSON exceeds the maximum of %d.",
-          (size_t)number_len, CEPH_MAX_NUMBER_LEN);
-    return CEPH_CB_ABORT;
-  }
-
-  memcpy(buffer, number_val, number_len);
-  buffer[number_len] = '\0';
+  /* The root is no object. */
+  if (last_key == NULL)
+    return 0;
 
   for (size_t i = 0; i < state->depth; i++) {
     if (state->stack[i] == NULL)
@@ -297,91 +262,60 @@ static int ceph_cb_number(void *ctx, const char *number_val,
       (strcmp("filestore", state->stack[state->depth - 2]) == 0) &&
       state->stack[state->depth - 1] &&
       (strcmp("journal_wr_bytes", state->stack[state->depth - 1]) == 0) &&
-      (strcmp("avgcount", state->key) == 0)) {
+      (strcmp("avgcount", last_key) == 0)) {
     DEBUG("ceph plugin: Skipping avgcount for filestore.JournalWrBytes");
-    return CEPH_CB_CONTINUE;
+    return 0;
   }
 
   BUFFER_ADD(key, ".");
-  BUFFER_ADD(key, state->key);
+  BUFFER_ADD(key, last_key);
 
-  status = state->handler(state->handler_arg, buffer, key);
+  /* This is the text of the number in the document. */
+  char const *value = json_object_get_string(number);
+  if (value == NULL)
+    return ENOMEM;
 
-  if (status != 0) {
+  int status = state->handler(state->handler_arg, value, key);
+  if (status != 0)
     ERROR("ceph plugin: JSON handler failed with status %d.", status);
-    return CEPH_CB_ABORT;
+  return status;
+}
+
+/** Call the handler for all numbers in "obj", which has the given key */
+static int traverse_value(struct json_state *state, char const *key,
+                          json_object *obj) {
+  switch (json_object_get_type(obj)) {
+  case json_type_int:
+  case json_type_double:
+    return handle_number(state, key, obj);
+
+  case json_type_object:
+    if (state->depth >= STATIC_ARRAY_SIZE(state->stack))
+      return E2BIG;
+
+    state->stack[state->depth] = key;
+    state->depth++;
+    json_object_object_foreach(obj, child_key, child) {
+      int status = traverse_value(state, child_key, child);
+      if (status != 0)
+        return status;
+    }
+    state->depth--;
+    return 0;
+
+  case json_type_array:
+    for (size_t i = 0; i < json_object_array_length(obj); i++) {
+      int status =
+          traverse_value(state, key, json_object_array_get_idx(obj, i));
+      if (status != 0)
+        return status;
+    }
+    return 0;
+
+  default:
+    return 0;
   }
-
-  return CEPH_CB_CONTINUE;
 }
-
-static int ceph_cb_string(void *ctx, const unsigned char *string_val,
-                          yajl_len_t string_len) {
-  return CEPH_CB_CONTINUE;
-}
-
-static int ceph_cb_start_map(void *ctx) {
-  yajl_struct *state = (yajl_struct *)ctx;
-
-  /* Push key to the stack */
-  if (state->depth == YAJL_MAX_DEPTH)
-    return CEPH_CB_ABORT;
-
-  state->stack[state->depth] = state->key;
-  state->depth++;
-  state->key = NULL;
-
-  return CEPH_CB_CONTINUE;
-}
-
-static int ceph_cb_end_map(void *ctx) {
-  yajl_struct *state = (yajl_struct *)ctx;
-
-  /* Pop key from the stack */
-  if (state->depth == 0)
-    return CEPH_CB_ABORT;
-
-  sfree(state->key);
-  state->depth--;
-  state->key = state->stack[state->depth];
-  state->stack[state->depth] = NULL;
-
-  return CEPH_CB_CONTINUE;
-}
-
-static int ceph_cb_map_key(void *ctx, const unsigned char *key,
-                           yajl_len_t string_len) {
-  yajl_struct *state = (yajl_struct *)ctx;
-  size_t sz = ((size_t)string_len) + 1;
-
-  sfree(state->key);
-  state->key = malloc(sz);
-  if (state->key == NULL) {
-    ERROR("ceph plugin: malloc failed.");
-    return CEPH_CB_ABORT;
-  }
-
-  memmove(state->key, key, sz - 1);
-  state->key[sz - 1] = '\0';
-
-  return CEPH_CB_CONTINUE;
-}
-
-static int ceph_cb_start_array(void *ctx) { return CEPH_CB_CONTINUE; }
-
-static int ceph_cb_end_array(void *ctx) { return CEPH_CB_CONTINUE; }
-
-static yajl_callbacks callbacks = {ceph_cb_null,
-                                   ceph_cb_boolean,
-                                   NULL,
-                                   NULL,
-                                   ceph_cb_number,
-                                   ceph_cb_string,
-                                   ceph_cb_start_map,
-                                   ceph_cb_map_key,
-                                   ceph_cb_end_map,
-                                   ceph_cb_start_array,
-                                   ceph_cb_end_array};
 
 static void ceph_daemon_print(const struct ceph_daemon *d) {
   DEBUG("ceph plugin: name=%s, asok_path=%s", d->name, d->asok_path);
@@ -730,26 +664,24 @@ static int ceph_config(oconfig_item_t *ci) {
 }
 
 /**
- * Parse JSON and get error message if present
+ * Parse JSON and call the handler for all numbers in it
  */
-static int traverse_json(const unsigned char *json, uint32_t json_len,
-                         yajl_handle hand) {
-  yajl_status status = yajl_parse(hand, json, json_len);
-  unsigned char *msg;
-
-  switch (status) {
-  case yajl_status_error:
-    msg = yajl_get_error(hand, /* verbose = */ 1,
-                         /* jsonText = */ (unsigned char *)json,
-                         (unsigned int)json_len);
-    ERROR("ceph plugin: yajl_parse failed: %s", msg);
-    yajl_free_error(hand, msg);
+static int traverse_json(const char *json, uint32_t json_len,
+                         node_handler_t handler, void *handler_arg) {
+  json_object *root = NULL;
+  char errbuf[256];
+  if (json_parser_parse(json, json_len, &root, errbuf, sizeof(errbuf)) != 0) {
+    ERROR("ceph plugin: Parsing JSON failed: %s", errbuf);
     return 1;
-  case yajl_status_client_canceled:
-    return 1;
-  default:
-    return 0;
   }
+
+  struct json_state state = {
+      .handler = handler,
+      .handler_arg = handler_arg,
+  };
+  int status = traverse_value(&state, NULL, root);
+  json_object_put(root);
+  return (status != 0) ? 1 : 0;
 }
 
 /**
@@ -1042,8 +974,7 @@ static void cconn_close(struct cconn *io) {
 }
 
 /* Process incoming JSON counter data */
-static int cconn_process_data(struct cconn *io, yajl_struct *yajl,
-                              yajl_handle hand) {
+static int cconn_process_data(struct cconn *io) {
   int ret;
   struct values_tmp *vtmp = calloc(1, sizeof(*vtmp));
   if (!vtmp) {
@@ -1058,8 +989,7 @@ static int cconn_process_data(struct cconn *io, yajl_struct *yajl,
   vtmp->d = io->d;
   vtmp->latency_index = 0;
   vtmp->index = 0;
-  yajl->handler_arg = vtmp;
-  ret = traverse_json(io->json, io->json_len, hand);
+  ret = traverse_json(io->json, io->json_len, node_handler_fetch_data, vtmp);
   sfree(vtmp);
   return ret;
 }
@@ -1068,73 +998,19 @@ static int cconn_process_data(struct cconn *io, yajl_struct *yajl,
  * Initiate JSON parsing and print error if one occurs
  */
 static int cconn_process_json(struct cconn *io) {
-  if ((io->request_type != ASOK_REQ_DATA) &&
-      (io->request_type != ASOK_REQ_SCHEMA)) {
-    return -EDOM;
-  }
-
-  int result = 1;
-  yajl_handle hand;
-  yajl_status status;
-
-  hand = yajl_alloc(&callbacks,
-#if HAVE_YAJL_V2
-                    /* alloc funcs = */ NULL,
-#else
-                    /* alloc funcs = */ NULL, NULL,
-#endif
-                    /* context = */ (void *)(&io->yajl));
-
-  if (!hand) {
-    ERROR("ceph plugin: yajl_alloc failed.");
-    return ENOMEM;
-  }
-
-  io->yajl.depth = 0;
-
   switch (io->request_type) {
   case ASOK_REQ_DATA:
-    io->yajl.handler = node_handler_fetch_data;
-    result = cconn_process_data(io, &io->yajl, hand);
-    break;
+    return cconn_process_data(io);
   case ASOK_REQ_SCHEMA:
     // init daemon specific variables
     io->d->ds_num = 0;
     io->d->last_idx = 0;
     io->d->last_poll_data = NULL;
-    io->yajl.handler = node_handler_define_schema;
-    io->yajl.handler_arg = io->d;
-    result = traverse_json(io->json, io->json_len, hand);
-    break;
+    return traverse_json(io->json, io->json_len, node_handler_define_schema,
+                         io->d);
+  default:
+    return -EDOM;
   }
-
-  if (result) {
-    goto done;
-  }
-
-#if HAVE_YAJL_V2
-  status = yajl_complete_parse(hand);
-#else
-  status = yajl_parse_complete(hand);
-#endif
-
-  if (status != yajl_status_ok) {
-    unsigned char *errmsg =
-        yajl_get_error(hand, /* verbose = */ 0,
-                       /* jsonText = */ NULL, /* jsonTextLen = */ 0);
-    ERROR("ceph plugin: yajl_parse_complete failed: %s", (char *)errmsg);
-    yajl_free_error(hand, errmsg);
-    result = 1;
-  }
-
-done:
-  yajl_free(hand);
-  /* An aborted parse leaves keys behind. */
-  for (size_t i = 0; i < io->yajl.depth; i++)
-    sfree(io->yajl.stack[i]);
-  sfree(io->yajl.key);
-  io->yajl.depth = 0;
-  return result;
 }
 
 static int cconn_validate_revents(struct cconn *io, int revents) {

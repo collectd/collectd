@@ -27,19 +27,15 @@
 #include "plugin.h"
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
+#include "utils/json/json_writer.h"
 #include "utils_cache.h"
 #include "utils_time.h"
 
 #include <math.h>
-#include <yajl/yajl_gen.h>
-#include <yajl/yajl_parse.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
 
 struct sd_output_s {
   sd_resource_t *res;
-  yajl_gen gen;
+  json_writer_t *gen;
   c_avl_tree_t *staged;
   c_avl_tree_t *metric_descriptors;
 };
@@ -57,17 +53,7 @@ struct sd_resource_s {
   size_t labels_num;
 };
 
-static int json_string(yajl_gen gen, char const *s) /* {{{ */
-{
-  yajl_gen_status status =
-      yajl_gen_string(gen, (unsigned char const *)s, strlen(s));
-  if (status != yajl_gen_status_ok)
-    return (int)status;
-
-  return 0;
-} /* }}} int json_string */
-
-static int json_time(yajl_gen gen, cdtime_t t) {
+static int json_time(json_writer_t *gen, cdtime_t t) {
   char buffer[64];
 
   size_t status = rfc3339(buffer, sizeof(buffer), t);
@@ -75,7 +61,7 @@ static int json_time(yajl_gen gen, cdtime_t t) {
     return status;
   }
 
-  return json_string(gen, buffer);
+  return json_writer_string(gen, buffer);
 } /* }}} int json_time */
 
 /* MonitoredResource
@@ -89,30 +75,31 @@ static int json_time(yajl_gen gen, cdtime_t t) {
  *   }
  * }
  */
-static int format_gcm_resource(yajl_gen gen, sd_resource_t *res) /* {{{ */
+static int format_gcm_resource(json_writer_t *gen, sd_resource_t *res) /* {{{ */
 {
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  int status = json_string(gen, "type") || json_string(gen, res->type);
+  int status =
+      json_writer_string(gen, "type") || json_writer_string(gen, res->type);
   if (status != 0)
     return status;
 
   if (res->labels_num != 0) {
-    status = json_string(gen, "labels");
+    status = json_writer_string(gen, "labels");
     if (status != 0)
       return status;
 
-    yajl_gen_map_open(gen);
+    json_writer_object_open(gen);
     for (size_t i = 0; i < res->labels_num; i++) {
-      status = json_string(gen, res->labels[i].key) ||
-               json_string(gen, res->labels[i].value);
+      status = json_writer_string(gen, res->labels[i].key) ||
+               json_writer_string(gen, res->labels[i].value);
       if (status != 0)
         return status;
     }
-    yajl_gen_map_close(gen);
+    json_writer_object_close(gen);
   }
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_gcm_resource */
 
@@ -124,23 +111,20 @@ static int format_gcm_resource(yajl_gen gen, sd_resource_t *res) /* {{{ */
  *   "doubleValue": number,
  * }
  */
-static int format_typed_value(yajl_gen gen, int ds_type, value_t v,
+static int format_typed_value(json_writer_t *gen, int ds_type, value_t v,
                               int64_t start_value) {
   char integer[32];
 
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
   switch (ds_type) {
   case DS_TYPE_GAUGE: {
-    int status = json_string(gen, "doubleValue");
+    int status = json_writer_string(gen, "doubleValue") ||
+                 json_writer_double(gen, (double)v.gauge);
     if (status != 0)
       return status;
 
-    status = (int)yajl_gen_double(gen, (double)v.gauge);
-    if (status != yajl_gen_status_ok)
-      return status;
-
-    yajl_gen_map_close(gen);
+    json_writer_object_close(gen);
     return 0;
   }
   case DS_TYPE_DERIVE: {
@@ -163,12 +147,13 @@ static int format_typed_value(yajl_gen gen, int ds_type, value_t v,
   }
   }
 
-  int status = json_string(gen, "int64Value") || json_string(gen, integer);
+  int status =
+      json_writer_string(gen, "int64Value") || json_writer_string(gen, integer);
   if (status != 0) {
     return status;
   }
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_typed_value */
 
@@ -179,14 +164,14 @@ static int format_typed_value(yajl_gen gen, int ds_type, value_t v,
  *   "GAUGE"
  * )
  */
-static int format_metric_kind(yajl_gen gen, int ds_type) {
+static int format_metric_kind(json_writer_t *gen, int ds_type) {
   switch (ds_type) {
   case DS_TYPE_GAUGE:
   case DS_TYPE_ABSOLUTE:
-    return json_string(gen, "GAUGE");
+    return json_writer_string(gen, "GAUGE");
   case DS_TYPE_COUNTER:
   case DS_TYPE_DERIVE:
-    return json_string(gen, "CUMULATIVE");
+    return json_writer_string(gen, "CUMULATIVE");
   default:
     ERROR("format_metric_kind: unknown value type %d.", ds_type);
     return EINVAL;
@@ -200,8 +185,9 @@ static int format_metric_kind(yajl_gen gen, int ds_type) {
  *   "INT64"
  * )
  */
-static int format_value_type(yajl_gen gen, int ds_type) {
-  return json_string(gen, (ds_type == DS_TYPE_GAUGE) ? "DOUBLE" : "INT64");
+static int format_value_type(json_writer_t *gen, int ds_type) {
+  return json_writer_string(gen,
+                            (ds_type == DS_TYPE_GAUGE) ? "DOUBLE" : "INT64");
 }
 
 static int metric_type(char *buffer, size_t buffer_size, data_set_t const *ds,
@@ -233,13 +219,13 @@ static int metric_type(char *buffer, size_t buffer_size, data_set_t const *ds,
 /* The metric type, including its DNS name prefix. The type is not URL-encoded.
  * All user-defined custom metric types have the DNS name custom.googleapis.com.
  * Metric types should use a natural hierarchical grouping. */
-static int format_metric_type(yajl_gen gen, data_set_t const *ds,
+static int format_metric_type(json_writer_t *gen, data_set_t const *ds,
                               value_list_t const *vl, int ds_index) {
   /* {{{ */
   char buffer[4 * DATA_MAX_NAME_LEN];
   metric_type(buffer, sizeof(buffer), ds, vl, ds_index);
 
-  return json_string(gen, buffer);
+  return json_writer_string(gen, buffer);
 } /* }}} int format_metric_type */
 
 /* TimeInterval
@@ -249,22 +235,23 @@ static int format_metric_type(yajl_gen gen, data_set_t const *ds,
  *   "startTime": string,
  * }
  */
-static int format_time_interval(yajl_gen gen, int ds_type,
+static int format_time_interval(json_writer_t *gen, int ds_type,
                                 value_list_t const *vl, cdtime_t start_time) {
   /* {{{ */
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  int status = json_string(gen, "endTime") || json_time(gen, vl->time);
+  int status = json_writer_string(gen, "endTime") || json_time(gen, vl->time);
   if (status != 0)
     return status;
 
   if ((ds_type == DS_TYPE_DERIVE) || (ds_type == DS_TYPE_COUNTER)) {
-    int status = json_string(gen, "startTime") || json_time(gen, start_time);
+    int status =
+        json_writer_string(gen, "startTime") || json_time(gen, start_time);
     if (status != 0)
       return status;
   }
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_time_interval */
 
@@ -318,23 +305,23 @@ static int read_cumulative_state(data_set_t const *ds, value_list_t const *vl,
  *   },
  * }
  */
-static int format_point(yajl_gen gen, data_set_t const *ds,
+static int format_point(json_writer_t *gen, data_set_t const *ds,
                         value_list_t const *vl, int ds_index,
                         cdtime_t start_time, int64_t start_value) {
   /* {{{ */
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
   int ds_type = ds->ds[ds_index].type;
 
   int status =
-      json_string(gen, "interval") ||
+      json_writer_string(gen, "interval") ||
       format_time_interval(gen, ds_type, vl, start_time) ||
-      json_string(gen, "value") ||
+      json_writer_string(gen, "value") ||
       format_typed_value(gen, ds_type, vl->values[ds_index], start_value);
   if (status != 0)
     return status;
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_point */
 
@@ -348,30 +335,31 @@ static int format_point(yajl_gen gen, data_set_t const *ds,
  *   },
  * }
  */
-static int format_metric(yajl_gen gen, data_set_t const *ds,
+static int format_metric(json_writer_t *gen, data_set_t const *ds,
                          value_list_t const *vl, int ds_index) {
   /* {{{ */
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  int status = json_string(gen, "type") ||
+  int status = json_writer_string(gen, "type") ||
                format_metric_type(gen, ds, vl, ds_index) ||
-               json_string(gen, "labels");
+               json_writer_string(gen, "labels");
   if (status != 0) {
     return status;
   }
 
-  yajl_gen_map_open(gen);
-  status = json_string(gen, "host") || json_string(gen, vl->host) ||
-           json_string(gen, "plugin_instance") ||
-           json_string(gen, vl->plugin_instance) ||
-           json_string(gen, "type_instance") ||
-           json_string(gen, vl->type_instance);
+  json_writer_object_open(gen);
+  status = json_writer_string(gen, "host") ||
+           json_writer_string(gen, vl->host) ||
+           json_writer_string(gen, "plugin_instance") ||
+           json_writer_string(gen, vl->plugin_instance) ||
+           json_writer_string(gen, "type_instance") ||
+           json_writer_string(gen, vl->type_instance);
   if (status != 0) {
     return status;
   }
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_metric */
 
@@ -396,7 +384,7 @@ static int format_metric(yajl_gen gen, data_set_t const *ds,
 /* format_time_series formats a TimeSeries object. Returns EAGAIN when a
  * cumulative metric is seen for the first time and cannot be sent to
  * Stackdriver due to lack of state. */
-static int format_time_series(yajl_gen gen, data_set_t const *ds,
+static int format_time_series(json_writer_t *gen, data_set_t const *ds,
                               value_list_t const *vl, int ds_index,
                               sd_resource_t *res) {
   int ds_type = ds->ds[ds_index].type;
@@ -419,24 +407,27 @@ static int format_time_series(yajl_gen gen, data_set_t const *ds,
     }
   }
 
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  status = json_string(gen, "metric") || format_metric(gen, ds, vl, ds_index) ||
-           json_string(gen, "resource") || format_gcm_resource(gen, res) ||
-           json_string(gen, "metricKind") || format_metric_kind(gen, ds_type) ||
-           json_string(gen, "valueType") || format_value_type(gen, ds_type) ||
-           json_string(gen, "points");
+  status = json_writer_string(gen, "metric") ||
+           format_metric(gen, ds, vl, ds_index) ||
+           json_writer_string(gen, "resource") ||
+           format_gcm_resource(gen, res) ||
+           json_writer_string(gen, "metricKind") ||
+           format_metric_kind(gen, ds_type) ||
+           json_writer_string(gen, "valueType") ||
+           format_value_type(gen, ds_type) || json_writer_string(gen, "points");
   if (status != 0)
     return status;
 
-  yajl_gen_array_open(gen);
+  json_writer_array_open(gen);
 
   status = format_point(gen, ds, vl, ds_index, start_time, start_value);
   if (status != 0)
     return status;
 
-  yajl_gen_array_close(gen);
-  yajl_gen_map_close(gen);
+  json_writer_array_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_time_series */
 
@@ -452,21 +443,21 @@ static int format_time_series(yajl_gen gen, data_set_t const *ds,
  */
 static int sd_output_initialize(sd_output_t *out) /* {{{ */
 {
-  yajl_gen_map_open(out->gen);
+  json_writer_object_open(out->gen);
 
-  int status = json_string(out->gen, "timeSeries");
+  int status = json_writer_string(out->gen, "timeSeries");
   if (status != 0) {
     return status;
   }
 
-  yajl_gen_array_open(out->gen);
+  json_writer_array_open(out->gen);
   return 0;
 } /* }}} int sd_output_initialize */
 
 static int sd_output_finalize(sd_output_t *out) /* {{{ */
 {
-  yajl_gen_array_close(out->gen);
-  yajl_gen_map_close(out->gen);
+  json_writer_array_close(out->gen);
+  json_writer_object_close(out->gen);
 
   return 0;
 } /* }}} int sd_output_finalize */
@@ -487,7 +478,7 @@ sd_output_t *sd_output_create(sd_resource_t *res) /* {{{ */
 
   out->res = res;
 
-  out->gen = yajl_gen_alloc(/* funcs = */ NULL);
+  out->gen = json_writer_create();
   if (out->gen == NULL) {
     sd_output_destroy(out);
     return NULL;
@@ -531,10 +522,8 @@ void sd_output_destroy(sd_output_t *out) /* {{{ */
     out->staged = NULL;
   }
 
-  if (out->gen != NULL) {
-    yajl_gen_free(out->gen);
-    out->gen = NULL;
-  }
+  json_writer_destroy(out->gen);
+  out->gen = NULL;
 
   if (out->res != NULL) {
     sd_resource_destroy(out->res);
@@ -586,9 +575,7 @@ int sd_output_add(sd_output_t *out, data_set_t const *ds,
     c_avl_insert(out->staged, strdup(key), NULL);
   }
 
-  size_t json_buffer_size = 0;
-  yajl_gen_get_buf(out->gen, &(unsigned char const *){NULL}, &json_buffer_size);
-  if (json_buffer_size > 65535)
+  if (json_writer_size(out->gen) > 65535)
     return ENOBUFS;
 
   return 0;
@@ -616,14 +603,14 @@ char *sd_output_reset(sd_output_t *out) /* {{{ */
 {
   sd_output_finalize(out);
 
-  unsigned char const *json_buffer = NULL;
-  yajl_gen_get_buf(out->gen, &json_buffer, &(size_t){0});
-  char *ret = strdup((void const *)json_buffer);
+  char const *json = NULL;
+  char *ret = NULL;
+  if (json_writer_get(out->gen, &json) == 0)
+    ret = strdup(json);
 
   sd_output_reset_staged(out);
 
-  yajl_gen_free(out->gen);
-  out->gen = yajl_gen_alloc(/* funcs = */ NULL);
+  json_writer_reset(out->gen);
 
   sd_output_initialize(out);
 
@@ -697,17 +684,18 @@ int sd_resource_add_label(sd_resource_t *res, char const *key,
  *   "description": string,
  * }
  */
-static int format_label_descriptor(yajl_gen gen, char const *key) {
+static int format_label_descriptor(json_writer_t *gen, char const *key) {
   /* {{{ */
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  int status = json_string(gen, "key") || json_string(gen, key) ||
-               json_string(gen, "valueType") || json_string(gen, "STRING");
+  int status = json_writer_string(gen, "key") || json_writer_string(gen, key) ||
+               json_writer_string(gen, "valueType") ||
+               json_writer_string(gen, "STRING");
   if (status != 0) {
     return status;
   }
 
-  yajl_gen_map_close(gen);
+  json_writer_object_close(gen);
   return 0;
 } /* }}} int format_label_descriptor */
 
@@ -732,43 +720,46 @@ int sd_format_metric_descriptor(char *buffer, size_t buffer_size,
                                 data_set_t const *ds, value_list_t const *vl,
                                 int ds_index) {
   /* {{{ */
-  yajl_gen gen = yajl_gen_alloc(/* funcs = */ NULL);
+  json_writer_t *gen = json_writer_create();
   if (gen == NULL) {
     return ENOMEM;
   }
 
   int ds_type = ds->ds[ds_index].type;
 
-  yajl_gen_map_open(gen);
+  json_writer_object_open(gen);
 
-  int status =
-      json_string(gen, "type") || format_metric_type(gen, ds, vl, ds_index) ||
-      json_string(gen, "metricKind") || format_metric_kind(gen, ds_type) ||
-      json_string(gen, "valueType") || format_value_type(gen, ds_type) ||
-      json_string(gen, "labels");
+  int status = json_writer_string(gen, "type") ||
+               format_metric_type(gen, ds, vl, ds_index) ||
+               json_writer_string(gen, "metricKind") ||
+               format_metric_kind(gen, ds_type) ||
+               json_writer_string(gen, "valueType") ||
+               format_value_type(gen, ds_type) ||
+               json_writer_string(gen, "labels");
   if (status != 0) {
-    yajl_gen_free(gen);
+    json_writer_destroy(gen);
     return status;
   }
 
   char const *labels[] = {"host", "plugin_instance", "type_instance"};
-  yajl_gen_array_open(gen);
+  json_writer_array_open(gen);
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(labels); i++) {
     int status = format_label_descriptor(gen, labels[i]);
     if (status != 0) {
-      yajl_gen_free(gen);
+      json_writer_destroy(gen);
       return status;
     }
   }
 
-  yajl_gen_array_close(gen);
-  yajl_gen_map_close(gen);
+  json_writer_array_close(gen);
+  json_writer_object_close(gen);
 
-  unsigned char const *tmp = NULL;
-  yajl_gen_get_buf(gen, &tmp, &(size_t){0});
-  sstrncpy(buffer, (void const *)tmp, buffer_size);
+  char const *json = NULL;
+  status = json_writer_get(gen, &json);
+  if (status == 0)
+    sstrncpy(buffer, json, buffer_size);
 
-  yajl_gen_free(gen);
-  return 0;
+  json_writer_destroy(gen);
+  return status;
 } /* }}} int sd_format_metric_descriptor */

@@ -27,11 +27,11 @@
 #include "utils/common/common.h"
 #include "utils/format_stackdriver/format_stackdriver.h"
 #include "utils/gce/gce.h"
+#include "utils/json/json_parser.h"
 #include "utils/oauth/oauth.h"
 
 #include <curl/curl.h>
 #include <pthread.h>
-#include <yajl/yajl_tree.h>
 
 /*
  * Private variables
@@ -128,36 +128,34 @@ static api_error_t *parse_api_error(char const *body) {
     return NULL;
   }
 
-  char errbuf[1024];
-  yajl_val root = yajl_tree_parse(body, errbuf, sizeof(errbuf));
-  if (root == NULL) {
-    ERROR("write_stackdriver plugin: yajl_tree_parse failed: %s", errbuf);
+  json_object *root = NULL;
+  char errbuf[256];
+  if (json_parser_parse(body, strlen(body), &root, errbuf, sizeof(errbuf)) !=
+      0) {
+    ERROR("write_stackdriver plugin: Parsing the API error failed: %s", errbuf);
     return NULL;
   }
 
   api_error_t *err = calloc(1, sizeof(*err));
   if (err == NULL) {
     ERROR("write_stackdriver plugin: calloc failed");
-    yajl_tree_free(root);
+    json_object_put(root);
     return NULL;
   }
 
-  yajl_val code = yajl_tree_get(root, (char const *[]){"error", "code", NULL},
-                                yajl_t_number);
-  if (YAJL_IS_INTEGER(code)) {
-    err->code = YAJL_GET_INTEGER(code);
-  }
+  int64_t code = 0;
+  if (json_parser_int64(
+          json_parser_find(root, (char const *[]){"error", "code", NULL},
+                           json_type_int),
+          &code) == 0)
+    err->code = (int)code;
 
-  yajl_val message = yajl_tree_get(
-      root, (char const *[]){"error", "message", NULL}, yajl_t_string);
-  if (YAJL_IS_STRING(message)) {
-    char const *m = YAJL_GET_STRING(message);
-    if (m != NULL) {
-      err->message = strdup(m);
-    }
-  }
+  char const *message = json_parser_string(json_parser_find(
+      root, (char const *[]){"error", "message", NULL}, json_type_string));
+  if (message != NULL)
+    err->message = strdup(message);
 
-  yajl_tree_free(root);
+  json_object_put(root);
   return err;
 }
 

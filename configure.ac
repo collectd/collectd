@@ -4715,6 +4715,57 @@ AC_SUBST([BUILD_WITH_LIBPQOS_LDFLAGS])
 AC_SUBST([BUILD_WITH_LIBPQOS_LIBS])
 # }}}
 
+# --with-libjson-c {{{
+AC_ARG_WITH([libjson-c],
+  [AS_HELP_STRING([--with-libjson-c@<:@=PREFIX@:>@], [Path to json-c (0.14 or later).])],
+  [
+    if test "x$withval" != "xno" && test "x$withval" != "xyes"; then
+      LIBJSON_C_CFLAGS="-I$withval/include"
+      LIBJSON_C_LIBS="-L$withval/lib -ljson-c"
+      with_libjson_c="yes"
+    else
+      with_libjson_c="$withval"
+    fi
+  ],
+  [with_libjson_c="yes"]
+)
+
+if test "x$with_libjson_c" = "xyes"; then
+  PKG_CHECK_MODULES([LIBJSON_C], [json-c >= 0.14],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (pkg-config could not find json-c >= 0.14)"]
+  )
+fi
+
+if test "x$with_libjson_c" = "xyes"; then
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  SAVE_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $LIBJSON_C_CFLAGS"
+  LIBS="$LIBJSON_C_LIBS $LIBS"
+
+  # These have been added in version 0.14.
+  AC_LINK_IFELSE(
+    [
+      AC_LANG_PROGRAM(
+        [[
+          #include <json-c/json.h>
+        ]],
+        [[
+          struct json_tokener *tok = json_tokener_new();
+          json_tokener_set_flags(tok, JSON_TOKENER_VALIDATE_UTF8);
+          return (int)json_tokener_get_parse_end(tok);
+        ]]
+      )
+    ],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (json-c 0.14 or later not usable)"]
+  )
+
+  CPPFLAGS="$SAVE_CPPFLAGS"
+  LIBS="$SAVE_LIBS"
+fi
+# }}}
+
 # --with-libjansson {{{
 AC_ARG_WITH([libjansson],
 [AS_HELP_STRING([--with-libjansson@<:@=PREFIX@:>@], [Path to libjansson.])],
@@ -6129,11 +6180,6 @@ if test "x$with_libyajl" = "xyes"; then
     [with_libyajl="no (yajl/yajl_parse.h not found)"]
   )
 
-  AC_CHECK_HEADERS([yajl/yajl_tree.h],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (yajl/yajl_tree.h not found)"]
-  )
-
   AC_CHECK_HEADERS([yajl/yajl_version.h])
 
   CPPFLAGS="$SAVE_CPPFLAGS"
@@ -6148,27 +6194,30 @@ if test "x$with_libyajl" = "xyes"; then
     [with_libyajl="no (Symbol 'yajl_alloc' not found)"]
   )
 
-  AC_CHECK_LIB([yajl], [yajl_tree_parse],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (Symbol 'yajl_tree_parse' not found)"]
-  )
-
   LDFLAGS="$SAVE_LDFLAGS"
 fi
+# }}}
 
-if test "x$with_libyajl" = "xyes"; then
-  BUILD_WITH_LIBYAJL_CPPFLAGS="$with_libyajl_cppflags"
-  BUILD_WITH_LIBYAJL_LDFLAGS="$with_libyajl_ldflags"
-  BUILD_WITH_LIBYAJL_LIBS="-lyajl"
-  AC_DEFINE([HAVE_LIBYAJL], [1], [Define if libyajl is present and usable.])
+# JSON parser {{{
+# json-c is preferred. YAJL is used on systems without json-c 0.14 or later.
+have_json_parser="yes"
+if test "x$with_libjson_c" = "xyes"; then
+  BUILD_WITH_JSON_PARSER_CPPFLAGS="$LIBJSON_C_CFLAGS"
+  BUILD_WITH_JSON_PARSER_LIBS="$LIBJSON_C_LIBS"
+  AC_DEFINE([HAVE_LIBJSON_C], [1], [Define to 1 to parse JSON with json-c.])
+else
+  if test "x$with_libyajl" = "xyes"; then
+    BUILD_WITH_JSON_PARSER_CPPFLAGS="$with_libyajl_cppflags"
+    BUILD_WITH_JSON_PARSER_LIBS="$with_libyajl_ldflags -lyajl"
+  else
+    have_json_parser="no"
+  fi
 fi
 
-AC_SUBST([BUILD_WITH_LIBYAJL_CPPFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LDFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LIBS])
+AC_SUBST([BUILD_WITH_JSON_PARSER_CPPFLAGS])
+AC_SUBST([BUILD_WITH_JSON_PARSER_LIBS])
 
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL], [test "x$with_libyajl" = "xyes"])
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL2], [test "x$with_libyajl$with_libyajl2" = "xyesyes"])
+AM_CONDITIONAL([BUILD_WITH_JSON_PARSER], [test "x$have_json_parser" = "xyes"])
 # }}}
 
 # --with-mic {{{
@@ -6790,7 +6839,7 @@ plugin_ipstats="no"
 plugin_ipvs="no"
 plugin_irq="no"
 plugin_load="no"
-plugin_log_logstash="no"
+plugin_log_logstash="yes"
 plugin_mcelog="no"
 plugin_mdevents="no"
 plugin_memory="no"
@@ -6884,14 +6933,15 @@ if test "x$ac_system" = "xLinux"; then
     plugin_cpusleep="yes"
   fi
 
-  if test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+  if test "x$have_json_parser" = "xyes"; then
     plugin_ovs_events="yes"
     plugin_ovs_stats="yes"
-    plugin_procevent="yes"
+  fi
 
-    if test "x$with_libmnl" = "xyes"; then
-      plugin_connectivity="yes"
-    fi
+  plugin_procevent="yes"
+
+  if test "x$with_libmnl" = "xyes"; then
+    plugin_connectivity="yes"
   fi
 
   if test "x$have_pci_regs_h" = "xyes"; then
@@ -6998,11 +7048,11 @@ if test "x$with_libopenipmipthread" = "xyes"; then
   plugin_ipmi="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libyajl" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$have_json_parser" = "xyes"; then
   plugin_curl_json="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$have_json_parser" = "xyes"; then
   plugin_write_stackdriver="yes"
 fi
 
@@ -7010,7 +7060,7 @@ if test "x$with_libcurl" = "xyes" && test "x$with_libxml2" = "xyes"; then
   plugin_curl_xml="yes"
 fi
 
-if test "x$with_libyajl" = "xyes"; then
+if test "x$have_json_parser" = "xyes"; then
   plugin_ceph="yes"
   plugin_sysevent="yes"
 fi
@@ -7090,10 +7140,6 @@ fi
 
 if test "x$have_getloadavg" = "xyes"; then
   plugin_load="yes"
-fi
-
-if test "x$with_libyajl" = "xyes"; then
-  plugin_log_logstash="yes"
 fi
 
 if test "x$with_libperl" = "xyes" && test "x$c_cv_have_perl_ithreads" = "xyes"; then
@@ -7605,6 +7651,7 @@ AC_MSG_RESULT([    libiokit  . . . . . . $with_libiokit])
 AC_MSG_RESULT([    libiptc . . . . . . . $with_libiptc])
 AC_MSG_RESULT([    libjansson  . . . . . $with_libjansson])
 AC_MSG_RESULT([    libjevents  . . . . . $with_libjevents])
+AC_MSG_RESULT([    libjson-c . . . . . . $with_libjson_c])
 AC_MSG_RESULT([    libjvm  . . . . . . . $with_java])
 AC_MSG_RESULT([    libkstat  . . . . . . $with_kstat])
 AC_MSG_RESULT([    libkvm  . . . . . . . $with_libkvm])

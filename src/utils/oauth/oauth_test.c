@@ -59,6 +59,55 @@ struct {
         NULL,
         0,
     },
+    {
+        " { \"access_token\" : \"a\\/b\\u003d\\n\", \"expires_in\" : 0 }\n",
+        /* status = */ 0,
+        "a/b=\n",
+        0,
+    },
+    {
+        /* nested and unknown fields */
+        "{\"a\":{\"access_token\":\"x\",\"expires_in\":1},\"b\":[1,null,true,"
+        "{}],\"expires_in\":5,\"access_token\":\"token\"}",
+        /* status = */ 0,
+        "token",
+        TIME_T_TO_CDTIME_T_STATIC(5),
+    },
+    {
+        /* fractions are cut off */
+        "{\"access_token\":\"token\",\"expires_in\":59.9}",
+        /* status = */ 0,
+        "token",
+        TIME_T_TO_CDTIME_T_STATIC(59),
+    },
+    {NULL, -1, NULL, 0},
+    {
+        /* expires_in is a string */
+        "{\"access_token\":\"token\",\"expires_in\":\"3600\"}",
+        /* status = */ -1,
+        NULL,
+        0,
+    },
+    {
+        /* access_token is a number */
+        "{\"access_token\":1,\"expires_in\":3600}",
+        /* status = */ -1,
+        NULL,
+        0,
+    },
+    {
+        /* access_token is null */
+        "{\"access_token\":null,\"expires_in\":3600}",
+        /* status = */ -1,
+        NULL,
+        0,
+    },
+    {"[\"access_token\",\"expires_in\"]", -1, NULL, 0},
+    {"null", -1, NULL, 0},
+    {"", -1, NULL, 0},
+    {"access denied", -1, NULL, 0},
+    {"{\"access_token\":\"token\",\"expires_in\":3600", -1, NULL, 0},
+    {"{\"access_token\":\"token\",\"expires_in\":3600}}", -1, NULL, 0},
 };
 
 DEF_TEST(simple) /* {{{ */
@@ -148,10 +197,37 @@ DEF_TEST(oauth_create_google_json) {
   return 0;
 }
 
+DEF_TEST(oauth_create_google_json_invalid) {
+  char const *cases[] = {
+      "",
+      "null",
+      "[]",
+      "{}",
+      "{\"client_email\":\"a\",\"private_key\":\"b\"}",
+      "{\"project_id\":1,\"client_email\":\"a\",\"private_key\":\"b\"}",
+      "{\"project_id\":\"p\",\"private_key\":\"b\"}",
+      "{\"project_id\":\"p\",\"client_email\":null,\"private_key\":\"b\"}",
+      "{\"project_id\":\"p\",\"client_email\":\"a\"}",
+      "{\"project_id\":\"p\",\"client_email\":\"a\",\"private_key\":[]}",
+      "{\"project_id\":\"p\",\"client_email\":\"a\",\"private_key\":\"b\"}",
+      "{\"project_id\":\"p\",\"client_email\":\"a\",\"private_key\":\"b\"",
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    oauth_google_t ret =
+        oauth_create_google_json(cases[i], "https://collectd.org/scope");
+    EXPECT_EQ_PTR(NULL, ret.project_id);
+    EXPECT_EQ_PTR(NULL, ret.oauth);
+  }
+
+  return 0;
+}
+
 int main(int argc, char **argv) /* {{{ */
 {
   RUN_TEST(simple);
   RUN_TEST(oauth_create_google_json);
+  RUN_TEST(oauth_create_google_json_invalid);
 
   END_TEST;
 } /* }}} int main */
