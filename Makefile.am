@@ -1749,6 +1749,16 @@ test_utils_ovs_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 test_utils_ovs_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 test_utils_ovs_LDADD = libplugin_mock.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 check_PROGRAMS += test_utils_ovs
+
+test_plugin_ovs_events_SOURCES = \
+	src/ovs_events_test.c \
+	src/daemon/configfile.c \
+	src/daemon/types_list.c \
+	src/testing.h
+test_plugin_ovs_events_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_ovs_events_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_ovs_events_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_ovs_events
 endif
 
 if BUILD_PLUGIN_OVS_STATS
@@ -1760,6 +1770,16 @@ ovs_stats_la_SOURCES = \
 ovs_stats_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 ovs_stats_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 ovs_stats_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+
+test_plugin_ovs_stats_SOURCES = \
+	src/ovs_stats_test.c \
+	src/daemon/configfile.c \
+	src/daemon/types_list.c \
+	src/testing.h
+test_plugin_ovs_stats_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_ovs_stats_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_ovs_stats_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_ovs_stats
 endif
 
 if BUILD_PLUGIN_PCIE_ERRORS
@@ -2455,6 +2475,17 @@ write_stackdriver_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 write_stackdriver_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
 write_stackdriver_la_LIBADD = libformat_stackdriver.la libgce.la liboauth.la \
                      $(BUILD_WITH_LIBCURL_LIBS)
+
+test_plugin_write_stackdriver_SOURCES = \
+	src/write_stackdriver_test.c \
+	src/daemon/configfile.c \
+	src/daemon/types_list.c \
+	src/testing.h
+test_plugin_write_stackdriver_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+test_plugin_write_stackdriver_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_write_stackdriver_LDADD = libformat_stackdriver.la libgce.la liboauth.la \
+	libplugin_mock.la liboconfig.la $(BUILD_WITH_LIBCURL_LIBS)
+check_PROGRAMS += test_plugin_write_stackdriver
 endif
 
 if BUILD_PLUGIN_WRITE_SYSLOG

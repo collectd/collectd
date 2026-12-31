@@ -27,6 +27,13 @@ static CURLcode test_curl_easy_setopt(CURL *curl, CURLoption option, ...);
 #define curl_easy_perform test_curl_easy_perform
 #define curl_easy_setopt test_curl_easy_setopt
 
+#include "collectd.h"
+
+#include "plugin.h"
+
+static data_set_t const *test_get_ds(char const *name);
+#define plugin_get_ds test_get_ds
+
 #include "curl_json.c"
 
 #include "testing.h"
@@ -36,6 +43,7 @@ typedef struct {
   const char *perform_error;
   const char *response_body;
   long response_code;
+  size_t chunk_size;
 } test_curl_spec_t;
 
 typedef struct {
@@ -47,6 +55,7 @@ typedef struct {
   const char *perform_error;
   const char *response_body;
   long response_code;
+  size_t chunk_size;
 
   char *url;
   char *effective_url;
@@ -154,47 +163,6 @@ static int test_read(cj_t *db) {
   return cj_read(&ud);
 }
 
-static cj_t *test_parse_setup(char const *json, char const *key_path) {
-  cj_t *db = calloc(1, sizeof(*db));
-  yajl_status status;
-
-  assert(db != NULL);
-
-  db->yajl = yajl_alloc(&ycallbacks,
-#if HAVE_YAJL_V2
-                        /* alloc funcs = */ NULL,
-#else
-                        /* alloc funcs = */ NULL, NULL,
-#endif
-                        /* context = */ (void *)db);
-  assert(db->yajl != NULL);
-
-  cj_key_t *key = calloc(1, sizeof(*key));
-  assert(key != NULL);
-  key->path = strdup(key_path);
-  key->type = strdup("MAGIC");
-  assert(key->path != NULL);
-  assert(key->type != NULL);
-  assert(cj_append_key(db, key) == 0);
-
-  cj_tree_entry_t root = {0};
-  root.type = TREE;
-  root.tree = db->tree;
-  db->state[0].entry = &root;
-
-  assert(cj_curl_callback((void *)json, 1, strlen(json), db) == strlen(json));
-#if HAVE_YAJL_V2
-  status = yajl_complete_parse(db->yajl);
-#else
-  status = yajl_parse_complete(db->yajl);
-#endif
-  assert(status == yajl_status_ok);
-
-  db->state[0].entry = NULL;
-
-  return db;
-}
-
 static cj_t *test_read_setup(char const *key_path) {
   cj_t *db = calloc(1, sizeof(*db));
   cj_key_t *key = calloc(1, sizeof(*key));
@@ -223,14 +191,20 @@ static void test_teardown(cj_t *db) {
   if (db == NULL)
     return;
 
-  if (db->yajl != NULL) {
-    yajl_free(db->yajl);
-    db->yajl = NULL;
-  }
-
   test_values_reset();
   cj_free(db);
   test_curl_reset();
+}
+
+/* Read a JSON document, which the server sends in chunks of the given size. */
+static cj_t *test_parse_setup(char const *json, char const *key_path,
+                              size_t chunk_size) {
+  test_curl.specs[0] = (test_curl_spec_t){
+      .response_body = json,
+      .chunk_size = chunk_size,
+  };
+  test_curl.specs_num = 1;
+  return test_read_setup(key_path);
 }
 
 static CURL *test_curl_easy_init(void) {
@@ -257,6 +231,7 @@ static CURL *test_curl_easy_init(void) {
     handle->perform_result = spec->perform_result;
     handle->perform_error = spec->perform_error;
     handle->response_body = spec->response_body;
+    handle->chunk_size = spec->chunk_size;
     if (spec->response_code != 0)
       handle->response_code = spec->response_code;
   }
@@ -348,11 +323,23 @@ static CURLcode test_curl_easy_perform(CURL *curl) {
   }
 
   if ((handle->write_function != NULL) && (handle->response_body != NULL)) {
-    size_t len = strlen(handle->response_body);
-    size_t written = handle->write_function((void *)handle->response_body, 1,
-                                            len, handle->write_data);
-    if (written != len)
-      return CURLE_WRITE_ERROR;
+    size_t remaining = strlen(handle->response_body);
+    char const *ptr = handle->response_body;
+    while (remaining > 0) {
+      size_t len = remaining;
+      if ((handle->chunk_size != 0) && (len > handle->chunk_size))
+        len = handle->chunk_size;
+
+      size_t written =
+          handle->write_function((void *)ptr, 1, len, handle->write_data);
+      if (written != len) {
+        ssnprintf(handle->error_buffer, CURL_ERROR_SIZE,
+                  "mock write callback failure");
+        return CURLE_WRITE_ERROR;
+      }
+      ptr += len;
+      remaining -= len;
+    }
   }
 
   return CURLE_OK;
@@ -440,7 +427,8 @@ DEF_TEST(parse) {
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
     test_prepare();
 
-    cj_t *db = test_parse_setup(cases[i].json, cases[i].key_path);
+    cj_t *db = test_parse_setup(cases[i].json, cases[i].key_path, 0);
+    CHECK_ZERO(test_read(db));
     EXPECT_EQ_INT(cases[i].want, test_metric(cases[i].key_path));
 
     test_teardown(db);
@@ -682,6 +670,226 @@ DEF_TEST(init_value_list) {
   return 0;
 }
 
+/* Types used by the tests. "MAGIC" is a derive. */
+static data_set_t const *test_get_ds(char const *name) {
+  static data_source_t derive = {"value", DS_TYPE_DERIVE, 0.0, NAN};
+  static data_source_t gauge = {"value", DS_TYPE_GAUGE, 0.0, NAN};
+  static data_source_t counter = {"value", DS_TYPE_COUNTER, 0.0, NAN};
+  static data_set_t const sets[] = {
+      {"MAGIC", 1, &derive},
+      {"gauge", 1, &gauge},
+      {"counter", 1, &counter},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(sets); i++) {
+    if (strcmp(sets[i].type, name) == 0)
+      return sets + i;
+  }
+  return NULL;
+}
+
+DEF_TEST(values) {
+  struct {
+    char const *json;
+    char const *type;
+    char const *want; // NULL if no value is submitted
+  } cases[] = {
+      {"42", "MAGIC", "42"},
+      {"0", "MAGIC", "0"},
+      {"-17", "MAGIC", "-17"},
+      {"9223372036854775807", "MAGIC", "9223372036854775807"},
+      {"-9223372036854775808", "MAGIC", "-9223372036854775808"},
+      {"18446744073709551615", "counter", "18446744073709551615"},
+      {"9223372036854775808", "counter", "9223372036854775808"},
+      {"42", "gauge", "42"},
+      {"-1", "gauge", "-1"},
+      {"1.5", "gauge", "1.5"},
+      {"0.1", "gauge", "0.10000000000000001"},
+      {"-0.25", "gauge", "-0.25"},
+      {"1e3", "gauge", "1000"},
+      {"2.5E-1", "gauge", "0.25"},
+      {"123456789.123456789", "gauge", "123456789.12345679"},
+      {"9007199254740993", "gauge", "9007199254740992"},
+      {"1.7976931348623157e308", "gauge", "1.7976931348623157e+308"},
+      /* only the integer part of a fraction is used */
+      {"1.5", "MAGIC", "1"},
+      /* values which are not numbers */
+      {"true", "gauge", "1"},
+      {"false", "gauge", "0"},
+      {"true", "MAGIC", "1"},
+      {"null", "gauge", NULL},
+      {"null", "MAGIC", NULL},
+      {"\"42\"", "MAGIC", "42"},
+      {"\" 1.5 \"", "gauge", "1.5"},
+      {"\"\\u0034\\u0032\"", "MAGIC", "42"},
+      {"\"text\"", "gauge", NULL},
+      {"\"\"", "gauge", NULL},
+      {"{}", "gauge", NULL},
+      {"[]", "gauge", NULL},
+      {"{\"a\":1}", "gauge", NULL},
+      {"[1]", "gauge", NULL},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s as %s\n", i, cases[i].json, cases[i].type);
+    test_prepare();
+
+    char *json = ssnprintf_alloc("{\"value\":%s}", cases[i].json);
+    CHECK_NOT_NULL(json);
+    cj_t *db = test_parse_setup(json, "value", 0);
+
+    void *entry = NULL;
+    CHECK_ZERO(c_avl_get(db->tree, "value", &entry));
+    cj_key_t *key = ((cj_tree_entry_t *)entry)->key;
+    sfree(key->type);
+    key->type = strdup(cases[i].type);
+
+    CHECK_ZERO(test_read(db));
+
+    value_t *value = NULL;
+    c_avl_get(submitted_values, "value", (void *)&value);
+    char got[64] = "";
+    if (value != NULL) {
+      switch (test_get_ds(cases[i].type)->ds[0].type) {
+      case DS_TYPE_GAUGE:
+        ssnprintf(got, sizeof(got), "%.17g", value->gauge);
+        break;
+      case DS_TYPE_COUNTER:
+        ssnprintf(got, sizeof(got), "%" PRIu64, (uint64_t)value->counter);
+        break;
+      default:
+        ssnprintf(got, sizeof(got), "%" PRIi64, value->derive);
+      }
+    }
+    EXPECT_EQ_STR((cases[i].want != NULL) ? cases[i].want : "", got);
+
+    test_teardown(db);
+    free(json);
+  }
+
+  return 0;
+}
+
+/* The result does not depend on how the reply is split into chunks. */
+DEF_TEST(chunks) {
+  char const *json =
+      "\r\n{ \"a\\u00e4\\n\" : [ true , null, { \"b\" : -12345 } ], \"\xf0\x9f"
+      "\x98\x80\":\"\xc3\xa4\\ud83d\\ude00\", \"c\": false }\n ";
+
+  for (size_t chunk_size = 1; chunk_size <= strlen(json); chunk_size++) {
+    test_prepare();
+    cj_t *db = test_parse_setup(json, "a\xc3\xa4\n/2/b", chunk_size);
+    CHECK_ZERO(test_read(db));
+    EXPECT_EQ_INT(-12345, test_metric("a\xc3\xa4\n/2/b"));
+    test_teardown(db);
+  }
+
+  return 0;
+}
+
+/* Documents without any metric are fine. */
+DEF_TEST(no_metrics) {
+  char const *cases[] = {
+      "{}",   "[]",           "null",
+      "true", "\"value\"",    "42",
+      "42 ",  " {\"a\":1}\n", "{\"values\":1,\"valu\":2,\"\":3}",
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    for (size_t chunk_size = 0; chunk_size < 2; chunk_size++) {
+      printf("## Case %zu: %s\n", i, cases[i]);
+      test_prepare();
+      cj_t *db = test_parse_setup(cases[i], "value", chunk_size);
+      CHECK_ZERO(test_read(db));
+      EXPECT_EQ_INT(0, c_avl_size(submitted_values));
+      test_teardown(db);
+    }
+  }
+
+  return 0;
+}
+
+DEF_TEST(invalid) {
+  char const *cases[] = {
+      "",
+      " ",
+      "text",
+      "<html></html>",
+      "{",
+      "{\"value\"",
+      "{\"value\":",
+      "{\"value\":1",
+      "{\"value\":1,",
+      "{\"value\" 1}",
+      "{\"value\":1 \"a\":2}",
+      "{1:2}",
+      "[1 2]",
+      "[1}",
+      "{\"value\":1}}",
+      "{\"value\":1} {}",
+      "{\"value\":1} x",
+      "{\"value\":x}",
+      "{\"value\":\"\\x\"}",
+      "{\"value\":\"\\u12\"}",
+      "{\"value\":\"\xff\"}",
+      "{\"value\":\"\xc3\"}",
+      "{\"value\":-}",
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    for (size_t chunk_size = 0; chunk_size < 2; chunk_size++) {
+      printf("## Case %zu: %s\n", i, cases[i]);
+      test_prepare();
+      cj_t *db = test_parse_setup(cases[i], "value", chunk_size);
+      EXPECT_EQ_INT(-1, test_read(db));
+      test_teardown(db);
+    }
+  }
+
+  return 0;
+}
+
+/* A failed read does not affect the next one. */
+DEF_TEST(read_after_failure) {
+  test_prepare();
+  cj_t *db = test_parse_setup("{\"a\":[{\"value\":", "value", 0);
+  EXPECT_EQ_INT(-1, test_read(db));
+
+  test_handle_at(0)->response_body = "{\"value\":42}";
+  CHECK_ZERO(test_read(db));
+  EXPECT_EQ_INT(42, test_metric("value"));
+
+  test_teardown(db);
+  return 0;
+}
+
+DEF_TEST(depth) {
+  struct {
+    size_t depth;
+    int want;
+  } cases[] = {{1, 0},
+               {100, 0},
+               {YAJL_MAX_DEPTH - 1, 0},
+               {YAJL_MAX_DEPTH, -1},
+               {100000, -1}};
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char *json = malloc(2 * cases[i].depth + 1);
+    CHECK_NOT_NULL(json);
+    memset(json, '[', cases[i].depth);
+    memset(json + cases[i].depth, ']', cases[i].depth);
+    json[2 * cases[i].depth] = '\0';
+
+    test_prepare();
+    cj_t *db = test_parse_setup(json, "value", 0);
+    EXPECT_EQ_INT(cases[i].want, test_read(db));
+    test_teardown(db);
+    free(json);
+  }
+
+  return 0;
+}
+
 /* test_repeat returns a string consisting of "n" times "c", followed by
  * "suffix". The caller must free the returned string. */
 static char *test_repeat(char c, size_t n, char const *suffix) {
@@ -718,7 +926,8 @@ DEF_TEST(long_tokens) {
     CHECK_NOT_NULL(json);
 
     test_prepare();
-    cj_t *db = test_parse_setup(json, key);
+    cj_t *db = test_parse_setup(json, key, 0);
+    CHECK_ZERO(test_read(db));
     EXPECT_EQ_INT(cases[i].want, test_metric(key));
 
     test_teardown(db);
@@ -736,7 +945,8 @@ DEF_TEST(long_tokens) {
   free(token);
 
   test_prepare();
-  cj_t *db = test_parse_setup(json, "foo");
+  cj_t *db = test_parse_setup(json, "foo", CURL_MAX_WRITE_SIZE);
+  CHECK_ZERO(test_read(db));
   EXPECT_EQ_INT(42, test_metric("foo"));
 
   test_teardown(db);
@@ -748,6 +958,12 @@ int main(void) {
   cj_submit = test_submit;
 
   RUN_TEST(parse);
+  RUN_TEST(values);
+  RUN_TEST(chunks);
+  RUN_TEST(no_metrics);
+  RUN_TEST(invalid);
+  RUN_TEST(read_after_failure);
+  RUN_TEST(depth);
   RUN_TEST(recreate_after_resolve_failure);
   RUN_TEST(recreate_after_proxy_resolve_failure);
   RUN_TEST(non_resolution_failure_keeps_handle);

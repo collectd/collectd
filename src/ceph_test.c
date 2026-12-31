@@ -19,7 +19,16 @@
  *   Florian octo Forster <octo at collectd.org>
  **/
 
-#include "ceph.c" /* sic */
+#include "collectd.h"
+
+#include "plugin.h"
+
+/* Record the values sent by the plugin. */
+static int test_dispatch_values(value_list_t const *vl);
+#define plugin_dispatch_values test_dispatch_values
+
+#undef _DEFAULT_SOURCE /* defined again by ceph.c */
+#include "ceph.c"      /* sic */
 #include "testing.h"
 
 struct case_s {
@@ -68,6 +77,30 @@ static int test_handler(void *user, char const *val, char const *key) {
 
   OK1(ok, status);
   return ok ? 0 : -1;
+}
+
+/* Pass the numbers in a JSON document to test_handler. */
+static int test_traverse(char const *json, size_t json_len, test_t *t) {
+  yajl_struct ctx = {test_handler, t};
+
+#if HAVE_YAJL_V2
+  yajl_handle hndl = yajl_alloc(&callbacks, NULL, &ctx);
+#else
+  yajl_handle hndl = yajl_alloc(&callbacks, NULL, NULL, &ctx);
+#endif
+  int status =
+      traverse_json((const unsigned char *)json, (uint32_t)json_len, hndl);
+#if HAVE_YAJL_V2
+  if (status == 0)
+    status = yajl_complete_parse(hndl);
+#else
+  if (status == 0)
+    status = yajl_parse_complete(hndl);
+#endif
+
+  yajl_free(hndl);
+  sfree(ctx.key);
+  return status;
 }
 
 DEF_TEST(traverse_json) {
@@ -129,22 +162,7 @@ DEF_TEST(traverse_json) {
   };
   test_t t = {cases, STATIC_ARRAY_SIZE(cases)};
 
-  yajl_struct ctx = {test_handler, &t};
-
-  yajl_handle hndl;
-#if HAVE_YAJL_V2
-  hndl = yajl_alloc(&callbacks, NULL, &ctx);
-  CHECK_ZERO(
-      traverse_json((const unsigned char *)json, (uint32_t)strlen(json), hndl));
-  CHECK_ZERO(yajl_complete_parse(hndl));
-#else
-  hndl = yajl_alloc(&callbacks, NULL, NULL, &ctx);
-  CHECK_ZERO(
-      traverse_json((const unsigned char *)json, (uint32_t)strlen(json), hndl));
-  CHECK_ZERO(yajl_parse_complete(hndl));
-#endif
-
-  yajl_free(hndl);
+  CHECK_ZERO(test_traverse(json, strlen(json), &t));
   return 0;
 }
 
@@ -189,19 +207,7 @@ DEF_TEST(traverse_json_long_number) {
   json[len++] = '}';
 
   test_t t = {NULL, 0};
-  yajl_struct ctx = {test_handler, &t};
-
-  yajl_handle hndl;
-#if HAVE_YAJL_V2
-  hndl = yajl_alloc(&callbacks, NULL, &ctx);
-#else
-  hndl = yajl_alloc(&callbacks, NULL, NULL, &ctx);
-#endif
-  EXPECT_EQ_INT(
-      1, traverse_json((const unsigned char *)json, (uint32_t)len, hndl));
-
-  yajl_free(hndl);
-  sfree(ctx.key);
+  EXPECT_EQ_INT(1, test_traverse(json, len, &t));
   return 0;
 }
 
@@ -221,11 +227,119 @@ DEF_TEST(last_avg_unknown_counter) {
   return 0;
 }
 
+static char test_output[2048];
+
+static int test_dispatch_values(value_list_t const *vl) {
+  size_t len = strlen(test_output);
+  if (strcmp("ceph_rate", vl->type) == 0)
+    snprintf(test_output + len, sizeof(test_output) - len,
+             "%s/%s-%s=%" PRIi64 "\n", vl->plugin_instance, vl->type,
+             vl->type_instance, vl->values[0].derive);
+  else
+    snprintf(test_output + len, sizeof(test_output) - len,
+             "%s/%s-%s=" GAUGE_FORMAT "\n", vl->plugin_instance, vl->type,
+             vl->type_instance, vl->values[0].gauge);
+  return 0;
+}
+
+/* Process the reply to a request. */
+static int test_reply(struct ceph_daemon *d, uint32_t request_type,
+                      char const *json) {
+  struct cconn io = {
+      .d = d,
+      .request_type = request_type,
+      .json = (void *)json,
+      .json_len = (uint32_t)strlen(json),
+  };
+  test_output[0] = '\0';
+  return cconn_process_json(&io);
+}
+
+#define COUNTER(name, type)                                                    \
+  "\"" name "\":{\"type\":" type ",\"description\":\"d \\\"" name "\\\"\","    \
+  "\"nick\":\"\"}"
+
+DEF_TEST(schema_and_data) {
+  char const *schema = "{\"osd\":{" COUNTER("op", "10") "," COUNTER(
+      "op_latency",
+      "5") ","
+           "" COUNTER("numpg", "2") "},\"filestore\":{"
+                                    "" COUNTER("journal_wr_bytes",
+                                               "5") "," COUNTER("queue:len+",
+                                                                "2") "}}";
+
+  struct {
+    char const *data;
+    int want_status;
+    char const *want;
+  } cases[] = {
+      {"{\"osd\":{\"op\":7,\"op_latency\":{\"avgcount\":2,\"sum\":3.0,"
+       "\"avgtime\":1.5},\"numpg\":42},\"filestore\":{\"journal_wr_bytes\":{"
+       "\"avgcount\":3,\"sum\":4096},\"queue:len+\":1}}",
+       0,
+       "osd.0/ceph_rate-Osd.op=7\n"
+       "osd.0/ceph_latency-Osd.opLatency=nan\n"
+       "osd.0/ceph_bytes-Osd.numpg=42\n"
+       "osd.0/ceph_rate-Filestore.journalWrBytes=4096\n"
+       "osd.0/ceph_bytes-Filestore.queueLenPlus=1\n"},
+      /* The latency is the difference to the last reply. */
+      {"{\"osd\":{\"op\":18446744073709551615,\"op_latency\":{\"avgcount\":4,"
+       "\"sum\":4.0,\"avgtime\":1},\"numpg\":1.5e1}}",
+       0,
+       "osd.0/ceph_rate-Osd.op=-1\n"
+       "osd.0/ceph_latency-Osd.opLatency=0.5\n"
+       "osd.0/ceph_bytes-Osd.numpg=15\n"},
+      /* another order, and white space */
+      {"\n{ \"osd\" : { \"numpg\" : -0.25 ,\t\"op\" : 9 } }\n", 0,
+       "osd.0/ceph_bytes-Osd.numpg=-0.25\n"
+       "osd.0/ceph_rate-Osd.op=9\n"},
+      /* only numbers are used */
+      {"{\"osd\":{\"op\":\"7\",\"numpg\":null,\"x\":true,\"y\":[],\"z\":{}}}",
+       0, ""},
+      {"{}", 0, ""},
+      /* Unknown counters abort processing. */
+      {"{\"osd\":{\"op\":1,\"new\":2,\"numpg\":3}}", 1,
+       "osd.0/ceph_rate-Osd.op=1\n"},
+      /* invalid replies */
+      {"", 1, ""},
+      {"error", 1, ""},
+      {"{\"osd\":", 1, ""},
+      {"{\"osd\":{}}}", 1, ""},
+  };
+
+  struct ceph_daemon *d = calloc(1, sizeof(*d));
+  CHECK_NOT_NULL(d);
+  sstrncpy(d->name, "osd.0", sizeof(d->name));
+
+  CHECK_ZERO(test_reply(d, ASOK_REQ_SCHEMA, schema));
+  EXPECT_EQ_INT(5, d->ds_num);
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    EXPECT_EQ_INT(cases[i].want_status,
+                  test_reply(d, ASOK_REQ_DATA, cases[i].data) != 0);
+    EXPECT_EQ_STR(cases[i].want, test_output);
+  }
+
+  long_run_latency_avg = 1;
+  CHECK_ZERO(test_reply(d, ASOK_REQ_DATA, cases[0].data));
+  EXPECT_EQ_STR("osd.0/ceph_rate-Osd.op=7\n"
+                "osd.0/ceph_latency-Osd.opLatency=1.5\n"
+                "osd.0/ceph_bytes-Osd.numpg=42\n"
+                "osd.0/ceph_rate-Filestore.journalWrBytes=4096\n"
+                "osd.0/ceph_bytes-Filestore.queueLenPlus=1\n",
+                test_output);
+  long_run_latency_avg = 0;
+
+  ceph_daemon_free(d);
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(traverse_json);
   RUN_TEST(parse_keys);
   RUN_TEST(traverse_json_long_number);
   RUN_TEST(last_avg_unknown_counter);
+  RUN_TEST(schema_and_data);
 
   END_TEST;
 }
