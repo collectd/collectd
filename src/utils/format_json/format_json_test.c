@@ -330,7 +330,7 @@ DEF_TEST(open_telemetry) {
       "\"description\":\"Example counter "
       "metric\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"metric."
       "label\",\"value\":{\"stringValue\":\"bar\"}}],\"timeUnixNano\":0,"
-      "\"asInt\":31337}],\"aggregationTemporality\":\"2\",\"isMonotonic\":true}"
+      "\"asInt\":31337}],\"aggregationTemporality\":2,\"isMonotonic\":true}"
       "},{\"name\":\"unit.tests\",\"unit\":\"1\",\"description\":\"Example "
       "gauge "
       "metric\",\"gauge\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"metric."
@@ -345,6 +345,118 @@ DEF_TEST(open_telemetry) {
   metric_family_metric_reset(fams[0]);
   metric_family_metric_reset(fams[1]);
 
+  return 0;
+}
+
+DEF_TEST(open_telemetry_values) {
+  struct {
+    metric_type_t type;
+    value_t value;
+    char const *want;
+  } cases[] = {
+      {
+          .type = METRIC_TYPE_GAUGE,
+          .value.gauge = 1.5,
+          .want = "\"gauge\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":1.5}]}",
+      },
+      {
+          .type = METRIC_TYPE_GAUGE,
+          .value.gauge = NAN,
+          .want = "\"gauge\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":\"NaN\"}]}",
+      },
+      {
+          .type = METRIC_TYPE_GAUGE,
+          .value.gauge = INFINITY,
+          .want = "\"gauge\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":\"Infinity\"}]}",
+      },
+      {
+          .type = METRIC_TYPE_GAUGE,
+          .value.gauge = -INFINITY,
+          .want = "\"gauge\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":\"-Infinity\"}]}",
+      },
+      {
+          .type = METRIC_TYPE_COUNTER,
+          .value.counter = 42,
+          .want = "\"sum\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asInt\":42}],"
+                  "\"aggregationTemporality\":2,\"isMonotonic\":true}",
+      },
+      {
+          .type = METRIC_TYPE_COUNTER_FP,
+          .value.counter_fp = 1.5,
+          .want = "\"sum\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":1.5}],"
+                  "\"aggregationTemporality\":2,\"isMonotonic\":true}",
+      },
+      {
+          .type = METRIC_TYPE_UP_DOWN,
+          .value.up_down = -42,
+          .want = "\"sum\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asInt\":-42}],"
+                  "\"aggregationTemporality\":2,\"isMonotonic\":false}",
+      },
+      {
+          .type = METRIC_TYPE_UP_DOWN_FP,
+          .value.up_down_fp = 1.5,
+          .want = "\"sum\":{\"dataPoints\":[{\"attributes\":[],"
+                  "\"timeUnixNano\":0,\"asDouble\":1.5}],"
+                  "\"aggregationTemporality\":2,\"isMonotonic\":false}",
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, METRIC_TYPE_TO_STRING(cases[i].type));
+
+    metric_family_t fam = {
+        .name = "test",
+        .type = cases[i].type,
+    };
+    CHECK_ZERO(metric_family_append(&fam, NULL, NULL, cases[i].value, NULL));
+
+    resource_metrics_set_t set = {0};
+    CHECK_ZERO(resource_metrics_add(&set, &fam));
+
+    strbuf_t buf = STRBUF_CREATE;
+    CHECK_ZERO(format_json_open_telemetry(&buf, &set));
+
+    char want[1024];
+    ssnprintf(want, sizeof(want),
+              "{\"resourceMetrics\":[{\"scopeMetrics\":[{\"scope\":{\"name\":"
+              "\"collectd\",\"version\":\"" PACKAGE_VERSION
+              "\"},\"metrics\":[{\"name\":\"test\",%s}]}]}]}",
+              cases[i].want);
+    EXPECT_EQ_STR(want, buf.ptr);
+
+    STRBUF_DESTROY(buf);
+    resource_metrics_reset(&set);
+    metric_family_metric_reset(&fam);
+  }
+
+  return 0;
+}
+
+DEF_TEST(open_telemetry_error) {
+  /* Untyped metrics cannot be represented in OTLP. */
+  metric_family_t fam = {
+      .name = "test",
+      .type = METRIC_TYPE_UNTYPED,
+  };
+  CHECK_ZERO(metric_family_append(&fam, NULL, NULL, (value_t){0}, NULL));
+
+  resource_metrics_set_t set = {0};
+  CHECK_ZERO(resource_metrics_add(&set, &fam));
+
+  strbuf_t buf = STRBUF_CREATE;
+  EXPECT_EQ_INT(EINVAL, format_json_open_telemetry(&buf, &set));
+  EXPECT_EQ_INT(0, buf.pos);
+
+  STRBUF_DESTROY(buf);
+  resource_metrics_reset(&set);
+  metric_family_metric_reset(&fam);
   return 0;
 }
 
@@ -471,6 +583,8 @@ int main(void) {
   RUN_TEST(metric_family);
   RUN_TEST(metric_family_append);
   RUN_TEST(open_telemetry);
+  RUN_TEST(open_telemetry_values);
+  RUN_TEST(open_telemetry_error);
   RUN_TEST(format_json_metric_identity);
 
   END_TEST;

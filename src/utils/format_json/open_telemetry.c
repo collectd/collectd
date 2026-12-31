@@ -62,6 +62,20 @@ static int json_add_string(yajl_gen g, char const *str) /* {{{ */
   return 0;
 } /* }}} int json_add_string */
 
+/* json_add_double adds a floating point number. JSON has no representation for
+ * NaN and infinity, the Protobuf JSON mapping encodes them as strings. */
+static int json_add_double(yajl_gen g, double d) {
+  if (isnan(d)) {
+    return json_add_string(g, "NaN");
+  }
+  if (isinf(d)) {
+    return json_add_string(g, (d > 0) ? "Infinity" : "-Infinity");
+  }
+
+  CHECK(yajl_gen_double(g, d));
+  return 0;
+}
+
 static int key_value(yajl_gen g, label_pair_t label) {
   CHECK(yajl_gen_map_open(g)); /* BEGIN KeyValue */
 
@@ -94,7 +108,7 @@ static int number_data_point(yajl_gen g, metric_t const *m) {
   switch (m->family->type) {
   case METRIC_TYPE_GAUGE:
     CHECK(json_add_string(g, "asDouble"));
-    CHECK(yajl_gen_double(g, m->value.gauge));
+    CHECK(json_add_double(g, m->value.gauge));
     break;
   case METRIC_TYPE_COUNTER:
     CHECK(json_add_string(g, "asInt"));
@@ -102,7 +116,7 @@ static int number_data_point(yajl_gen g, metric_t const *m) {
     break;
   case METRIC_TYPE_COUNTER_FP:
     CHECK(json_add_string(g, "asDouble"));
-    CHECK(yajl_gen_double(g, m->value.counter_fp));
+    CHECK(json_add_double(g, m->value.counter_fp));
     break;
   case METRIC_TYPE_UP_DOWN:
     CHECK(json_add_string(g, "asInt"));
@@ -110,7 +124,7 @@ static int number_data_point(yajl_gen g, metric_t const *m) {
     break;
   case METRIC_TYPE_UP_DOWN_FP:
     CHECK(json_add_string(g, "asDouble"));
-    CHECK(yajl_gen_integer(g, m->value.up_down_fp));
+    CHECK(json_add_double(g, m->value.up_down_fp));
     break;
   case METRIC_TYPE_UNTYPED:
     ERROR("format_json_open_telemetry: Unexpected metric type: %d",
@@ -146,12 +160,13 @@ static int sum(yajl_gen g, metric_family_t const *fam) {
   }
   CHECK(yajl_gen_array_close(g));
 
-  char const *aggregation_temporality_cumulative = "2";
+  /* OTLP requires enum values to be encoded as integers. */
+  int const aggregation_temporality_cumulative = 2;
   CHECK(json_add_string(g, "aggregationTemporality"));
-  CHECK(json_add_string(g, aggregation_temporality_cumulative));
+  CHECK(yajl_gen_integer(g, aggregation_temporality_cumulative));
 
   CHECK(json_add_string(g, "isMonotonic"));
-  CHECK(yajl_gen_bool(g, true));
+  CHECK(yajl_gen_bool(g, IS_MONOTONIC(fam->type) != 0));
 
   CHECK(yajl_gen_map_close(g)); /* END Sum */
   return 0;
@@ -255,6 +270,21 @@ static int add_resource_metric(yajl_gen g, resource_metrics_t const *rm) {
   return 0;
 }
 
+static int metrics_service_request(yajl_gen g,
+                                   resource_metrics_set_t const *set) {
+  CHECK(yajl_gen_map_open(g)); /* BEGIN ExportMetricsServiceRequest */
+
+  CHECK(json_add_string(g, "resourceMetrics"));
+  CHECK(yajl_gen_array_open(g));
+  for (size_t i = 0; i < set->num; i++) {
+    CHECK(add_resource_metric(g, set->ptr + i));
+  }
+  CHECK(yajl_gen_array_close(g));
+
+  CHECK(yajl_gen_map_close(g)); /* END ExportMetricsServiceRequest */
+  return 0;
+}
+
 int format_json_open_telemetry(strbuf_t *buf,
                                resource_metrics_set_t const *set) {
   if (buf->pos != 0) {
@@ -271,21 +301,15 @@ int format_json_open_telemetry(strbuf_t *buf,
   yajl_gen_config(g, yajl_gen_validate_utf8, 1);
 #endif
 
-  CHECK(yajl_gen_map_open(g)); /* BEGIN ExportMetricsServiceRequest */
-  CHECK(json_add_string(g, "resourceMetrics"));
-  CHECK(yajl_gen_array_open(g));
-
-  unsigned char const *out = NULL;
-  for (size_t i = 0; i < set->num; i++) {
-    resource_metrics_t const *rm = set->ptr + i;
-    add_resource_metric(g, rm);
+  int status = metrics_service_request(g, set);
+  if (status != 0) {
+    yajl_gen_clear(g);
+    yajl_gen_free(g);
+    return status;
   }
 
-  CHECK(yajl_gen_array_close(g));
-  CHECK(yajl_gen_map_close(g)); /* END ExportMetricsServiceRequest */
-
+  unsigned char const *out = NULL;
   size_t out_len = 0;
-
   if (yajl_gen_get_buf(g, &out, &out_len) != yajl_gen_status_ok) {
     yajl_gen_clear(g);
     yajl_gen_free(g);
@@ -301,7 +325,7 @@ int format_json_open_telemetry(strbuf_t *buf,
     }
   }
 
-  int status = strbuf_print(buf, (void *)out);
+  status = strbuf_print(buf, (void *)out);
   yajl_gen_clear(g);
   yajl_gen_free(g);
   return status;
