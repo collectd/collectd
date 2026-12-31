@@ -6814,7 +6814,7 @@ plugin_irq="no"
 plugin_java="$with_java"
 plugin_load="no"
 plugin_logfile="yes"
-plugin_log_logstash="no"
+plugin_log_logstash="yes"
 plugin_logparser="yes"
 plugin_lpar="$with_perfstat"
 plugin_lua="$with_liblua"
@@ -6915,7 +6915,7 @@ plugin_write_graphite="yes"
 plugin_write_http="yes"
 plugin_write_influxdb_udp="yes"
 plugin_write_kafka="$with_librdkafka"
-plugin_write_log="no"
+plugin_write_log="yes"
 plugin_write_mongodb="$with_libmongoc"
 plugin_write_prometheus="no"
 plugin_write_redis="yes"
@@ -6983,11 +6983,12 @@ if test "x$ac_system" = "xLinux"; then
   if test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
     plugin_ovs_events="yes"
     plugin_ovs_stats="yes"
-    plugin_procevent="yes"
+  fi
 
-    if test "x$with_libmnl" = "xyes"; then
-      plugin_connectivity="yes"
-    fi
+  plugin_procevent="yes"
+
+  if test "x$with_libmnl" = "xyes"; then
+    plugin_connectivity="yes"
   fi
 
   if test "x$have_pci_regs_h" = "xyes"; then
@@ -7106,10 +7107,6 @@ if test "x$with_libcurl" != "xyes"; then
   plugin_write_http="no (libcurl not found)"
   plugin_bind="no (libcurl not found)"
 fi
-if test "x$with_libyajl2" != "xyes"; then
-  plugin_write_http="no (libyajl2 not found)"
-  plugin_write_redis="no (libyajl2 not found)"
-fi
 if test "x$with_libhiredis" != "xyes"; then
   plugin_write_redis="no (libhiredis not found)"
 fi
@@ -7125,9 +7122,7 @@ fi
 
 if test "x$with_libyajl" = "xyes"; then
   plugin_ceph="yes"
-  plugin_log_logstash="yes"
   plugin_sysevent="yes"
-  plugin_write_log="yes"
 fi
 
 if test "x$have_processor_info" = "xyes"; then

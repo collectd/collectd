@@ -141,6 +141,7 @@ noinst_LTLIBRARIES = \
 	libformat_influxdb.la \
 	libheap.la \
 	libignorelist.la \
+	libjson_writer.la \
 	liblatency.la \
 	libllist.la \
 	liblookup.la \
@@ -168,6 +169,7 @@ check_PROGRAMS = \
 	test_utils_avltree \
 	test_utils_cmds \
 	test_utils_heap \
+	test_utils_json_writer \
 	test_utils_latency \
 	test_utils_message_parser \
 	test_utils_mount \
@@ -520,7 +522,6 @@ libformat_open_telemetry_la_LDFLAGS = $(AM_LDFLAGS) $(BUILD_WITH_LIBPROTOBUF_LDF
 libformat_open_telemetry_la_LIBADD = $(BUILD_WITH_LIBPROTOBUF_LIBS)
 endif
 
-if BUILD_WITH_LIBYAJL
 noinst_LTLIBRARIES += libformat_json.la
 libformat_json_la_SOURCES = \
 	src/utils/format_json/format_json.c \
@@ -528,12 +529,7 @@ libformat_json_la_SOURCES = \
 	src/utils/format_json/open_telemetry.c \
 	src/utils/resource_metrics/resource_metrics.c \
 	src/utils/resource_metrics/resource_metrics.h
-libformat_json_la_CPPFLAGS  = $(AM_CPPFLAGS)
-libformat_json_la_LDFLAGS   = $(AM_LDFLAGS)
-libformat_json_la_LIBADD    = libmetric.la
-libformat_json_la_CPPFLAGS += $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-libformat_json_la_LDFLAGS  += $(BUILD_WITH_LIBYAJL_LDFLAGS)
-libformat_json_la_LIBADD   += $(BUILD_WITH_LIBYAJL_LIBS)
+libformat_json_la_LIBADD = libjson_writer.la libmetric.la
 
 check_PROGRAMS += test_format_json
 
@@ -544,7 +540,17 @@ test_format_json_LDADD = \
 	libformat_json.la \
 	libplugin_mock.la \
 	-lm
-endif
+
+check_PROGRAMS += test_format_kairosdb
+test_format_kairosdb_SOURCES = \
+	src/utils/format_kairosdb/format_kairosdb.c \
+	src/utils/format_kairosdb/format_kairosdb.h \
+	src/utils/format_kairosdb/format_kairosdb_test.c \
+	src/testing.h
+test_format_kairosdb_LDADD = \
+	libjson_writer.la \
+	libplugin_mock.la \
+	-lm
 
 if BUILD_PLUGIN_CEPH
 test_plugin_ceph_SOURCES = src/ceph_test.c
@@ -636,6 +642,15 @@ test_utils_resource_metrics_SOURCES = \
 	src/utils/resource_metrics/resource_metrics_test.c \
 	src/testing.h
 test_utils_resource_metrics_LDADD = libresource_metrics.la libplugin_mock.la
+
+libjson_writer_la_SOURCES = \
+	src/utils/json/json_writer.c \
+	src/utils/json/json_writer.h
+
+test_utils_json_writer_SOURCES = \
+	src/utils/json/json_writer_test.c \
+	src/testing.h
+test_utils_json_writer_LDADD = libjson_writer.la -lm
 
 libstrbuf_la_SOURCES = \
 		       src/utils/strbuf/strbuf.c \
@@ -769,18 +784,14 @@ endif
 endif
 endif
 
-if BUILD_WITH_LIBYAJL2
 noinst_LTLIBRARIES += libformat_stackdriver.la
 libformat_stackdriver_la_SOURCES = \
 	src/utils/format_stackdriver/format_stackdriver.c \
 	src/utils/format_stackdriver/format_stackdriver.h
-libformat_stackdriver_la_CPPFLAGS = \
-	$(AM_CPPFLAGS) \
-	$(BUILD_WITH_LIBYAJL_CPPFLAGS)
 libformat_stackdriver_la_LIBADD = \
 	libavltree.la \
-	$(BUILD_WITH_LIBSSL_LIBS) \
-	$(BUILD_WITH_LIBYAJL_LIBS)
+	libjson_writer.la \
+	$(BUILD_WITH_LIBSSL_LIBS)
 
 check_PROGRAMS += test_format_stackdriver
 TESTS += test_format_stackdriver
@@ -791,7 +802,6 @@ test_format_stackdriver_LDADD = \
 	libformat_stackdriver.la \
 	libplugin_mock.la \
 	-lm
-endif
 
 if BUILD_PLUGIN_AGGREGATION
 pkglib_LTLIBRARIES += aggregation.la
@@ -957,9 +967,16 @@ if BUILD_PLUGIN_CONNECTIVITY
 pkglib_LTLIBRARIES += connectivity.la
 connectivity_la_SOURCES = src/connectivity.c
 connectivity_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
-connectivity_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-connectivity_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-connectivity_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) $(BUILD_WITH_LIBMNL_LIBS) libignorelist.la
+connectivity_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+connectivity_la_LIBADD = libignorelist.la libjson_writer.la $(BUILD_WITH_LIBMNL_LIBS)
+
+test_plugin_connectivity_SOURCES = \
+	src/connectivity_test.c \
+	src/testing.h
+test_plugin_connectivity_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
+test_plugin_connectivity_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_connectivity_LDADD = libplugin_mock.la libignorelist.la libjson_writer.la $(BUILD_WITH_LIBMNL_LIBS)
+check_PROGRAMS += test_plugin_connectivity
 endif
 
 if BUILD_PLUGIN_CONNTRACK
@@ -1519,9 +1536,15 @@ endif
 if BUILD_PLUGIN_LOG_LOGSTASH
 pkglib_LTLIBRARIES += log_logstash.la
 log_logstash_la_SOURCES = src/log_logstash.c
-log_logstash_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-log_logstash_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-log_logstash_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+log_logstash_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+log_logstash_la_LIBADD = libjson_writer.la
+
+test_plugin_log_logstash_SOURCES = \
+	src/log_logstash_test.c \
+	src/testing.h
+test_plugin_log_logstash_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_log_logstash_LDADD = libplugin_mock.la libjson_writer.la
+check_PROGRAMS += test_plugin_log_logstash
 endif
 
 if BUILD_PLUGIN_LPAR
@@ -1919,7 +1942,15 @@ ovs_events_la_SOURCES = \
 	src/utils/ovs/ovs.h
 ovs_events_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 ovs_events_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_events_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_events_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+
+test_utils_ovs_SOURCES = \
+	src/utils/ovs/ovs_test.c \
+	src/testing.h
+test_utils_ovs_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_utils_ovs_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_utils_ovs_LDADD = libplugin_mock.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_utils_ovs
 endif
 
 if BUILD_PLUGIN_OVS_STATS
@@ -1930,7 +1961,7 @@ ovs_stats_la_SOURCES = \
 	src/utils/ovs/ovs.h
 ovs_stats_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 ovs_stats_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_stats_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_stats_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 endif
 
 if BUILD_PLUGIN_PCIE_ERRORS
@@ -2049,9 +2080,15 @@ endif
 if BUILD_PLUGIN_PROCEVENT
 pkglib_LTLIBRARIES += procevent.la
 procevent_la_SOURCES = src/procevent.c
-procevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-procevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-procevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+procevent_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+procevent_la_LIBADD = libignorelist.la libjson_writer.la
+
+test_plugin_procevent_SOURCES = \
+	src/procevent_test.c \
+	src/testing.h
+test_plugin_procevent_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_procevent_LDADD = libplugin_mock.la libignorelist.la libjson_writer.la
+check_PROGRAMS += test_plugin_procevent
 endif
 
 if BUILD_PLUGIN_PROTOCOLS
@@ -2264,7 +2301,15 @@ pkglib_LTLIBRARIES += sysevent.la
 sysevent_la_SOURCES = src/sysevent.c
 sysevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 sysevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-sysevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+sysevent_la_LIBADD = libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+
+test_plugin_sysevent_SOURCES = \
+	src/sysevent_test.c \
+	src/testing.h
+test_plugin_sysevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_sysevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_sysevent_LDADD = libplugin_mock.la libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_sysevent
 endif
 
 if BUILD_PLUGIN_SYSLOG
@@ -2518,6 +2563,21 @@ write_http_la_SOURCES = \
 write_http_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
 write_http_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 write_http_la_LIBADD = libcmds.la libformat_json.la libformat_influxdb.la $(BUILD_WITH_LIBCURL_LIBS)
+
+test_plugin_write_http_SOURCES = \
+	src/write_http_test.c \
+	src/utils/curl_stats/curl_stats.c \
+	src/utils/format_kairosdb/format_kairosdb.c \
+	src/testing.h
+test_plugin_write_http_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+test_plugin_write_http_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_write_http_LDADD = \
+	libcmds.la \
+	libformat_json.la \
+	libformat_influxdb.la \
+	libplugin_mock.la \
+	$(BUILD_WITH_LIBCURL_LIBS)
+check_PROGRAMS += test_plugin_write_http
 endif
 
 if BUILD_PLUGIN_WRITE_INFLUXDB_UDP

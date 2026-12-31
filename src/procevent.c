@@ -29,6 +29,7 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
+#include "utils/json/json_writer.h"
 #include "utils_complain.h"
 
 #include <errno.h>
@@ -47,15 +48,6 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
 
 #define PROCEVENT_EXITED 0
 #define PROCEVENT_STARTED 1
@@ -78,11 +70,11 @@
 #define PROCEVENT_REPORTING_ENTITY_NAME_FIELD "reportingEntityName"
 #define PROCEVENT_REPORTING_ENTITY_NAME_VALUE "collectd procevent plugin"
 #define PROCEVENT_SEQUENCE_FIELD "sequence"
-#define PROCEVENT_SEQUENCE_VALUE "0"
+#define PROCEVENT_SEQUENCE_VALUE 0
 #define PROCEVENT_SOURCE_NAME_FIELD "sourceName"
 #define PROCEVENT_START_EPOCH_MICROSEC_FIELD "startEpochMicrosec"
 #define PROCEVENT_VERSION_FIELD "version"
-#define PROCEVENT_VERSION_VALUE "1.0"
+#define PROCEVENT_VERSION_VALUE 1.0
 
 #define PROCEVENT_ALARM_CONDITION_FIELD "alarmCondition"
 #define PROCEVENT_ALARM_INTERFACE_A_FIELD "alarmInterfaceA"
@@ -93,7 +85,7 @@
 #define PROCEVENT_EVENT_SOURCE_TYPE_VALUE "process"
 #define PROCEVENT_FAULT_FIELDS_FIELD "faultFields"
 #define PROCEVENT_FAULT_FIELDS_VERSION_FIELD "faultFieldsVersion"
-#define PROCEVENT_FAULT_FIELDS_VERSION_VALUE "1.0"
+#define PROCEVENT_FAULT_FIELDS_VERSION_VALUE 1.0
 #define PROCEVENT_SPECIFIC_PROBLEM_FIELD "specificProblem"
 #define PROCEVENT_SPECIFIC_PROBLEM_DOWN_VALUE "down"
 #define PROCEVENT_SPECIFIC_PROBLEM_UP_VALUE "up"
@@ -150,279 +142,129 @@ static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static int gen_message_payload(int state, long pid, char *process,
                                cdtime_t timestamp, char **buf) {
-  const unsigned char *buf2;
-  yajl_gen g;
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
+    ERROR("procevent plugin: json_writer_create failed");
+    return -1;
+  }
+
   char json_str[DATA_MAX_NAME_LEN];
-
-#if !defined(HAVE_YAJL_V2)
-  yajl_gen_config conf = {0};
-#endif
-
-#if HAVE_YAJL_V2
-  size_t len;
-  g = yajl_gen_alloc(NULL);
-  yajl_gen_config(g, yajl_gen_beautify, 0);
-#else
-  unsigned int len;
-  g = yajl_gen_alloc(&conf, NULL);
-#endif
-
-  yajl_gen_clear(g);
 
   // *** BEGIN common event header ***
 
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_open(w);
 
   // domain
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_DOMAIN_FIELD,
-                      strlen(PROCEVENT_DOMAIN_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_DOMAIN_VALUE,
-                      strlen(PROCEVENT_DOMAIN_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_DOMAIN_FIELD);
+  json_writer_string(w, PROCEVENT_DOMAIN_VALUE);
 
   // eventId
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_EVENT_ID_FIELD,
-                      strlen(PROCEVENT_EVENT_ID_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
   event_id = event_id + 1;
-  if (snprintf(json_str, sizeof(json_str), "%d", event_id) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, PROCEVENT_EVENT_ID_FIELD);
+  json_writer_int64(w, event_id);
 
   // eventName
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_EVENT_NAME_FIELD,
-                      strlen(PROCEVENT_EVENT_NAME_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "process %s (%ld) %s", process, pid,
-               (state == 0 ? PROCEVENT_EVENT_NAME_DOWN_VALUE
-                           : PROCEVENT_EVENT_NAME_UP_VALUE)) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_string(g, (u_char *)json_str, strlen(json_str)) !=
-      yajl_gen_status_ok) {
-    goto err;
-  }
+  ssnprintf(json_str, sizeof(json_str), "process %s (%ld) %s", process, pid,
+            (state == 0 ? PROCEVENT_EVENT_NAME_DOWN_VALUE
+                        : PROCEVENT_EVENT_NAME_UP_VALUE));
+  json_writer_string(w, PROCEVENT_EVENT_NAME_FIELD);
+  json_writer_string(w, json_str);
 
   // lastEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_LAST_EPOCH_MICROSEC_FIELD,
-                      strlen(PROCEVENT_LAST_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "%" PRIu64,
-               CDTIME_T_TO_US(cdtime())) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, PROCEVENT_LAST_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(cdtime()));
 
   // priority
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_PRIORITY_FIELD,
-                      strlen(PROCEVENT_PRIORITY_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_PRIORITY_VALUE,
-                      strlen(PROCEVENT_PRIORITY_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_PRIORITY_FIELD);
+  json_writer_string(w, PROCEVENT_PRIORITY_VALUE);
 
   // reportingEntityName
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_REPORTING_ENTITY_NAME_FIELD,
-                      strlen(PROCEVENT_REPORTING_ENTITY_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_REPORTING_ENTITY_NAME_VALUE,
-                      strlen(PROCEVENT_REPORTING_ENTITY_NAME_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_REPORTING_ENTITY_NAME_FIELD);
+  json_writer_string(w, PROCEVENT_REPORTING_ENTITY_NAME_VALUE);
 
   // sequence
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_SEQUENCE_FIELD,
-                      strlen(PROCEVENT_SEQUENCE_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, PROCEVENT_SEQUENCE_VALUE,
-                      strlen(PROCEVENT_SEQUENCE_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_SEQUENCE_FIELD);
+  json_writer_int64(w, PROCEVENT_SEQUENCE_VALUE);
 
   // sourceName
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_SOURCE_NAME_FIELD,
-                      strlen(PROCEVENT_SOURCE_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)process, strlen(process)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_SOURCE_NAME_FIELD);
+  json_writer_string(w, process);
 
   // startEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_START_EPOCH_MICROSEC_FIELD,
-                      strlen(PROCEVENT_START_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "%" PRIu64,
-               CDTIME_T_TO_US(timestamp)) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, PROCEVENT_START_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(timestamp));
 
   // version
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_VERSION_FIELD,
-                      strlen(PROCEVENT_VERSION_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, PROCEVENT_VERSION_VALUE,
-                      strlen(PROCEVENT_VERSION_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_VERSION_FIELD);
+  json_writer_double(w, PROCEVENT_VERSION_VALUE);
 
   // *** END common event header ***
 
   // *** BEGIN fault fields ***
 
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_FAULT_FIELDS_FIELD,
-                      strlen(PROCEVENT_FAULT_FIELDS_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_FAULT_FIELDS_FIELD);
+  json_writer_object_open(w);
 
   // alarmCondition
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_ALARM_CONDITION_FIELD,
-                      strlen(PROCEVENT_ALARM_CONDITION_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "process %s (%ld) state change",
-               process, pid) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_string(g, (u_char *)json_str, strlen(json_str)) !=
-      yajl_gen_status_ok) {
-    goto err;
-  }
+  ssnprintf(json_str, sizeof(json_str), "process %s (%ld) state change",
+            process, pid);
+  json_writer_string(w, PROCEVENT_ALARM_CONDITION_FIELD);
+  json_writer_string(w, json_str);
 
   // alarmInterfaceA
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_ALARM_INTERFACE_A_FIELD,
-                      strlen(PROCEVENT_ALARM_INTERFACE_A_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)process, strlen(process)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_ALARM_INTERFACE_A_FIELD);
+  json_writer_string(w, process);
 
   // eventSeverity
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_EVENT_SEVERITY_FIELD,
-                      strlen(PROCEVENT_EVENT_SEVERITY_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(
-          g,
-          (u_char *)(state == 0 ? PROCEVENT_EVENT_SEVERITY_CRITICAL_VALUE
-                                : PROCEVENT_EVENT_SEVERITY_NORMAL_VALUE),
-          strlen((state == 0 ? PROCEVENT_EVENT_SEVERITY_CRITICAL_VALUE
-                             : PROCEVENT_EVENT_SEVERITY_NORMAL_VALUE))) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_EVENT_SEVERITY_FIELD);
+  json_writer_string(w, state == 0 ? PROCEVENT_EVENT_SEVERITY_CRITICAL_VALUE
+                                   : PROCEVENT_EVENT_SEVERITY_NORMAL_VALUE);
 
   // eventSourceType
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_EVENT_SOURCE_TYPE_FIELD,
-                      strlen(PROCEVENT_EVENT_SOURCE_TYPE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_EVENT_SOURCE_TYPE_VALUE,
-                      strlen(PROCEVENT_EVENT_SOURCE_TYPE_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_EVENT_SOURCE_TYPE_FIELD);
+  json_writer_string(w, PROCEVENT_EVENT_SOURCE_TYPE_VALUE);
 
   // faultFieldsVersion
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_FAULT_FIELDS_VERSION_FIELD,
-                      strlen(PROCEVENT_FAULT_FIELDS_VERSION_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, PROCEVENT_FAULT_FIELDS_VERSION_VALUE,
-                      strlen(PROCEVENT_FAULT_FIELDS_VERSION_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_FAULT_FIELDS_VERSION_FIELD);
+  json_writer_double(w, PROCEVENT_FAULT_FIELDS_VERSION_VALUE);
 
   // specificProblem
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_SPECIFIC_PROBLEM_FIELD,
-                      strlen(PROCEVENT_SPECIFIC_PROBLEM_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "process %s (%ld) %s", process, pid,
-               (state == 0 ? PROCEVENT_SPECIFIC_PROBLEM_DOWN_VALUE
-                           : PROCEVENT_SPECIFIC_PROBLEM_UP_VALUE)) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_string(g, (u_char *)json_str, strlen(json_str)) !=
-      yajl_gen_status_ok) {
-    goto err;
-  }
+  ssnprintf(json_str, sizeof(json_str), "process %s (%ld) %s", process, pid,
+            (state == 0 ? PROCEVENT_SPECIFIC_PROBLEM_DOWN_VALUE
+                        : PROCEVENT_SPECIFIC_PROBLEM_UP_VALUE));
+  json_writer_string(w, PROCEVENT_SPECIFIC_PROBLEM_FIELD);
+  json_writer_string(w, json_str);
 
   // vfStatus
-  if (yajl_gen_string(g, (u_char *)PROCEVENT_VF_STATUS_FIELD,
-                      strlen(PROCEVENT_VF_STATUS_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(
-          g,
-          (u_char *)(state == 0 ? PROCEVENT_VF_STATUS_CRITICAL_VALUE
-                                : PROCEVENT_VF_STATUS_NORMAL_VALUE),
-          strlen((state == 0 ? PROCEVENT_VF_STATUS_CRITICAL_VALUE
-                             : PROCEVENT_VF_STATUS_NORMAL_VALUE))) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, PROCEVENT_VF_STATUS_FIELD);
+  json_writer_string(w, state == 0 ? PROCEVENT_VF_STATUS_CRITICAL_VALUE
+                                   : PROCEVENT_VF_STATUS_NORMAL_VALUE);
 
   // *** END fault fields ***
 
   // close fault and header fields
-  if (yajl_gen_map_close(g) != yajl_gen_status_ok ||
-      yajl_gen_map_close(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_close(w);
+  json_writer_object_close(w);
 
-  if (yajl_gen_get_buf(g, &buf2, &len) != yajl_gen_status_ok)
-    goto err;
+  /* All errors of the functions above are reported here. */
+  char const *json = NULL;
+  int status = json_writer_get(w, &json);
+  if (status != 0) {
+    ERROR("procevent plugin: gen_message_payload failed to generate JSON: %s",
+          STRERROR(status));
+    json_writer_destroy(w);
+    return -1;
+  }
 
-  *buf = strdup((char *)buf2);
-
+  *buf = strdup(json);
+  json_writer_destroy(w);
   if (*buf == NULL) {
     ERROR("procevent plugin: strdup failed during gen_message_payload: %s",
           STRERRNO);
-    goto err;
+    return -1;
   }
 
-  yajl_gen_free(g);
-
   return 0;
-
-err:
-  yajl_gen_free(g);
-  ERROR("procevent plugin: gen_message_payload failed to generate JSON");
-  return -1;
 }
 
 // Does /proc/<pid>/comm contain a process name we are interested in?
