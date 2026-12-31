@@ -6,7 +6,6 @@ battery
 bind
 buddyinfo
 capabilities
-ceph
 cgroups
 chrony
 connectivity
@@ -16,7 +15,6 @@ cpu
 cpufreq
 cpusleep
 curl
-curl_json
 dbi
 df
 disk
@@ -70,8 +68,6 @@ nut
 olsrd
 onewire
 openvpn
-ovs_events
-ovs_stats
 pcie_errors
 pinba
 ping
@@ -84,7 +80,6 @@ serial
 smart
 swap
 synproxy
-sysevent
 syslog
 table
 tail
@@ -109,7 +104,6 @@ write_http
 write_influxdb_udp
 write_log
 write_prometheus
-write_stackdriver
 xencpu
 zfs_arc
 zookeeper

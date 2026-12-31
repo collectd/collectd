@@ -255,6 +255,8 @@ DEF_TEST(counter_values) {
       /* invalid values */
       {STATS("[\"collisions\",-5]"), ""},
       {STATS("[\"collisions\",9223372036854775808]"), ""},
+      {STATS("[\"collisions\",1],[\"collisions\",-9223372036854775808]"),
+       "br0.eth0/if_collisions=1 uuid0=i1\n"},
       {STATS("[\"collisions\",1.5]"), ""},
       {STATS("[\"collisions\",1e3]"), ""},
       {STATS("[\"collisions\",\"1\"]"), ""},

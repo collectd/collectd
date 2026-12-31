@@ -378,7 +378,7 @@ via HTTP and submits the values to collectd.
 Summary:       Ceph plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
+BuildRequires: json-c-devel
 %description ceph
 Ceph plugin for collectd
 %endif
@@ -397,7 +397,7 @@ Chrony plugin for collectd
 Summary:       Connectivity plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: libmnl-devel, yajl-devel
+BuildRequires: libmnl-devel
 %description connectivity
 Monitors network interface up/down status via netlink library.
 %endif
@@ -418,7 +418,7 @@ the configuration.
 Summary:	Curl_json plugin for collectd
 Group:		System Environment/Daemons
 Requires:	%{name}%{?_isa} = %{version}-%{release}
-BuildRequires:	curl-devel, yajl-devel
+BuildRequires:	curl-devel, json-c-devel
 %description curl_json
 The cURL-JSON plugin queries JavaScript Object Notation (JSON) data using the
 cURL library and parses it according to the user's configuration.
@@ -580,7 +580,6 @@ in an embedded JVM.
 Summary:       log_logstash plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
 %description log_logstash
 This plugin logs in logstash JSON format
 %endif
@@ -726,7 +725,7 @@ This plugin reads monitoring information from OpenLDAP's cn=Monitor subtree.
 Summary:       Open vSwitch events plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
+BuildRequires: json-c-devel
 %description ovs_events
 This plugin monitors the link status of Open vSwitch (OVS) connected
 interfaces, dispatches the values to collectd and sends notifications
@@ -738,7 +737,7 @@ whenever a link state change occurs in the OVS database.
 Summary:       Open vSwitch statistics plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
+BuildRequires: json-c-devel
 %description ovs_stats
 This plugin collects statictics of OVS connected bridges and
 interfaces.
@@ -804,7 +803,6 @@ database.
 Summary:       Processes event plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
 %description procevent
 Monitors process starts/stops via netlink library.
 %endif
@@ -913,7 +911,7 @@ This plugin for collectd to support AgentX integration.
 Summary:       Rsyslog event plugin for collectd
 Group:         System Environment/Daemons
 Requires:      %{name}%{?_isa} = %{version}-%{release}
-BuildRequires: yajl-devel
+BuildRequires: json-c-devel
 %description sysevent
 Monitors rsyslog for system events.
 %endif
@@ -995,7 +993,7 @@ The riemann plugin submits values to Riemann, an event stream processor.
 Summary:	stackdriver plugin for collectd
 Group:		System Environment/Daemons
 Requires:	%{name}%{?_isa} = %{version}-%{release}
-BuildRequires:	curl-devel, yajl-devel, openssl-devel
+BuildRequires:	curl-devel, json-c-devel, openssl-devel
 %description write_stackdriver
 The write_stackdriver collectd plugin writes metrics to the
 Google Stackdriver Monitoring service.

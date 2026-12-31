@@ -34,6 +34,9 @@ static CURLcode test_curl_easy_setopt(CURL *curl, CURLoption option, ...);
 static data_set_t const *test_get_ds(char const *name);
 #define plugin_get_ds test_get_ds
 
+/* large enough for the "long_tokens" test */
+#define CJ_MAX_REPLY_SIZE (33 * 1024 * 1024)
+
 #include "curl_json.c"
 
 #include "testing.h"
@@ -670,6 +673,18 @@ DEF_TEST(init_value_list) {
   return 0;
 }
 
+/* test_repeat returns a string consisting of "n" times "c", followed by
+ * "suffix". The caller must free the returned string. */
+static char *test_repeat(char c, size_t n, char const *suffix) {
+  size_t suffix_len = strlen(suffix);
+  char *ret = malloc(n + suffix_len + 1);
+  assert(ret != NULL);
+
+  memset(ret, c, n);
+  memcpy(ret + n, suffix, suffix_len + 1);
+  return ret;
+}
+
 /* Types used by the tests. "MAGIC" is a derive. */
 static data_set_t const *test_get_ds(char const *name) {
   static data_source_t derive = {"value", DS_TYPE_DERIVE, 0.0, NAN};
@@ -842,10 +857,105 @@ DEF_TEST(invalid) {
       test_prepare();
       cj_t *db = test_parse_setup(cases[i], "value", chunk_size);
       EXPECT_EQ_INT(-1, test_read(db));
+      /* No metrics are submitted, not even those before the error. */
+      EXPECT_EQ_INT(0, c_avl_size(submitted_values));
       test_teardown(db);
     }
   }
 
+  return 0;
+}
+
+/* The last value is used if a map contains a key more than once. */
+DEF_TEST(duplicate_keys) {
+  test_prepare();
+  cj_t *db = test_parse_setup("{\"value\":1,\"a\":{},\"value\":2}", "value", 0);
+  CHECK_ZERO(test_read(db));
+  EXPECT_EQ_INT(2, test_metric("value"));
+  test_teardown(db);
+  return 0;
+}
+
+DEF_TEST(reply_size) {
+  struct {
+    size_t len;
+    int want;
+  } cases[] = {
+      {CJ_MAX_REPLY_SIZE, 0},
+      {CJ_MAX_REPLY_SIZE + 1, -1},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    char *json = test_repeat(' ', cases[i].len - strlen("{}"), "{}");
+
+    test_prepare();
+    cj_t *db = test_parse_setup(json, "value", 1000000);
+    EXPECT_EQ_INT(cases[i].want, test_read(db));
+    test_teardown(db);
+    free(json);
+  }
+
+  return 0;
+}
+
+/* The reply is ignored if the server reports an error. */
+DEF_TEST(http_error) {
+  test_prepare();
+  test_curl.specs[0] = (test_curl_spec_t){
+      .response_body = "{\"value\":42}",
+      .response_code = 503,
+  };
+  test_curl.specs_num = 1;
+  cj_t *db = test_read_setup("value");
+  EXPECT_EQ_INT(-1, test_read(db));
+  EXPECT_EQ_INT(0, c_avl_size(submitted_values));
+  test_teardown(db);
+  return 0;
+}
+
+/* Accept a connection, and send the reply in several parts. */
+static void *test_server_thread(void *arg) {
+  int listen_fd = *(int *)arg;
+  char const *parts[] = {"{\"a\":[1,2", "3],", "\"value\":42", "}\n"};
+
+  int fd = accept(listen_fd, NULL, NULL);
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(parts); i++) {
+    if (swrite(fd, parts[i], strlen(parts[i])) != 0)
+      break;
+    usleep(1000);
+  }
+  close(fd);
+  return NULL;
+}
+
+DEF_TEST(socket) {
+  test_prepare();
+
+  char dir[] = "/tmp/collectd-curl_json-test.XXXXXX";
+  CHECK_NOT_NULL(mkdtemp(dir));
+  struct sockaddr_un sa = {.sun_family = AF_UNIX};
+  ssnprintf(sa.sun_path, sizeof(sa.sun_path), "%s/sock", dir);
+
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  CHECK_ZERO(bind(fd, (void *)&sa, sizeof(sa)));
+  CHECK_ZERO(listen(fd, 1));
+  pthread_t thread;
+  CHECK_ZERO(pthread_create(&thread, NULL, test_server_thread, &fd));
+
+  cj_t *db = test_read_setup("value");
+  sfree(db->url);
+  db->sock = strdup(sa.sun_path);
+
+  int status = test_read(db);
+  pthread_join(thread, NULL);
+  close(fd);
+  unlink(sa.sun_path);
+  rmdir(dir);
+
+  EXPECT_EQ_INT(0, status);
+  EXPECT_EQ_INT(42, test_metric("value"));
+
+  test_teardown(db);
   return 0;
 }
 
@@ -869,8 +979,8 @@ DEF_TEST(depth) {
     int want;
   } cases[] = {{1, 0},
                {100, 0},
-               {YAJL_MAX_DEPTH - 1, 0},
-               {YAJL_MAX_DEPTH, -1},
+               {JSON_PARSER_MAX_DEPTH - 1, 0},
+               {JSON_PARSER_MAX_DEPTH, -1},
                {100000, -1}};
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
@@ -888,18 +998,6 @@ DEF_TEST(depth) {
   }
 
   return 0;
-}
-
-/* test_repeat returns a string consisting of "n" times "c", followed by
- * "suffix". The caller must free the returned string. */
-static char *test_repeat(char c, size_t n, char const *suffix) {
-  size_t suffix_len = strlen(suffix);
-  char *ret = malloc(n + suffix_len + 1);
-  assert(ret != NULL);
-
-  memset(ret, c, n);
-  memcpy(ret + n, suffix, suffix_len + 1);
-  return ret;
 }
 
 DEF_TEST(long_tokens) {
@@ -962,6 +1060,10 @@ int main(void) {
   RUN_TEST(chunks);
   RUN_TEST(no_metrics);
   RUN_TEST(invalid);
+  RUN_TEST(duplicate_keys);
+  RUN_TEST(reply_size);
+  RUN_TEST(http_error);
+  RUN_TEST(socket);
   RUN_TEST(read_after_failure);
   RUN_TEST(depth);
   RUN_TEST(recreate_after_resolve_failure);

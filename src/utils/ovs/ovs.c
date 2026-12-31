@@ -40,7 +40,7 @@
  * |                |  |  +------------------------+    |         |               |
  * |                |  |                                |    +----+---+--------+  |
  * |  +----------+  |  |  +------------------------+    |    |        |        |  |
- * |  |  update  |  |  |  |     update handler     |    |    |  YAJL  |  JSON  |  |
+ * |  |  update  |  |  |  |     update handler     |    |    | json-c |  JSON  |  |
  * |  | callback +<-------+(ovs_db_table_update_cp)+<---+    | parser | reader |  |
  * |  +----------+  |  |  |                        |    |    |        |        |  |
  * |                |  |  +------------------------+    |    +--------+---+----+  |
@@ -117,7 +117,6 @@
 
 #define OVS_DB_SEND_REQ_TIMEOUT 5 /* send request timeout (sec) */
 
-#define OVS_YAJL_ERROR_BUFFER_SIZE 1024
 #define OVS_ERROR_BUFF_SIZE 512
 #define OVS_UID_STR_SIZE 17 /* 64-bit HEX string len + '\0' */
 
@@ -374,56 +373,50 @@ static int ovs_db_data_send(ovs_db_t *pdb, const char *data, size_t len) {
 }
 
 /*
- * YAJL (Yet Another JSON Library) helper functions
- * Documentation (https://lloyd.github.io/yajl/)
+ * JSON helper functions
  */
 
-/* Add a YAJL value to a JSON document
+/* Add a parsed JSON value to a JSON document
  *
  * w    - JSON writer the value is added to
- * jval - YAJL value usually returned by yajl_tree_get()
+ * jval - JSON value, NULL is the JSON null
  */
-static int ovs_json_add_val(json_writer_t *w, yajl_val jval) {
-  if (jval == NULL)
-    return EINVAL;
-
-  if (YAJL_IS_STRING(jval))
-    return json_writer_string(w, YAJL_GET_STRING(jval));
-  if (YAJL_IS_DOUBLE(jval))
-    return json_writer_double(w, YAJL_GET_DOUBLE(jval));
-  if (YAJL_IS_INTEGER(jval))
-    return json_writer_double(w, YAJL_GET_INTEGER(jval));
-  if (YAJL_IS_TRUE(jval))
-    return json_writer_bool(w, true);
-  if (YAJL_IS_FALSE(jval))
-    return json_writer_bool(w, false);
-  if (YAJL_IS_NULL(jval))
+static int ovs_json_add_val(json_writer_t *w, json_object *jval) {
+  switch (json_object_get_type(jval)) {
+  case json_type_null:
     return json_writer_null(w);
+  case json_type_boolean:
+    return json_writer_bool(w, json_object_get_boolean(jval));
+  case json_type_int:
+  case json_type_double:
+    return json_writer_double(w, json_object_get_double(jval));
+  case json_type_string:
+    return json_writer_string(w, json_object_get_string(jval));
 
-  if (YAJL_IS_ARRAY(jval)) {
+  case json_type_array:
     /* create new array and add all elements into the array */
     json_writer_array_open(w);
-    for (size_t i = 0; i < YAJL_GET_ARRAY(jval)->len; i++) {
-      int status = ovs_json_add_val(w, YAJL_GET_ARRAY(jval)->values[i]);
+    for (size_t i = 0; i < json_object_array_length(jval); i++) {
+      int status = ovs_json_add_val(w, json_object_array_get_idx(jval, i));
       if (status != 0)
         return status;
     }
     return json_writer_array_close(w);
-  }
 
-  if (YAJL_IS_OBJECT(jval)) {
+  case json_type_object: {
     /* create new object and add all elements into the object */
     json_writer_object_open(w);
-    for (size_t i = 0; i < YAJL_GET_OBJECT(jval)->len; i++) {
-      json_writer_string(w, YAJL_GET_OBJECT(jval)->keys[i]);
-      int status = ovs_json_add_val(w, YAJL_GET_OBJECT(jval)->values[i]);
+    json_object_object_foreach(jval, key, val) {
+      json_writer_string(w, key);
+      int status = ovs_json_add_val(w, val);
       if (status != 0)
         return status;
     }
     return json_writer_object_close(w);
   }
+  }
 
-  OVS_ERROR("%s() unsupported value type %d", __func__, (int)(jval)->type);
+  OVS_ERROR("%s() unsupported value type", __func__);
   return EINVAL;
 }
 
@@ -431,15 +424,13 @@ static int ovs_json_add_val(json_writer_t *w, yajl_val jval) {
  * "echo" request to the client, client should generate
  * "echo" replay with the same content received in the
  * request */
-static int ovs_db_table_echo_cb(ovs_db_t *pdb, yajl_val jnode) {
-  yajl_val jparams;
-  yajl_val jid;
-  const char *params_path[] = {"params", NULL};
-  const char *id_path[] = {"id", NULL};
+static int ovs_db_table_echo_cb(ovs_db_t *pdb, json_object *jnode) {
+  json_object *jid = NULL;
 
-  /* check & get request attributes */
-  if ((jparams = yajl_tree_get(jnode, params_path, yajl_t_array)) == NULL ||
-      ((jid = yajl_tree_get(jnode, id_path, yajl_t_any)) == NULL)) {
+  /* check & get request attributes, the ID may be null */
+  json_object *jparams = json_parser_find(
+      jnode, (char const *[]){"params", NULL}, json_type_array);
+  if (jparams == NULL || !json_object_object_get_ex(jnode, "id", &jid)) {
     OVS_ERROR("parse echo request failed");
     return -1;
   }
@@ -480,19 +471,17 @@ static int ovs_db_table_echo_cb(ovs_db_t *pdb, yajl_val jnode) {
   return (status < 0) ? -1 : 0;
 }
 
-/* Get OVS DB registered callback by YAJL val. The YAJL
- * value should be YAJL string (UID). Returns NULL if
+/* Get OVS DB registered callback by JSON value. The
+ * value should be a JSON string (UID). Returns NULL if
  * callback hasn't been found. See also ovs_db_callback_get()
  * description for addition info.
  */
-static ovs_callback_t *ovs_db_table_callback_get(ovs_db_t *pdb, yajl_val jid) {
-  char *endptr = NULL;
-  const char *suid = NULL;
-  uint64_t uid;
-
-  if (jid && YAJL_IS_STRING(jid)) {
-    suid = YAJL_GET_STRING(jid);
-    uid = (uint64_t)strtoul(suid, &endptr, 16);
+static ovs_callback_t *ovs_db_table_callback_get(ovs_db_t *pdb,
+                                                 json_object *jid) {
+  char const *suid = json_parser_string(jid);
+  if (suid != NULL) {
+    char *endptr = NULL;
+    uint64_t uid = (uint64_t)strtoul(suid, &endptr, 16);
     if (*endptr == '\0' && uid)
       return ovs_db_callback_get(pdb, uid);
   }
@@ -505,31 +494,29 @@ static ovs_callback_t *ovs_db_table_callback_get(ovs_db_t *pdb, yajl_val jid) {
  * table update callback is received from the DB
  * server. Once registered callback found, it's called
  * by this handler. */
-static int ovs_db_table_update_cb(ovs_db_t *pdb, yajl_val jnode) {
+static int ovs_db_table_update_cb(ovs_db_t *pdb, json_object *jnode) {
   ovs_callback_t *cb = NULL;
-  yajl_val jvalue;
-  yajl_val jparams;
-  yajl_val jtable_updates;
-  const char *params_path[] = {"params", NULL};
-  const char *id_path[] = {"id", NULL};
+  json_object *jid = NULL;
 
-  /* check & get request attributes */
-  if ((jparams = yajl_tree_get(jnode, params_path, yajl_t_array)) == NULL ||
-      (yajl_tree_get(jnode, id_path, yajl_t_null) == NULL)) {
+  /* check & get request attributes, the ID must be null */
+  json_object *jparams = json_parser_find(
+      jnode, (char const *[]){"params", NULL}, json_type_array);
+  if (jparams == NULL || !json_object_object_get_ex(jnode, "id", &jid) ||
+      jid != NULL) {
     OVS_ERROR("invalid OVS DB request received");
     return -1;
   }
 
   /* check array length: [<json-value>, <table-updates>] */
-  if ((YAJL_GET_ARRAY(jparams) == NULL) ||
-      (YAJL_GET_ARRAY(jparams)->len != 2)) {
+  if (json_object_array_length(jparams) != 2) {
     OVS_ERROR("invalid OVS DB request received");
     return -1;
   }
 
-  jvalue = YAJL_GET_ARRAY(jparams)->values[0];
-  jtable_updates = YAJL_GET_ARRAY(jparams)->values[1];
-  if ((!YAJL_IS_OBJECT(jtable_updates)) || (!YAJL_IS_STRING(jvalue))) {
+  json_object *jvalue = json_object_array_get_idx(jparams, 0);
+  json_object *jtable_updates = json_object_array_get_idx(jparams, 1);
+  if (!json_object_is_type(jtable_updates, json_type_object) ||
+      !json_object_is_type(jvalue, json_type_string)) {
     OVS_ERROR("invalid OVS DB request id or table update received");
     return -1;
   }
@@ -554,21 +541,16 @@ static int ovs_db_table_update_cb(ovs_db_t *pdb, yajl_val jnode) {
  * result reply is received from the DB server.
  * Once registered callback found, it's called
  * by this handler. */
-static int ovs_db_result_cb(ovs_db_t *pdb, yajl_val jnode) {
+static int ovs_db_result_cb(ovs_db_t *pdb, json_object *jnode) {
   ovs_callback_t *cb = NULL;
-  yajl_val jresult;
-  yajl_val jerror;
-  yajl_val jid;
-  const char *result_path[] = {"result", NULL};
-  const char *error_path[] = {"error", NULL};
-  const char *id_path[] = {"id", NULL};
+  json_object *jresult = NULL;
+  json_object *jerror = NULL;
 
-  jresult = yajl_tree_get(jnode, result_path, yajl_t_any);
-  jerror = yajl_tree_get(jnode, error_path, yajl_t_any);
-  jid = yajl_tree_get(jnode, id_path, yajl_t_string);
-
-  /* check & get result attributes */
-  if (!jresult || !jerror || !jid)
+  /* check & get result attributes, the result and the error may be null */
+  json_object *jid =
+      json_parser_find(jnode, (char const *[]){"id", NULL}, json_type_string);
+  if (!json_object_object_get_ex(jnode, "result", &jresult) ||
+      !json_object_object_get_ex(jnode, "error", &jerror) || jid == NULL)
     return -1;
 
   /* try to find registered callback */
@@ -595,36 +577,20 @@ static int ovs_db_result_cb(ovs_db_t *pdb, yajl_val jnode) {
  */
 static int ovs_db_json_data_process(ovs_db_t *pdb, const char *data,
                                     size_t len) {
-  const char *method = NULL;
-  char yajl_errbuf[OVS_YAJL_ERROR_BUFFER_SIZE];
-  const char *method_path[] = {"method", NULL};
-  const char *result_path[] = {"result", NULL};
-  char *sjson = NULL;
-  yajl_val jnode, jval;
-
-  /* duplicate the data to make null-terminated string
-   * required for yajl_tree_parse() */
-  if ((sjson = calloc(1, len + 1)) == NULL)
-    return -1;
-
-  sstrncpy(sjson, data, len + 1);
-  OVS_DEBUG("[len=%" PRIsz "] %s", len, sjson);
+  OVS_DEBUG("[len=%" PRIsz "] %.*s", len, (int)len, data);
 
   /* parse json data */
-  jnode = yajl_tree_parse(sjson, yajl_errbuf, sizeof(yajl_errbuf));
-  if (jnode == NULL) {
-    OVS_ERROR("yajl_tree_parse() %s", yajl_errbuf);
-    sfree(sjson);
+  json_object *jnode = NULL;
+  char errbuf[256];
+  if (json_parser_parse(data, len, &jnode, errbuf, sizeof(errbuf)) != 0) {
+    OVS_ERROR("parsing JSON failed: %s", errbuf);
     return -1;
   }
 
   /* get method name */
-  if ((jval = yajl_tree_get(jnode, method_path, yajl_t_string)) != NULL) {
-    if ((method = YAJL_GET_STRING(jval)) == NULL) {
-      yajl_tree_free(jnode);
-      sfree(sjson);
-      return -1;
-    }
+  char const *method = json_parser_string(json_parser_find(
+      jnode, (char const *[]){"method", NULL}, json_type_string));
+  if (method != NULL) {
     if (strcmp("echo", method) == 0) {
       /* echo request from the server */
       if (ovs_db_table_echo_cb(pdb, jnode) < 0)
@@ -634,7 +600,8 @@ static int ovs_db_json_data_process(ovs_db_t *pdb, const char *data,
       if (ovs_db_table_update_cb(pdb, jnode) < 0)
         OVS_ERROR("handle update notification failed");
     }
-  } else if ((jval = yajl_tree_get(jnode, result_path, yajl_t_any)) != NULL) {
+  } else if (json_object_is_type(jnode, json_type_object) &&
+             json_object_object_get_ex(jnode, "result", NULL)) {
     /* result notification */
     if (ovs_db_result_cb(pdb, jnode) < 0)
       OVS_ERROR("handle result reply failed");
@@ -642,8 +609,7 @@ static int ovs_db_json_data_process(ovs_db_t *pdb, const char *data,
     OVS_ERROR("connot find method or result failed");
 
   /* release memory */
-  yajl_tree_free(jnode);
-  sfree(sjson);
+  json_object_put(jnode);
   return 0;
 }
 
@@ -652,7 +618,7 @@ static int ovs_db_json_data_process(ovs_db_t *pdb, const char *data,
  *
  * This module process raw JSON data (byte stream) and
  * returns fully-fledged JSON data which can be processed
- * (parsed) by YAJL later.
+ * (parsed) by json-c later.
  */
 
 /* Allocate JSON reader instance */
@@ -1167,7 +1133,7 @@ ovs_db_t *ovs_db_init(const char *node, const char *service,
 int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
                         ovs_db_result_cb_t cb) {
   int ret = 0;
-  yajl_val jparams;
+  json_object *jparams = NULL;
   ovs_callback_t *new_cb = NULL;
   uint64_t uid;
   char uid_buff[OVS_UID_STR_SIZE];
@@ -1178,14 +1144,16 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
     return -1;
 
   /* try to parse params */
-  if ((jparams = yajl_tree_parse(params, NULL, 0)) == NULL) {
-    OVS_ERROR("params is not a JSON string");
+  char errbuf[256];
+  if (json_parser_parse(params, strlen(params), &jparams, errbuf,
+                        sizeof(errbuf)) != 0) {
+    OVS_ERROR("params is not a JSON string: %s", errbuf);
     return -1;
   }
 
   json_writer_t *w = json_writer_create();
   if (w == NULL) {
-    yajl_tree_free(jparams);
+    json_object_put(jparams);
     return -1;
   }
 
@@ -1198,7 +1166,7 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
   /* generate params field */
   json_writer_string(w, "params");
   ovs_json_add_val(w, jparams);
-  yajl_tree_free(jparams);
+  json_object_put(jparams);
 
   /* generate id field */
   uid = ovs_uid_generate();
@@ -1410,29 +1378,23 @@ int ovs_db_destroy(ovs_db_t *pdb) {
  * Public OVS utils API implementation
  */
 
-/* Get YAJL value by key from YAJL dictionary
+/* Get JSON value by key from JSON object
  *
  * EXAMPLE:
  *  {
- *    "key_a" : <YAJL return value>
- *    "key_b" : <YAJL return value>
+ *    "key_a" : <JSON return value>
+ *    "key_b" : <JSON return value>
  *  }
  */
-yajl_val ovs_utils_get_value_by_key(yajl_val jval, const char *key) {
-  const char *obj_key = NULL;
+json_object *ovs_utils_get_value_by_key(json_object *jval, const char *key) {
+  json_object *value = NULL;
 
   /* check params */
-  if (!YAJL_IS_OBJECT(jval) || (key == NULL))
+  if (!json_object_is_type(jval, json_type_object) || key == NULL)
     return NULL;
 
-  /* find a value by key */
-  for (size_t i = 0; i < YAJL_GET_OBJECT(jval)->len; i++) {
-    obj_key = YAJL_GET_OBJECT(jval)->keys[i];
-    if (strcmp(obj_key, key) == 0)
-      return YAJL_GET_OBJECT(jval)->values[i];
-  }
-
-  return NULL;
+  json_object_object_get_ex(jval, key, &value);
+  return value;
 }
 
 /* Get OVS DB map value by given map key
@@ -1454,55 +1416,41 @@ yajl_val ovs_utils_get_value_by_key(yajl_val jval, const char *key) {
  * EXAMPLE:
  *  [
  *    "map", [
- *             [ "key_a", <YAJL value>], [ "key_b", <YAJL value>], ...
+ *             [ "key_a", <JSON value>], [ "key_b", <JSON value>], ...
  *           ]
  *  ]
  */
-yajl_val ovs_utils_get_map_value(yajl_val jval, const char *key) {
-  size_t map_len = 0;
-  size_t array_len = 0;
-  yajl_val *map_values = NULL;
-  yajl_val *array_values = NULL;
-  const char *str_val = NULL;
-
-  /* check YAJL array */
-  if (!YAJL_IS_ARRAY(jval) || (key == NULL))
+json_object *ovs_utils_get_map_value(json_object *jval, const char *key) {
+  /* check a database map value (2-element, first one should be a string) */
+  if (!json_object_is_type(jval, json_type_array) || key == NULL ||
+      json_object_array_length(jval) != 2)
     return NULL;
 
-  /* check a database map value (2-element, first one should be a string */
-  array_len = YAJL_GET_ARRAY(jval)->len;
-  array_values = YAJL_GET_ARRAY(jval)->values;
-  if ((array_len != 2) || (!YAJL_IS_STRING(array_values[0])) ||
-      (!YAJL_IS_ARRAY(array_values[1])))
+  char const *type = json_parser_string(json_object_array_get_idx(jval, 0));
+  if (type == NULL || strcmp("map", type) != 0)
     return NULL;
 
-  /* check first element of the array */
-  str_val = YAJL_GET_STRING(array_values[0]);
-  if (str_val == NULL || strcmp("map", str_val) != 0)
+  json_object *jmap = json_object_array_get_idx(jval, 1);
+  if (!json_object_is_type(jmap, json_type_array))
     return NULL;
 
   /* try to find map value by map key */
-  if (YAJL_GET_ARRAY(array_values[1]) == NULL)
-    return NULL;
-
-  map_len = YAJL_GET_ARRAY(array_values[1])->len;
-  map_values = YAJL_GET_ARRAY(array_values[1])->values;
-  for (size_t i = 0; i < map_len; i++) {
-    /* check YAJL array */
-    if (!YAJL_IS_ARRAY(map_values[i]) || YAJL_GET_ARRAY(map_values[i]) == NULL)
-      break;
-
+  for (size_t i = 0; i < json_object_array_length(jmap); i++) {
     /* check a database pair value (2-element, first one represents a key
      * and it should be a string in our case */
-    array_len = YAJL_GET_ARRAY(map_values[i])->len;
-    array_values = YAJL_GET_ARRAY(map_values[i])->values;
-    if ((array_len != 2) || (!YAJL_IS_STRING(array_values[0])))
+    json_object *jpair = json_object_array_get_idx(jmap, i);
+    if (!json_object_is_type(jpair, json_type_array) ||
+        json_object_array_length(jpair) != 2)
+      break;
+
+    char const *map_key =
+        json_parser_string(json_object_array_get_idx(jpair, 0));
+    if (map_key == NULL)
       break;
 
     /* return map value if given key equals map key */
-    str_val = YAJL_GET_STRING(array_values[0]);
-    if (str_val != NULL && strcmp(key, str_val) == 0)
-      return array_values[1];
+    if (strcmp(key, map_key) == 0)
+      return json_object_array_get_idx(jpair, 1);
   }
   return NULL;
 }

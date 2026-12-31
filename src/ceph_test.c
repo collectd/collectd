@@ -81,26 +81,7 @@ static int test_handler(void *user, char const *val, char const *key) {
 
 /* Pass the numbers in a JSON document to test_handler. */
 static int test_traverse(char const *json, size_t json_len, test_t *t) {
-  yajl_struct ctx = {test_handler, t};
-
-#if HAVE_YAJL_V2
-  yajl_handle hndl = yajl_alloc(&callbacks, NULL, &ctx);
-#else
-  yajl_handle hndl = yajl_alloc(&callbacks, NULL, NULL, &ctx);
-#endif
-  int status =
-      traverse_json((const unsigned char *)json, (uint32_t)json_len, hndl);
-#if HAVE_YAJL_V2
-  if (status == 0)
-    status = yajl_complete_parse(hndl);
-#else
-  if (status == 0)
-    status = yajl_parse_complete(hndl);
-#endif
-
-  yajl_free(hndl);
-  sfree(ctx.key);
-  return status;
+  return traverse_json(json, (uint32_t)json_len, test_handler, t);
 }
 
 DEF_TEST(traverse_json) {
@@ -199,15 +180,39 @@ DEF_TEST(parse_keys) {
   return 0;
 }
 
+/* Integers which are out of range are limited to it. The text of floating point
+ * numbers is not changed. */
 DEF_TEST(traverse_json_long_number) {
-  char json[256] = "{\"a\": ";
-  size_t len = strlen(json);
-  memset(json + len, '1', CEPH_MAX_NUMBER_LEN + 1);
-  len += CEPH_MAX_NUMBER_LEN + 1;
-  json[len++] = '}';
+  char digits[256];
+  memset(digits, '1', sizeof(digits) - 1);
+  digits[sizeof(digits) - 1] = '\0';
+  char number[300];
+  ssnprintf(number, sizeof(number), "0.%s", digits);
 
+  char *json = ssnprintf_alloc("{\"a\":%s,\"b\":[-%s],\"c\":[1,{},{\"d\":%s}]}",
+                               digits, digits, number);
+  CHECK_NOT_NULL(json);
+
+  case_t cases[] = {
+      {".a", "18446744073709551615"},
+      {".b", "-9223372036854775808"},
+      {".c", "1"},
+      {"c.d", number},
+  };
+  test_t t = {cases, STATIC_ARRAY_SIZE(cases)};
+  int before = check_count__;
+  CHECK_ZERO(test_traverse(json, strlen(json), &t));
+  EXPECT_EQ_INT(before + 5, check_count__);
+
+  free(json);
+  return 0;
+}
+
+/* Numbers without a key are ignored. */
+DEF_TEST(traverse_json_no_key) {
   test_t t = {NULL, 0};
-  EXPECT_EQ_INT(1, test_traverse(json, len, &t));
+  EXPECT_EQ_INT(0, test_traverse("42", 2, &t));
+  EXPECT_EQ_INT(0, test_traverse("[42]", 4, &t));
   return 0;
 }
 
@@ -248,7 +253,7 @@ static int test_reply(struct ceph_daemon *d, uint32_t request_type,
   struct cconn io = {
       .d = d,
       .request_type = request_type,
-      .json = (void *)json,
+      .json = (char *)json,
       .json_len = (uint32_t)strlen(json),
   };
   test_output[0] = '\0';
@@ -304,6 +309,7 @@ DEF_TEST(schema_and_data) {
       {"", 1, ""},
       {"error", 1, ""},
       {"{\"osd\":", 1, ""},
+      {"{\"osd\":{\"numpg\":4", 1, ""},
       {"{\"osd\":{}}}", 1, ""},
   };
 
@@ -338,6 +344,7 @@ int main(void) {
   RUN_TEST(traverse_json);
   RUN_TEST(parse_keys);
   RUN_TEST(traverse_json_long_number);
+  RUN_TEST(traverse_json_no_key);
   RUN_TEST(last_avg_unknown_counter);
   RUN_TEST(schema_and_data);
 

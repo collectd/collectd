@@ -6169,72 +6169,6 @@ AC_SUBST([LIBXENCTL_CPPFLAGS])
 AC_SUBST([LIBXENCTL_LDFLAGS])
 # }}}
 
-# --with-libyajl {{{
-AC_ARG_WITH([libyajl],
-  [AS_HELP_STRING([--with-libyajl@<:@=PREFIX@:>@], [Path to libyajl.])],
-  [
-    if test "x$withval" != "xno" && test "x$withval" != "xyes"; then
-      with_libyajl_cppflags="-I$withval/include"
-      with_libyajl_ldflags="-L$withval/lib"
-      with_libyajl="yes"
-    else
-      with_libyajl="$withval"
-    fi
-  ],
-  [with_libyajl="yes"]
-)
-
-if test "x$with_libyajl" = "xyes"; then
-  SAVE_CPPFLAGS="$CPPFLAGS"
-  CPPFLAGS="$CPPFLAGS $with_libyajl_cppflags"
-
-  AC_CHECK_HEADERS([yajl/yajl_parse.h],
-    [with_libyajl="yes"],
-    [with_libyajl="no (yajl/yajl_parse.h not found)"]
-  )
-
-  AC_CHECK_HEADERS([yajl/yajl_tree.h],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (yajl/yajl_tree.h not found)"]
-  )
-
-  AC_CHECK_HEADERS([yajl/yajl_version.h])
-
-  CPPFLAGS="$SAVE_CPPFLAGS"
-fi
-
-if test "x$with_libyajl" = "xyes"; then
-  SAVE_LDFLAGS="$LDFLAGS"
-  LDFLAGS="$LDFLAGS $with_libyajl_ldflags"
-
-  AC_CHECK_LIB([yajl], [yajl_alloc],
-    [with_libyajl="yes"],
-    [with_libyajl="no (Symbol 'yajl_alloc' not found)"]
-  )
-
-  AC_CHECK_LIB([yajl], [yajl_tree_parse],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (Symbol 'yajl_tree_parse' not found)"]
-  )
-
-  LDFLAGS="$SAVE_LDFLAGS"
-fi
-
-if test "x$with_libyajl" = "xyes"; then
-  BUILD_WITH_LIBYAJL_CPPFLAGS="$with_libyajl_cppflags"
-  BUILD_WITH_LIBYAJL_LDFLAGS="$with_libyajl_ldflags"
-  BUILD_WITH_LIBYAJL_LIBS="-lyajl"
-  AC_DEFINE([HAVE_LIBYAJL], [1], [Define if libyajl is present and usable.])
-fi
-
-AC_SUBST([BUILD_WITH_LIBYAJL_CPPFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LDFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LIBS])
-
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL], [test "x$with_libyajl" = "xyes"])
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL2], [test "x$with_libyajl$with_libyajl2" = "xyesyes"])
-# }}}
-
 # --with-mic {{{
 with_mic_cppflags="-I/opt/intel/mic/sysmgmt/sdk/include"
 with_mic_ldflags="-L/opt/intel/mic/sysmgmt/sdk/lib/Linux"
@@ -7041,7 +6975,7 @@ if test "x$ac_system" = "xLinux"; then
     plugin_cpusleep="yes"
   fi
 
-  if test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+  if test "x$with_libjson_c" = "xyes"; then
     plugin_ovs_events="yes"
     plugin_ovs_stats="yes"
   fi
@@ -7149,11 +7083,11 @@ if test "x$with_libopenipmipthread" = "xyes"; then
   plugin_ipmi="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libyajl" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$with_libjson_c" = "xyes"; then
   plugin_curl_json="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$with_libjson_c" = "xyes"; then
   plugin_write_stackdriver="yes"
 fi
 
@@ -7181,7 +7115,7 @@ if test "x$have_strptime" != "xyes"; then
   plugin_bind="no (strptime not found)"
 fi
 
-if test "x$with_libyajl" = "xyes"; then
+if test "x$with_libjson_c" = "xyes"; then
   plugin_ceph="yes"
   plugin_sysevent="yes"
 fi
@@ -7938,7 +7872,6 @@ AC_MSG_RESULT([    libvarnish  . . . . . $with_libvarnish])
 AC_MSG_RESULT([    libvirt . . . . . . . $with_libvirt])
 AC_MSG_RESULT([    libxenctrl  . . . . . $with_libxenctrl])
 AC_MSG_RESULT([    libxml2 . . . . . . . $with_libxml2])
-AC_MSG_RESULT([    libyajl . . . . . . . $with_libyajl])
 AC_MSG_RESULT([    libze_loader. . . . . $with_level_zero])
 AC_MSG_RESULT([    oracle  . . . . . . . $with_oracle])
 AC_MSG_RESULT([    protobuf-c  . . . . . $have_protoc_c])

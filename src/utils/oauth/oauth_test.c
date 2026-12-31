@@ -74,6 +74,14 @@ struct {
         TIME_T_TO_CDTIME_T_STATIC(5),
     },
     {
+        /* fractions are cut off */
+        "{\"access_token\":\"token\",\"expires_in\":59.9}",
+        /* status = */ 0,
+        "token",
+        TIME_T_TO_CDTIME_T_STATIC(59),
+    },
+    {NULL, -1, NULL, 0},
+    {
         /* expires_in is a string */
         "{\"access_token\":\"token\",\"expires_in\":\"3600\"}",
         /* status = */ -1,

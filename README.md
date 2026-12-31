@@ -333,14 +333,14 @@ ways.
     The plugin monitors the link status of Open vSwitch (OVS) connected
     interfaces, dispatches the values to collectd and sends the notification
     whenever the link state change occurs in the OVS database. It requires
-    YAJL library to be installed.
+    the json-c library to be installed.
     Detailed instructions for installing and setting up Open vSwitch, see
     OVS documentation.
     <http://openvswitch.org/support/dist-docs/INSTALL.rst.html>
 
   - **ovs_stats:**
     The plugin collects the statistics of OVS connected bridges and
-    interfaces. It requires YAJL library to be installed.
+    interfaces. It requires the json-c library to be installed.
     Detailed instructions for installing and setting up Open vSwitch, see
     OVS documentation.
     <http://openvswitch.org/support/dist-docs/INSTALL.rst.html>
@@ -869,6 +869,11 @@ To compile collectd from source you will need:
   intel_pmu shared object correctly.
   <https://github.com/andikleen/pmu-tools>
 
+* **libjson-c** 0.14 or later _(optional):_
+  Parse JSON data. This is needed for the `ceph`, `curl_json`, `ovs_events`,
+  `ovs_stats`, `sysevent`, and `write_stackdriver` plugins.
+  <https://github.com/json-c/json-c>
+
 * **libjvm** _(optional):_
   Library that encapsulates the `Java Virtual Machine` (JVM). This library is
   used by the `java` plugin to execute Java bytecode.
@@ -1046,11 +1051,6 @@ To compile collectd from source you will need:
 
 * **libxmms** _(optional):_
   <http://www.xmms.org/>
-
-* **libyajl** _(optional):_
-  Parse JSON data. This is needed for the `ceph`, `curl_json`, `ovs_events`,
-  `ovs_stats` and `log_logstash` plugins.
-  <http://github.com/lloyd/yajl>
 
 * **libvarnish** _(optional):_
   Fetches statistics from a Varnish instance. This is needed for the

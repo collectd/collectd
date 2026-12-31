@@ -163,6 +163,26 @@ DEF_TEST(receive) {
                           "\"syslogMsg\":\"{\\\"@message\\\":\\\"m\\\"} "
                           "trailing\","),
       },
+      /* Text that happens to be valid JSON is still text. */
+      {
+          .title = "a number",
+          .message = "42",
+          .want_severity = NOTIF_OKAY,
+          .want = PAYLOAD("example.com", "unknown", "\"syslogMsg\":\"42\","),
+      },
+      {
+          .title = "null",
+          .message = "null",
+          .want_severity = NOTIF_OKAY,
+          .want = PAYLOAD("example.com", "unknown", "\"syslogMsg\":\"null\","),
+      },
+      {
+          .title = "an array",
+          .message = "[\"@message\"]",
+          .want_severity = NOTIF_OKAY,
+          .want = PAYLOAD("example.com", "unknown",
+                          "\"syslogMsg\":\"[\\\"@message\\\"]\","),
+      },
   };
 
   for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
@@ -189,6 +209,7 @@ DEF_TEST(regex_filter) {
       {"{\"@message\":\"other\",\"@source_host\":\"disk\"}", 0},
       {"{\"@source_host\":\"disk\"}", 0},
       {"disk full", 1},
+      {"\"disk\"", 1},
       {"other", 0},
   };
 
