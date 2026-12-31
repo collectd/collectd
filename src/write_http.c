@@ -293,16 +293,17 @@ static int flush_resource_metrics(wh_callback_t *cb) {
     status = EINVAL;
   }
 
-  if (status != 0) {
-    pthread_mutex_unlock(&cb->send_buffer_lock);
-    STRBUF_DESTROY(buf);
-    return status;
-  }
-
+  /* Also drop the metrics on errors. Formatting them would fail again, and they
+   * would accumulate in memory. */
   resource_metrics_reset(&cb->resource_metrics);
   cb->send_buffer_init_time = cdtime();
 
   pthread_mutex_unlock(&cb->send_buffer_lock);
+
+  if (status != 0) {
+    STRBUF_DESTROY(buf);
+    return status;
+  }
 
   status = wh_post(cb, buf.ptr, buf.pos);
   STRBUF_DESTROY(buf);

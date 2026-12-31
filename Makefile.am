@@ -2518,6 +2518,21 @@ write_http_la_SOURCES = \
 write_http_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
 write_http_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 write_http_la_LIBADD = libcmds.la libformat_json.la libformat_influxdb.la $(BUILD_WITH_LIBCURL_LIBS)
+
+test_plugin_write_http_SOURCES = \
+	src/write_http_test.c \
+	src/utils/curl_stats/curl_stats.c \
+	src/utils/format_kairosdb/format_kairosdb.c \
+	src/testing.h
+test_plugin_write_http_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+test_plugin_write_http_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_write_http_LDADD = \
+	libcmds.la \
+	libformat_json.la \
+	libformat_influxdb.la \
+	libplugin_mock.la \
+	$(BUILD_WITH_LIBCURL_LIBS)
+check_PROGRAMS += test_plugin_write_http
 endif
 
 if BUILD_PLUGIN_WRITE_INFLUXDB_UDP
