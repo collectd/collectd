@@ -1453,6 +1453,12 @@ pkglib_LTLIBRARIES += irq.la
 irq_la_SOURCES = src/irq.c
 irq_la_LDFLAGS = $(PLUGIN_LDFLAGS)
 irq_la_LIBADD = libignorelist.la
+
+test_plugin_irq_SOURCES = src/irq_test.c
+test_plugin_irq_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_irq_LDADD = libplugin_mock.la libignorelist.la
+check_PROGRAMS += test_plugin_irq
+TESTS += test_plugin_irq
 endif
 
 if BUILD_PLUGIN_JAVA
