@@ -466,7 +466,15 @@ DEF_TEST(format_json_metric_identity) {
   return 0;
 }
 
+DEF_TEST(label_set_buffer_full) {
+  char storage[2];
+  strbuf_t buf = STRBUF_CREATE_STATIC(storage);
+  EXPECT_EQ_INT(ENOSPC, format_json_label_set(&buf, (label_set_t){0}));
+  return 0;
+}
+
 int main(void) {
+  RUN_TEST(label_set_buffer_full);
   RUN_TEST(notification);
   RUN_TEST(metric_family);
   RUN_TEST(metric_family_append);

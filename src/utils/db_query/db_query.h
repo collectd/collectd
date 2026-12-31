@@ -43,6 +43,9 @@ typedef int (*udb_query_create_callback_t)(udb_query_t *q, oconfig_item_t *ci);
  */
 int udb_query_create(udb_query_t ***ret_query_list, size_t *ret_query_list_len,
                      oconfig_item_t *ci, udb_query_create_callback_t cb);
+/* Parse native metric families instead of legacy data sets. */
+int udb_query_create_metric(udb_query_t ***list, size_t *num,
+                            oconfig_item_t *ci, udb_query_create_callback_t cb);
 void udb_query_free(udb_query_t **query_list, size_t query_list_len);
 
 int udb_query_pick_from_list_by_name(const char *name, udb_query_t **src_list,
@@ -57,6 +60,9 @@ const char *udb_query_get_name(udb_query_t *q);
 const char *udb_query_get_statement(udb_query_t *q);
 
 void udb_query_set_user_data(udb_query_t *q, void *user_data);
+/* Called on query destruction, including configuration failure. */
+void udb_query_set_user_data_free_func(udb_query_t *q,
+                                       void (*free_func)(void *));
 void *udb_query_get_user_data(udb_query_t *q);
 
 /*
@@ -72,6 +78,11 @@ int udb_query_prepare_result(udb_query_t const *q,
                              const char *host, const char *plugin,
                              const char *db_name, char **column_names,
                              size_t column_num);
+/* Add a connection label after preparing the result and before processing
+ * rows. Returns EEXIST if a result already defines this label. */
+int udb_query_set_metric_label(const udb_query_t *q,
+                               udb_query_preparation_area_t *area,
+                               const char *name, const char *value);
 int udb_query_handle_result(udb_query_t const *q,
                             udb_query_preparation_area_t *prep_area,
                             char **column_values);
