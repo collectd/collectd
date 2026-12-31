@@ -47,6 +47,17 @@ static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static ignorelist_t *ignorelist;
 
+/* Label names from the OpenTelemetry semantic conventions. */
+static char const *const cpu_label = "cpu.logical_number";
+
+/* Namespaced label names, in the style of the "system.interrupt.count" metric
+ * family. */
+static char const *const irq_label = "system.interrupt.id";
+static char const *const device_label = "system.interrupt.device";
+static char const *const trigger_label = "system.interrupt.trigger";
+static char const *const kernel_module_label = "system.interrupt.kernel_module";
+static char const *const name_label = "system.interrupt.name";
+
 /*
  * Private functions
  */
@@ -146,27 +157,23 @@ static int irq_read_data(metric_family_t *fam) {
 
     /* First field is irq name and colon */
     char *irq_name = fields[0];
-    size_t irq_name_len = strlen(irq_name);
-    if ((irq_name_len < 2) || (irq_name[irq_name_len - 1] != ':')) {
+    if (!string_trim_right(irq_name, ":")) {
       continue;
     }
-    /* strip colon */
-    irq_name[irq_name_len - 1] = 0;
-    irq_name_len--;
 
     if (ignorelist_match(ignorelist, irq_name) != 0)
       continue;
 
     metric_t m = {0};
-    metric_label_set(&m, "id", irq_name);
+    metric_label_set(&m, irq_label, irq_name);
 
     if (fields_num == cpu_count + 4) {
-      metric_label_set(&m, "device", fields[fields_num - 3]);
-      metric_label_set(&m, "trigger", fields[fields_num - 2]);
-      metric_label_set(&m, "kernel_module", fields[fields_num - 1]);
+      metric_label_set(&m, device_label, fields[fields_num - 3]);
+      metric_label_set(&m, trigger_label, fields[fields_num - 2]);
+      metric_label_set(&m, kernel_module_label, fields[fields_num - 1]);
     } else if (fields_num == cpu_count + 2) {
       // in this case, the last column is a human-readable name
-      metric_label_set(&m, "name", fields[fields_num - 1]);
+      metric_label_set(&m, name_label, fields[fields_num - 1]);
     } else if (fields_num <= cpu_count + 1) {
       // no-op
     } else {
@@ -176,12 +183,12 @@ static int irq_read_data(metric_family_t *fam) {
 
     for (int i = 1; i <= irq_values_to_parse; i++) {
       /* Per-CPU value */
-      value_t v;
-      int status = parse_value(fields[i], &v, DS_TYPE_DERIVE);
+      value_t v = {0};
+      int status = parse_value(fields[i], &v, METRIC_TYPE_COUNTER);
       if (status != 0)
         break;
 
-      metric_family_append(fam, "cpu", cpu_names[i - 1], v, &m);
+      metric_family_append(fam, cpu_label, cpu_names[i - 1], v, &m);
     }
 
     metric_reset(&m);
@@ -227,7 +234,7 @@ static int irq_read_data(metric_family_t *fam) {
               evs->ev_strings + evs->ev_grouplen + 1);
 
     if (ignorelist_match(ignorelist, irqname) == 0) {
-      metric_family_append(fam, "id", irqname,
+      metric_family_append(fam, irq_label, irqname,
                            (value_t){.counter = evs->ev_count}, NULL);
     }
 
@@ -242,6 +249,8 @@ static int irq_read_data(metric_family_t *fam) {
 static int irq_read(void) {
   metric_family_t fam = {
       .name = "system.interrupt.count",
+      .help = "Number of interrupts handled, by interrupt source.",
+      .unit = "{interrupt}",
       .type = METRIC_TYPE_COUNTER,
   };
 
