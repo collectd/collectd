@@ -454,13 +454,7 @@ test_format_graphite_LDADD = \
 libformat_json_la_SOURCES = \
 	src/utils/format_json/format_json.c \
 	src/utils/format_json/format_json.h
-libformat_json_la_CPPFLAGS  = $(AM_CPPFLAGS)
-libformat_json_la_LDFLAGS   = $(AM_LDFLAGS)
-libformat_json_la_LIBADD    =
-if BUILD_WITH_LIBYAJL
-libformat_json_la_CPPFLAGS += $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-libformat_json_la_LDFLAGS  += $(BUILD_WITH_LIBYAJL_LDFLAGS)
-libformat_json_la_LIBADD   += $(BUILD_WITH_LIBYAJL_LIBS)
+libformat_json_la_LIBADD = libjson_writer.la
 
 check_PROGRAMS += test_format_json
 
@@ -472,7 +466,6 @@ test_format_json_LDADD = \
 	libmetadata.la \
 	libplugin_mock.la \
 	-lm
-endif
 
 if BUILD_PLUGIN_CEPH
 test_plugin_ceph_SOURCES = src/ceph_test.c
@@ -658,18 +651,14 @@ endif
 endif
 endif
 
-if BUILD_WITH_LIBYAJL2
 noinst_LTLIBRARIES += libformat_stackdriver.la
 libformat_stackdriver_la_SOURCES = \
 	src/utils/format_stackdriver/format_stackdriver.c \
 	src/utils/format_stackdriver/format_stackdriver.h
-libformat_stackdriver_la_CPPFLAGS = \
-	$(AM_CPPFLAGS) \
-	$(BUILD_WITH_LIBYAJL_CPPFLAGS)
 libformat_stackdriver_la_LIBADD = \
 	libavltree.la \
-	$(BUILD_WITH_LIBSSL_LIBS) \
-	$(BUILD_WITH_LIBYAJL_LIBS)
+	libjson_writer.la \
+	$(BUILD_WITH_LIBSSL_LIBS)
 
 check_PROGRAMS += test_format_stackdriver
 TESTS += test_format_stackdriver
@@ -680,7 +669,6 @@ test_format_stackdriver_LDADD = \
 	libformat_stackdriver.la \
 	libplugin_mock.la \
 	-lm
-endif
 
 if BUILD_PLUGIN_AGGREGATION
 pkglib_LTLIBRARIES += aggregation.la
@@ -856,17 +844,15 @@ if BUILD_PLUGIN_CONNECTIVITY
 pkglib_LTLIBRARIES += connectivity.la
 connectivity_la_SOURCES = src/connectivity.c
 connectivity_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
-connectivity_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-connectivity_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-connectivity_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) $(BUILD_WITH_LIBMNL_LIBS) libignorelist.la
+connectivity_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+connectivity_la_LIBADD = libignorelist.la libjson_writer.la $(BUILD_WITH_LIBMNL_LIBS)
 
 test_plugin_connectivity_SOURCES = \
 	src/connectivity_test.c \
 	src/testing.h
 test_plugin_connectivity_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
-test_plugin_connectivity_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_connectivity_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_connectivity_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBMNL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_connectivity_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_connectivity_LDADD = libplugin_mock.la libignorelist.la libjson_writer.la $(BUILD_WITH_LIBMNL_LIBS)
 check_PROGRAMS += test_plugin_connectivity
 endif
 
@@ -1359,16 +1345,14 @@ endif
 if BUILD_PLUGIN_LOG_LOGSTASH
 pkglib_LTLIBRARIES += log_logstash.la
 log_logstash_la_SOURCES = src/log_logstash.c
-log_logstash_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-log_logstash_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-log_logstash_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+log_logstash_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+log_logstash_la_LIBADD = libjson_writer.la
 
 test_plugin_log_logstash_SOURCES = \
 	src/log_logstash_test.c \
 	src/testing.h
-test_plugin_log_logstash_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_log_logstash_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_log_logstash_LDADD = libplugin_mock.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_log_logstash_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_log_logstash_LDADD = libplugin_mock.la libjson_writer.la
 check_PROGRAMS += test_plugin_log_logstash
 endif
 
@@ -1756,14 +1740,14 @@ ovs_events_la_SOURCES = \
 	src/utils/ovs/ovs.h
 ovs_events_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 ovs_events_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_events_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_events_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 
 test_utils_ovs_SOURCES = \
 	src/utils/ovs/ovs_test.c \
 	src/testing.h
 test_utils_ovs_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 test_utils_ovs_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_utils_ovs_LDADD = libplugin_mock.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_utils_ovs_LDADD = libplugin_mock.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 check_PROGRAMS += test_utils_ovs
 endif
 
@@ -1775,7 +1759,7 @@ ovs_stats_la_SOURCES = \
 	src/utils/ovs/ovs.h
 ovs_stats_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 ovs_stats_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_stats_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_stats_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 endif
 
 if BUILD_PLUGIN_PCIE_ERRORS
@@ -1897,16 +1881,14 @@ endif
 if BUILD_PLUGIN_PROCEVENT
 pkglib_LTLIBRARIES += procevent.la
 procevent_la_SOURCES = src/procevent.c
-procevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-procevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-procevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+procevent_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+procevent_la_LIBADD = libignorelist.la libjson_writer.la
 
 test_plugin_procevent_SOURCES = \
 	src/procevent_test.c \
 	src/testing.h
-test_plugin_procevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_procevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_procevent_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_procevent_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_procevent_LDADD = libplugin_mock.la libignorelist.la libjson_writer.la
 check_PROGRAMS += test_plugin_procevent
 endif
 
@@ -2125,7 +2107,7 @@ pkglib_LTLIBRARIES += sysevent.la
 sysevent_la_SOURCES = src/sysevent.c
 sysevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 sysevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-sysevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+sysevent_la_LIBADD = libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 
 test_plugin_sysevent_SOURCES = \
 	src/sysevent_test.c \
@@ -2134,7 +2116,7 @@ test_plugin_sysevent_SOURCES = \
 	src/testing.h
 test_plugin_sysevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 test_plugin_sysevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_sysevent_LDADD = libplugin_mock.la liboconfig.la libignorelist.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_sysevent_LDADD = libplugin_mock.la liboconfig.la libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
 check_PROGRAMS += test_plugin_sysevent
 endif
 

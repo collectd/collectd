@@ -30,18 +30,8 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/json/json_writer.h"
 #include "utils_cache.h"
-
-#if HAVE_LIBYAJL
-#include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
-#endif
 
 static int json_escape_string(char *buffer, size_t buffer_size, /* {{{ */
                               const char *string) {
@@ -470,172 +460,156 @@ int format_json_value_list(char *buffer, /* {{{ */
                                         (*ret_buffer_free) - 2);
 } /* }}} int format_json_value_list */
 
-#if HAVE_LIBYAJL
-static int json_add_string(yajl_gen g, char const *str) /* {{{ */
+#define CHECK(f)                                                               \
+  do {                                                                         \
+    int status = (f);                                                          \
+    if (status != 0) {                                                         \
+      ERROR("format_json: %s failed with status %d", #f, status);              \
+      return status;                                                           \
+    }                                                                          \
+  } while (0)
+
+/* Add a formatted string. */
+__attribute__((format(printf, 2, 3))) static int
+json_addf(json_writer_t *w, char const *format, ...) /* {{{ */
 {
-  if (str == NULL)
-    return (int)yajl_gen_null(g);
+  char buffer[2 * DATA_MAX_NAME_LEN + sizeof("collectd__")];
+  va_list ap;
 
-  return (int)yajl_gen_string(g, (const unsigned char *)str,
-                              (unsigned int)strlen(str));
-} /* }}} int json_add_string */
+  va_start(ap, format);
+  vsnprintf(buffer, sizeof(buffer), format, ap);
+  va_end(ap);
 
-#define JSON_ADD(g, str)                                                       \
-  do {                                                                         \
-    yajl_gen_status status = json_add_string(g, str);                          \
-    if (status != yajl_gen_status_ok) {                                        \
-      return -1;                                                               \
-    }                                                                          \
-  } while (0)
+  return json_writer_string(w, buffer);
+} /* }}} int json_addf */
 
-#define JSON_ADDF(g, format, ...)                                              \
-  do {                                                                         \
-    char *str = ssnprintf_alloc(format, __VA_ARGS__);                          \
-    yajl_gen_status status = json_add_string(g, str);                          \
-    free(str);                                                                 \
-    if (status != yajl_gen_status_ok) {                                        \
-      return -1;                                                               \
-    }                                                                          \
-  } while (0)
+/* Add a key. Colons are not allowed in label names. */
+static int json_add_label(json_writer_t *w, char const *name) /* {{{ */
+{
+  char label[DATA_MAX_NAME_LEN];
 
-#define JSON_ADD_LABEL(g, str)                                                 \
-  do {                                                                         \
-    char *label = strdup(str);                                                 \
-    if (label == NULL)                                                         \
-      return -1;                                                               \
-    int len = strlen(str);                                                     \
-    for (int i = 0; i < len; i++)                                              \
-      if (label[i] == ':')                                                     \
-        label[i] = '_';                                                        \
-    yajl_gen_status status = json_add_string(g, label);                        \
-    free(label);                                                               \
-    if (status != yajl_gen_status_ok) {                                        \
-      return -1;                                                               \
-    }                                                                          \
-  } while (0)
+  sstrncpy(label, name, sizeof(label));
+  for (char *c = label; (c = strchr(c, ':')) != NULL;)
+    *c = '_';
 
-#define CHECK_SUCCESS(cmd)                                                     \
-  do {                                                                         \
-    yajl_gen_status s = (cmd);                                                 \
-    if (s != yajl_gen_status_ok) {                                             \
-      return (int)s;                                                           \
-    }                                                                          \
-  } while (0)
+  return json_writer_string(w, label);
+} /* }}} int json_add_label */
 
-static int format_json_meta(yajl_gen g, notification_meta_t *meta) /* {{{ */
+static int format_json_meta(json_writer_t *w,
+                            notification_meta_t *meta) /* {{{ */
 {
   if (meta == NULL)
     return 0;
 
-  JSON_ADD_LABEL(g, meta->name);
+  CHECK(json_add_label(w, meta->name));
   switch (meta->type) {
   case NM_TYPE_STRING:
-    JSON_ADD(g, meta->nm_value.nm_string);
+    CHECK(json_writer_string(w, meta->nm_value.nm_string));
     break;
   case NM_TYPE_SIGNED_INT:
-    JSON_ADDF(g, "%" PRIi64, meta->nm_value.nm_signed_int);
+    CHECK(json_addf(w, "%" PRIi64, meta->nm_value.nm_signed_int));
     break;
   case NM_TYPE_UNSIGNED_INT:
-    JSON_ADDF(g, "%" PRIu64, meta->nm_value.nm_unsigned_int);
+    CHECK(json_addf(w, "%" PRIu64, meta->nm_value.nm_unsigned_int));
     break;
   case NM_TYPE_DOUBLE:
-    JSON_ADDF(g, JSON_GAUGE_FORMAT, meta->nm_value.nm_double);
+    CHECK(json_addf(w, JSON_GAUGE_FORMAT, meta->nm_value.nm_double));
     break;
   case NM_TYPE_BOOLEAN:
-    JSON_ADD(g, meta->nm_value.nm_boolean ? "true" : "false");
+    CHECK(json_writer_string(w, meta->nm_value.nm_boolean ? "true" : "false"));
     break;
   default:
     ERROR("format_json_meta: unknown meta data type %d (name \"%s\")",
           meta->type, meta->name);
-    CHECK_SUCCESS(yajl_gen_null(g));
+    CHECK(json_writer_null(w));
   }
 
-  return format_json_meta(g, meta->next);
+  return format_json_meta(w, meta->next);
 } /* }}} int format_json_meta */
 
-static int format_time(yajl_gen g, cdtime_t t) /* {{{ */
+static int format_time(json_writer_t *w, cdtime_t t) /* {{{ */
 {
   char buffer[RFC3339NANO_SIZE] = "";
 
   if (rfc3339nano(buffer, sizeof(buffer), t) != 0)
     return -1;
 
-  JSON_ADD(g, buffer);
+  CHECK(json_writer_string(w, buffer));
   return 0;
 } /* }}} int format_time */
 
-static int format_alert(yajl_gen g, notification_t const *n) /* {{{ */
+static int format_alert(json_writer_t *w, notification_t const *n) /* {{{ */
 {
-  CHECK_SUCCESS(yajl_gen_array_open(g)); /* BEGIN array */
-  CHECK_SUCCESS(yajl_gen_map_open(g));   /* BEGIN alert */
+  CHECK(json_writer_array_open(w));  /* BEGIN array */
+  CHECK(json_writer_object_open(w)); /* BEGIN alert */
 
   /*
    * labels
    */
-  JSON_ADD(g, "labels");
-  CHECK_SUCCESS(yajl_gen_map_open(g)); /* BEGIN labels */
+  CHECK(json_writer_string(w, "labels"));
+  CHECK(json_writer_object_open(w)); /* BEGIN labels */
 
-  JSON_ADD(g, "alertname");
+  CHECK(json_writer_string(w, "alertname"));
   if (strncmp(n->plugin, n->type, strlen(n->plugin)) == 0)
-    JSON_ADDF(g, "collectd_%s", n->type);
+    CHECK(json_addf(w, "collectd_%s", n->type));
   else
-    JSON_ADDF(g, "collectd_%s_%s", n->plugin, n->type);
+    CHECK(json_addf(w, "collectd_%s_%s", n->plugin, n->type));
 
-  JSON_ADD(g, "instance");
-  JSON_ADD(g, n->host);
+  CHECK(json_writer_string(w, "instance"));
+  CHECK(json_writer_string(w, n->host));
 
   /* mangling of plugin instance and type instance into labels is copied from
    * the Prometheus collectd exporter. */
   if (strlen(n->plugin_instance) > 0) {
-    JSON_ADD(g, n->plugin);
-    JSON_ADD(g, n->plugin_instance);
+    CHECK(json_writer_string(w, n->plugin));
+    CHECK(json_writer_string(w, n->plugin_instance));
   }
   if (strlen(n->type_instance) > 0) {
     if (strlen(n->plugin_instance) > 0)
-      JSON_ADD(g, "type");
+      CHECK(json_writer_string(w, "type"));
     else
-      JSON_ADD(g, n->plugin);
-    JSON_ADD(g, n->type_instance);
+      CHECK(json_writer_string(w, n->plugin));
+    CHECK(json_writer_string(w, n->type_instance));
   }
 
-  JSON_ADD(g, "service");
-  JSON_ADD(g, "collectd");
+  CHECK(json_writer_string(w, "service"));
+  CHECK(json_writer_string(w, "collectd"));
 
-  CHECK_SUCCESS(yajl_gen_map_close(g)); /* END labels */
+  CHECK(json_writer_object_close(w)); /* END labels */
 
   /*
    * annotations
    */
-  JSON_ADD(g, "annotations");
-  CHECK_SUCCESS(yajl_gen_map_open(g)); /* BEGIN annotations */
+  CHECK(json_writer_string(w, "annotations"));
+  CHECK(json_writer_object_open(w)); /* BEGIN annotations */
 
-  JSON_ADD(g, "severity");
-  JSON_ADD(g, (n->severity == NOTIF_FAILURE)   ? "FAILURE"
-              : (n->severity == NOTIF_WARNING) ? "WARNING"
-              : (n->severity == NOTIF_OKAY)    ? "OKAY"
-                                               : "UNKNOWN");
-  JSON_ADD(g, "summary");
-  JSON_ADD(g, n->message);
+  CHECK(json_writer_string(w, "severity"));
+  CHECK(json_writer_string(w, (n->severity == NOTIF_FAILURE)   ? "FAILURE"
+                              : (n->severity == NOTIF_WARNING) ? "WARNING"
+                              : (n->severity == NOTIF_OKAY)    ? "OKAY"
+                                                               : "UNKNOWN"));
+  CHECK(json_writer_string(w, "summary"));
+  CHECK(json_writer_string(w, n->message));
 
-  if (format_json_meta(g, n->meta) != 0) {
+  if (format_json_meta(w, n->meta) != 0) {
     return -1;
   }
 
-  CHECK_SUCCESS(yajl_gen_map_close(g)); /* END annotations */
+  CHECK(json_writer_object_close(w)); /* END annotations */
 
-  JSON_ADD(g, "startsAt");
-  if (format_time(g, n->time) != 0) {
+  CHECK(json_writer_string(w, "startsAt"));
+  if (format_time(w, n->time) != 0) {
     return -1;
   }
   if (n->severity == NOTIF_OKAY) {
-    JSON_ADD(g, "endsAt");
-    if (format_time(g, n->time) != 0) {
+    CHECK(json_writer_string(w, "endsAt"));
+    if (format_time(w, n->time) != 0) {
       return -1;
     }
   }
 
-  CHECK_SUCCESS(yajl_gen_map_close(g));   /* END alert */
-  CHECK_SUCCESS(yajl_gen_array_close(g)); /* END array */
+  CHECK(json_writer_object_close(w)); /* END alert */
+  CHECK(json_writer_array_close(w));  /* END array */
 
   return 0;
 } /* }}} format_alert */
@@ -662,61 +636,25 @@ static int format_alert(yajl_gen g, notification_t const *n) /* {{{ */
  */
 int format_json_notification(char *buffer, size_t buffer_size, /* {{{ */
                              notification_t const *n) {
-  yajl_gen g;
-  unsigned char const *out;
-#if HAVE_YAJL_V2
-  size_t unused_out_len;
-#else
-  unsigned int unused_out_len;
-#endif
-
   if ((buffer == NULL) || (n == NULL))
     return EINVAL;
 
-#if HAVE_YAJL_V2
-  g = yajl_gen_alloc(NULL);
-  if (g == NULL)
-    return -1;
-#if COLLECT_DEBUG
-  yajl_gen_config(g, yajl_gen_beautify, 1);
-  yajl_gen_config(g, yajl_gen_validate_utf8, 1);
-#endif
+  json_writer_t *w = json_writer_create();
+  if (w == NULL)
+    return ENOMEM;
 
-#else /* !HAVE_YAJL_V2 */
-  yajl_gen_config conf = {0};
-#if COLLECT_DEBUG
-  conf.beautify = 1;
-  conf.indentString = "  ";
-#endif
-  g = yajl_gen_alloc(&conf, NULL);
-  if (g == NULL)
-    return -1;
-#endif
-
-  if (format_alert(g, n) != 0) {
-    yajl_gen_clear(g);
-    yajl_gen_free(g);
-    return -1;
+  int status = format_alert(w, n);
+  if (status != 0) {
+    json_writer_destroy(w);
+    return status;
   }
 
   /* copy to output buffer */
-  if (yajl_gen_get_buf(g, &out, &unused_out_len) != yajl_gen_status_ok) {
-    yajl_gen_clear(g);
-    yajl_gen_free(g);
-    return -1;
-  }
-  sstrncpy(buffer, (void *)out, buffer_size);
+  char const *out = NULL;
+  status = json_writer_get(w, &out);
+  if (status == 0)
+    sstrncpy(buffer, out, buffer_size);
 
-  yajl_gen_clear(g);
-  yajl_gen_free(g);
-  return 0;
+  json_writer_destroy(w);
+  return status;
 } /* }}} format_json_notification */
-#else
-int format_json_notification(__attribute__((unused)) char *buffer,
-                             __attribute__((unused))
-                             size_t buffer_size, /* {{{ */
-                             __attribute__((unused)) notification_t const *n) {
-  ERROR("format_json_notification: Not available (requires libyajl).");
-  return ENOTSUP;
-} /* }}} int format_json_notification */
-#endif

@@ -30,16 +30,7 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
-
-#include <sys/types.h>
-#include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
+#include "utils/json/json_writer.h"
 
 #if COLLECT_DEBUG
 static int log_level = LOG_DEBUG;
@@ -72,59 +63,36 @@ static int log_logstash_config(const char *key, const char *value) {
   return 0;
 } /* int log_logstash_config (const char *, const char *) */
 
-static void log_logstash_print(yajl_gen g, int severity,
+/* log_logstash_print adds the log level and the time to the JSON object "w",
+ * writes the object to the log file and frees "w". */
+static void log_logstash_print(json_writer_t *w, int severity,
                                cdtime_t timestamp_time) {
   FILE *fh;
   bool do_close = false;
   struct tm timestamp_tm;
   char timestamp_str[64];
-  const unsigned char *buf;
-#if HAVE_YAJL_V2
-  size_t len;
-#else
-  unsigned int len;
-#endif
 
-  if (yajl_gen_string(g, (u_char *)"level", strlen("level")) !=
-      yajl_gen_status_ok)
-    goto err;
-
+  json_writer_string(w, "level");
   switch (severity) {
   case LOG_ERR:
-    if (yajl_gen_string(g, (u_char *)"error", strlen("error")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "error");
     break;
   case LOG_WARNING:
-    if (yajl_gen_string(g, (u_char *)"warning", strlen("warning")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "warning");
     break;
   case LOG_NOTICE:
-    if (yajl_gen_string(g, (u_char *)"notice", strlen("notice")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "notice");
     break;
   case LOG_INFO:
-    if (yajl_gen_string(g, (u_char *)"info", strlen("info")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "info");
     break;
   case LOG_DEBUG:
-    if (yajl_gen_string(g, (u_char *)"debug", strlen("debug")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "debug");
     break;
   default:
-    if (yajl_gen_string(g, (u_char *)"unknown", strlen("unknown")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "unknown");
     break;
   }
-
-  if (yajl_gen_string(g, (u_char *)"@timestamp", strlen("@timestamp")) !=
-      yajl_gen_status_ok)
-    goto err;
 
   gmtime_r(&CDTIME_T_TO_TIME_T(timestamp_time), &timestamp_tm);
 
@@ -135,15 +103,18 @@ static void log_logstash_print(yajl_gen g, int severity,
            &timestamp_tm);
   timestamp_str[sizeof(timestamp_str) - 1] = '\0';
 
-  if (yajl_gen_string(g, (u_char *)timestamp_str, strlen(timestamp_str)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, "@timestamp");
+  json_writer_string(w, timestamp_str);
+  json_writer_object_close(w);
 
-  if (yajl_gen_map_close(g) != yajl_gen_status_ok)
-    goto err;
+  /* All errors of the functions above are reported here. */
+  char const *json = NULL;
+  if (json_writer_get(w, &json) != 0) {
+    json_writer_destroy(w);
+    fprintf(stderr, "Could not correctly generate JSON message\n");
+    return;
+  }
 
-  if (yajl_gen_get_buf(g, &buf, &len) != yajl_gen_status_ok)
-    goto err;
   pthread_mutex_lock(&file_lock);
 
   if (log_file == NULL) {
@@ -163,7 +134,7 @@ static void log_logstash_print(yajl_gen g, int severity,
     fprintf(stderr, "log_logstash plugin: fopen (%s) failed: %s\n", log_file,
             STRERRNO);
   } else {
-    fprintf(fh, "%s\n", buf);
+    fprintf(fh, "%s\n", json);
     if (do_close) {
       fclose(fh);
     } else {
@@ -171,13 +142,7 @@ static void log_logstash_print(yajl_gen g, int severity,
     }
   }
   pthread_mutex_unlock(&file_lock);
-  yajl_gen_free(g);
-  return;
-
-err:
-  yajl_gen_free(g);
-  fprintf(stderr, "Could not correctly generate JSON message\n");
-  return;
+  json_writer_destroy(w);
 } /* void log_logstash_print */
 
 static void log_logstash_log(int severity, const char *msg,
@@ -185,140 +150,68 @@ static void log_logstash_log(int severity, const char *msg,
   if (severity > log_level)
     return;
 
-#if HAVE_YAJL_V2
-  yajl_gen g = yajl_gen_alloc(NULL);
-#else
-  yajl_gen g = yajl_gen_alloc(&(yajl_gen_config){0}, NULL);
-#endif
-  if (g == NULL) {
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
     fprintf(stderr, "Could not allocate JSON generator.\n");
     return;
   }
 
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
-  if (yajl_gen_string(g, (u_char *)"message", strlen("message")) !=
-      yajl_gen_status_ok)
-    goto err;
-  if (yajl_gen_string(g, (u_char *)msg, strlen(msg)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_open(w);
+  json_writer_string(w, "message");
+  json_writer_string(w, msg);
 
-  log_logstash_print(g, severity, cdtime());
-  return;
-err:
-  yajl_gen_free(g);
-  fprintf(stderr, "Could not generate JSON message preamble\n");
-  return;
-
+  log_logstash_print(w, severity, cdtime());
 } /* void log_logstash_log (int, const char *) */
+
+static void add_field_if_set(json_writer_t *w, char const *name,
+                             char const *value) {
+  if (strlen(value) == 0)
+    return;
+
+  json_writer_string(w, name);
+  json_writer_string(w, value);
+}
 
 static int log_logstash_notification(const notification_t *n,
                                      user_data_t __attribute__((unused)) *
                                          user_data) {
-  yajl_gen g;
-#if HAVE_YAJL_V2
-  g = yajl_gen_alloc(NULL);
-#else
-  yajl_gen_config conf = {};
-
-  conf.beautify = 0;
-  g = yajl_gen_alloc(&conf, NULL);
-#endif
-
-  if (g == NULL) {
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
     fprintf(stderr, "Could not allocate JSON generator.\n");
     return 0;
   }
 
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
-  if (yajl_gen_string(g, (u_char *)"message", strlen("message")) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_object_open(w);
+  json_writer_string(w, "message");
   if (strlen(n->message) > 0) {
-    if (yajl_gen_string(g, (u_char *)n->message, strlen(n->message)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, n->message);
   } else {
-    if (yajl_gen_string(g, (u_char *)"notification without a message",
-                        strlen("notification without a message")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "notification without a message");
   }
 
-  if (strlen(n->host) > 0) {
-    if (yajl_gen_string(g, (u_char *)"host", strlen("host")) !=
-        yajl_gen_status_ok)
-      goto err;
-    if (yajl_gen_string(g, (u_char *)n->host, strlen(n->host)) !=
-        yajl_gen_status_ok)
-      goto err;
-  }
-  if (strlen(n->plugin) > 0) {
-    if (yajl_gen_string(g, (u_char *)"plugin", strlen("plugin")) !=
-        yajl_gen_status_ok)
-      goto err;
-    if (yajl_gen_string(g, (u_char *)n->plugin, strlen(n->plugin)) !=
-        yajl_gen_status_ok)
-      goto err;
-  }
-  if (strlen(n->plugin_instance) > 0) {
-    if (yajl_gen_string(g, (u_char *)"plugin_instance",
-                        strlen("plugin_instance")) != yajl_gen_status_ok)
-      goto err;
-    if (yajl_gen_string(g, (u_char *)n->plugin_instance,
-                        strlen(n->plugin_instance)) != yajl_gen_status_ok)
-      goto err;
-  }
-  if (strlen(n->type) > 0) {
-    if (yajl_gen_string(g, (u_char *)"type", strlen("type")) !=
-        yajl_gen_status_ok)
-      goto err;
-    if (yajl_gen_string(g, (u_char *)n->type, strlen(n->type)) !=
-        yajl_gen_status_ok)
-      goto err;
-  }
-  if (strlen(n->type_instance) > 0) {
-    if (yajl_gen_string(g, (u_char *)"type_instance",
-                        strlen("type_instance")) != yajl_gen_status_ok)
-      goto err;
-    if (yajl_gen_string(g, (u_char *)n->type_instance,
-                        strlen(n->type_instance)) != yajl_gen_status_ok)
-      goto err;
-  }
+  add_field_if_set(w, "host", n->host);
+  add_field_if_set(w, "plugin", n->plugin);
+  add_field_if_set(w, "plugin_instance", n->plugin_instance);
+  add_field_if_set(w, "type", n->type);
+  add_field_if_set(w, "type_instance", n->type_instance);
 
-  if (yajl_gen_string(g, (u_char *)"severity", strlen("severity")) !=
-      yajl_gen_status_ok)
-    goto err;
-
+  json_writer_string(w, "severity");
   switch (n->severity) {
   case NOTIF_FAILURE:
-    if (yajl_gen_string(g, (u_char *)"failure", strlen("failure")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "failure");
     break;
   case NOTIF_WARNING:
-    if (yajl_gen_string(g, (u_char *)"warning", strlen("warning")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "warning");
     break;
   case NOTIF_OKAY:
-    if (yajl_gen_string(g, (u_char *)"ok", strlen("ok")) != yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "ok");
     break;
   default:
-    if (yajl_gen_string(g, (u_char *)"unknown", strlen("unknown")) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, "unknown");
     break;
   }
 
-  log_logstash_print(g, LOG_INFO, (n->time != 0) ? n->time : cdtime());
-  return 0;
-
-err:
-  yajl_gen_free(g);
-  fprintf(stderr, "Could not correctly generate JSON notification\n");
+  log_logstash_print(w, LOG_INFO, (n->time != 0) ? n->time : cdtime());
   return 0;
 } /* int log_logstash_notification */
 

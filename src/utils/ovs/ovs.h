@@ -65,7 +65,6 @@
 #ifndef UTILS_OVS_H
 #define UTILS_OVS_H
 
-#include <yajl/yajl_gen.h>
 #include <yajl/yajl_tree.h>
 
 /* Forward declaration */
