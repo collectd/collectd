@@ -544,6 +544,19 @@ test_format_json_LDADD = \
 	libformat_json.la \
 	libplugin_mock.la \
 	-lm
+
+check_PROGRAMS += test_format_kairosdb
+test_format_kairosdb_SOURCES = \
+	src/utils/format_kairosdb/format_kairosdb.c \
+	src/utils/format_kairosdb/format_kairosdb.h \
+	src/utils/format_kairosdb/format_kairosdb_test.c \
+	src/testing.h
+test_format_kairosdb_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_format_kairosdb_LDFLAGS = $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_format_kairosdb_LDADD = \
+	libplugin_mock.la \
+	$(BUILD_WITH_LIBYAJL_LIBS) \
+	-lm
 endif
 
 if BUILD_PLUGIN_CEPH
@@ -960,6 +973,15 @@ connectivity_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
 connectivity_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 connectivity_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 connectivity_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) $(BUILD_WITH_LIBMNL_LIBS) libignorelist.la
+
+test_plugin_connectivity_SOURCES = \
+	src/connectivity_test.c \
+	src/testing.h
+test_plugin_connectivity_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBMNL_CFLAGS)
+test_plugin_connectivity_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_connectivity_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_connectivity_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBMNL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_connectivity
 endif
 
 if BUILD_PLUGIN_CONNTRACK
@@ -1522,6 +1544,14 @@ log_logstash_la_SOURCES = src/log_logstash.c
 log_logstash_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 log_logstash_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 log_logstash_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+
+test_plugin_log_logstash_SOURCES = \
+	src/log_logstash_test.c \
+	src/testing.h
+test_plugin_log_logstash_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_log_logstash_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_log_logstash_LDADD = libplugin_mock.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_log_logstash
 endif
 
 if BUILD_PLUGIN_LPAR
@@ -2060,6 +2090,14 @@ procevent_la_SOURCES = src/procevent.c
 procevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 procevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 procevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+
+test_plugin_procevent_SOURCES = \
+	src/procevent_test.c \
+	src/testing.h
+test_plugin_procevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_procevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_procevent_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_procevent
 endif
 
 if BUILD_PLUGIN_PROTOCOLS
@@ -2273,6 +2311,14 @@ sysevent_la_SOURCES = src/sysevent.c
 sysevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
 sysevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
 sysevent_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS) libignorelist.la
+
+test_plugin_sysevent_SOURCES = \
+	src/sysevent_test.c \
+	src/testing.h
+test_plugin_sysevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
+test_plugin_sysevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
+test_plugin_sysevent_LDADD = libplugin_mock.la libignorelist.la $(BUILD_WITH_LIBYAJL_LIBS)
+check_PROGRAMS += test_plugin_sysevent
 endif
 
 if BUILD_PLUGIN_SYSLOG

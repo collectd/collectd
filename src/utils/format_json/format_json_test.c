@@ -163,6 +163,131 @@ DEF_TEST(notification) {
   return expect_json_labels(got, labels, STATIC_ARRAY_SIZE(labels));
 }
 
+DEF_TEST(notification_format) {
+  struct {
+    char const *title;
+    notification_t n;
+    char const *want;
+  } cases[] = {
+      {
+          .title = "all fields",
+          .n =
+              {
+                  .severity = NOTIF_FAILURE,
+                  .time = 1555083754651779072ULL,
+                  .message = "a \"message\"\n",
+                  .host = "example.com",
+                  .plugin = "cpu",
+                  .plugin_instance = "0",
+                  .type = "percent",
+                  .type_instance = "wait",
+              },
+          .want = "[{\"labels\":{\"alertname\":\"collectd_cpu_percent\","
+                  "\"instance\":\"example.com\",\"cpu\":\"0\",\"type\":"
+                  "\"wait\",\"severity\":\"FAILURE\",\"service\":\"collectd\"},"
+                  "\"annotations\":{\"summary\":\"a \\\"message\\\"\\n\"},"
+                  "\"startsAt\":\"2015-11-23T13:16:46.125000000Z\"}]",
+      },
+      {
+          .title = "plugin and type are identical",
+          .n =
+              {
+                  .severity = NOTIF_WARNING,
+                  .time = 1555083754651779072ULL,
+                  .host = "example.com",
+                  .plugin = "load",
+                  .type = "load",
+              },
+          .want = "[{\"labels\":{\"alertname\":\"collectd_load\",\"instance\":"
+                  "\"example.com\",\"severity\":\"WARNING\",\"service\":"
+                  "\"collectd\"},\"annotations\":{\"summary\":\"\"},"
+                  "\"startsAt\":\"2015-11-23T13:16:46.125000000Z\"}]",
+      },
+      {
+          .title = "meta data",
+          .n =
+              {
+                  .severity = NOTIF_OKAY,
+                  .time = 1555083754651779072ULL,
+                  .message = "m",
+                  .host = "h",
+                  .plugin = "p",
+                  .type = "p",
+                  .type_instance = "ti",
+                  .meta =
+                      (notification_meta_t[]){
+                          {
+                              .name = "string",
+                              .type = NM_TYPE_STRING,
+                              .nm_value.nm_string = "\t\\",
+                          },
+                          {
+                              .name = "signed",
+                              .type = NM_TYPE_SIGNED_INT,
+                              .nm_value.nm_signed_int = INT64_MIN,
+                          },
+                          {
+                              .name = "unsigned",
+                              .type = NM_TYPE_UNSIGNED_INT,
+                              .nm_value.nm_unsigned_int = UINT64_MAX,
+                          },
+                          {
+                              .name = "double",
+                              .type = NM_TYPE_DOUBLE,
+                              .nm_value.nm_double = 0.1,
+                          },
+                          {
+                              .name = "true",
+                              .type = NM_TYPE_BOOLEAN,
+                              .nm_value.nm_boolean = true,
+                          },
+                          {
+                              .name = "false",
+                              .type = NM_TYPE_BOOLEAN,
+                              .nm_value.nm_boolean = false,
+                          },
+                          {
+                              .name = "null string",
+                              .type = NM_TYPE_STRING,
+                          },
+                          {
+                              .name = "invalid type",
+                              .type = 42,
+                          },
+                      },
+              },
+          .want =
+              "[{\"labels\":{\"alertname\":\"collectd_p\",\"instance\":\"h\","
+              "\"p\":\"ti\",\"severity\":\"OKAY\",\"service\":\"collectd\"},"
+              "\"annotations\":{\"summary\":\"m\",\"string\":\"\\t\\\\\","
+              "\"signed\":\"-9223372036854775808\",\"unsigned\":"
+              "\"18446744073709551615\",\"double\":\"0.1\",\"true\":\"true\","
+              "\"false\":\"false\",\"null string\":null,\"invalid type\":null},"
+              "\"startsAt\":\"2015-11-23T13:16:46.125000000Z\"}]",
+      },
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    printf("## Case %zu: %s\n", i, cases[i].title);
+
+    notification_t *n = &cases[i].n;
+    for (notification_meta_t *m = n->meta; m != NULL; m = m->next)
+      m->next = (m->type == 42) ? NULL : m + 1;
+
+    char got[1024];
+    CHECK_ZERO(format_json_notification(got, sizeof(got), n));
+    EXPECT_EQ_STR(cases[i].want, got);
+
+    /* The output is truncated if the buffer is too small. */
+    char small[32];
+    CHECK_ZERO(format_json_notification(small, sizeof(small), n));
+    got[sizeof(small) - 1] = '\0';
+    EXPECT_EQ_STR(got, small);
+  }
+
+  return 0;
+}
+
 DEF_TEST(metric_family) {
   struct {
     char const *identity;
@@ -287,6 +412,124 @@ DEF_TEST(metric_family_append) {
   metric_family_metric_reset(&fam);
   STRBUF_DESTROY(buf);
 
+  return 0;
+}
+
+DEF_TEST(metric_family_values) {
+  struct {
+    metric_type_t type;
+    value_t value;
+    char const *want_type;
+    char const *want_value;
+  } cases[] = {
+      {METRIC_TYPE_GAUGE, {.gauge = 0.1}, "GAUGE", "0.1"},
+      {METRIC_TYPE_GAUGE, {.gauge = NAN}, "GAUGE", "nan"},
+      {METRIC_TYPE_GAUGE, {.gauge = INFINITY}, "GAUGE", "inf"},
+      {METRIC_TYPE_COUNTER_FP, {.counter_fp = 1e300}, "COUNTER_FP", "1e+300"},
+      {METRIC_TYPE_UP_DOWN,
+       {.up_down = INT64_MIN},
+       "UP_DOWN_COUNTER",
+       "-9223372036854775808"},
+      {METRIC_TYPE_UP_DOWN_FP,
+       {.up_down_fp = -1.5},
+       "UP_DOWN_COUNTER_FP",
+       "-1.5"},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    metric_family_t fam = {
+        .name = "test",
+        .type = cases[i].type,
+    };
+    CHECK_ZERO(metric_family_append(&fam, NULL, NULL, cases[i].value, NULL));
+
+    strbuf_t buf = STRBUF_CREATE;
+    CHECK_ZERO(format_json_metric_family(&buf, &fam, false));
+
+    char want[1024];
+    ssnprintf(want, sizeof(want),
+              "[{\"name\":\"test\",\"type\":\"%s\",\"metrics\":[{\"value\":"
+              "\"%s\"}]}]",
+              cases[i].want_type, cases[i].want_value);
+    EXPECT_EQ_STR(want, buf.ptr);
+
+    STRBUF_DESTROY(buf);
+    metric_family_metric_reset(&fam);
+  }
+
+  return 0;
+}
+
+DEF_TEST(metric_family_fixed_buffer) {
+  metric_family_t fam = {
+      .name = "a",
+      .type = METRIC_TYPE_COUNTER,
+  };
+  CHECK_ZERO(
+      metric_family_append(&fam, NULL, NULL, (value_t){.counter = 1}, NULL));
+
+  char const *want = "[{\"name\":\"a\",\"type\":\"COUNTER\",\"metrics\":[{"
+                     "\"value\":\"1\"}]}]";
+  size_t want_len = strlen(want);
+
+  /* The buffer is not modified if the metric family does not fit. */
+  char mem[128];
+  memset(mem, 0, sizeof(mem));
+  strbuf_t buf = STRBUF_CREATE_FIXED(mem, want_len);
+  EXPECT_EQ_INT(ENOBUFS, format_json_metric_family(&buf, &fam, false));
+  EXPECT_EQ_INT(0, buf.pos);
+
+  buf = STRBUF_CREATE_FIXED(mem, want_len + 1);
+  CHECK_ZERO(format_json_metric_family(&buf, &fam, false));
+  EXPECT_EQ_STR(want, buf.ptr);
+
+  EXPECT_EQ_INT(ENOBUFS, format_json_metric_family(&buf, &fam, false));
+  EXPECT_EQ_STR(want, buf.ptr);
+  EXPECT_EQ_INT(want_len, buf.pos);
+
+  metric_family_metric_reset(&fam);
+  return 0;
+}
+
+DEF_TEST(metric_family_error) {
+  metric_family_t fam = {
+      .name = "test",
+      .type = METRIC_TYPE_UNTYPED,
+  };
+  CHECK_ZERO(metric_family_append(&fam, NULL, NULL, (value_t){0}, NULL));
+
+  strbuf_t buf = STRBUF_CREATE;
+  OK(format_json_metric_family(&buf, &fam, false) != 0);
+  EXPECT_EQ_INT(0, buf.pos);
+  EXPECT_EQ_INT(EINVAL, format_json_metric_family(NULL, &fam, false));
+  EXPECT_EQ_INT(EINVAL, format_json_metric_family(&buf, NULL, false));
+
+  STRBUF_DESTROY(buf);
+  metric_family_metric_reset(&fam);
+  return 0;
+}
+
+DEF_TEST(label_set) {
+  strbuf_t buf = STRBUF_CREATE;
+  CHECK_ZERO(format_json_label_set(&buf, (label_set_t){0}));
+  EXPECT_EQ_STR("{}", buf.ptr);
+
+  /* The labels are appended to the buffer. */
+  label_set_t labels = {
+      .ptr =
+          (label_pair_t[]){
+              {"empty", ""},
+              {"control", "\x01\b\f\x1f\x7f"},
+              {"utf8 \xe2\x82\xac", "\xf0\x9f\x98\x80"},
+          },
+      .num = 3,
+  };
+  CHECK_ZERO(format_json_label_set(&buf, labels));
+  EXPECT_EQ_STR("{}{\"empty\":\"\",\"control\":\"\\u0001\\b\\f\\u001F\x7f\","
+                "\"utf8 \xe2\x82\xac\":\"\xf0\x9f\x98\x80\"}",
+                buf.ptr);
+
+  STRBUF_DESTROY(buf);
   return 0;
 }
 
@@ -460,6 +703,27 @@ DEF_TEST(open_telemetry_error) {
   return 0;
 }
 
+DEF_TEST(open_telemetry_fixed_buffer) {
+  /* A set without metrics is a valid request, too. */
+  resource_metrics_set_t set = {0};
+  char const *want = "{\"resourceMetrics\":[]}";
+
+  char mem[64];
+  memset(mem, 0, sizeof(mem));
+  strbuf_t buf = STRBUF_CREATE_FIXED(mem, strlen(want));
+  EXPECT_EQ_INT(ENOBUFS, format_json_open_telemetry(&buf, &set));
+  EXPECT_EQ_INT(0, buf.pos);
+
+  buf = STRBUF_CREATE_FIXED(mem, strlen(want) + 1);
+  CHECK_ZERO(format_json_open_telemetry(&buf, &set));
+  EXPECT_EQ_STR(want, buf.ptr);
+
+  /* Appending to a request is not supported. */
+  EXPECT_EQ_INT(EINVAL, format_json_open_telemetry(&buf, &set));
+  EXPECT_EQ_STR(want, buf.ptr);
+  return 0;
+}
+
 DEF_TEST(format_json_metric_identity) {
   struct {
     char *name;
@@ -580,11 +844,17 @@ DEF_TEST(format_json_metric_identity) {
 
 int main(void) {
   RUN_TEST(notification);
+  RUN_TEST(notification_format);
   RUN_TEST(metric_family);
   RUN_TEST(metric_family_append);
+  RUN_TEST(metric_family_values);
+  RUN_TEST(metric_family_fixed_buffer);
+  RUN_TEST(metric_family_error);
+  RUN_TEST(label_set);
   RUN_TEST(open_telemetry);
   RUN_TEST(open_telemetry_values);
   RUN_TEST(open_telemetry_error);
+  RUN_TEST(open_telemetry_fixed_buffer);
   RUN_TEST(format_json_metric_identity);
 
   END_TEST;

@@ -73,6 +73,52 @@ DEF_TEST(echo_reply) {
   return 0;
 }
 
+/* The parameters and the ID of an echo request are sent back. */
+DEF_TEST(echo_reply_values) {
+  struct {
+    char const *params;
+    char const *id;
+    char const *want_params; // NULL if no reply is expected
+    char const *want_id;
+  } cases[] = {
+      {"[\"a\",\"\"]", "\"id\"", "[\"a\",\"\"]", "\"id\""},
+      {"[ null , true,\n false ]", "null", "[null,true,false]", "null"},
+      {"[{\"a\":{\"b\":[[]]}},{}]", "\"id\"", "[{\"a\":{\"b\":[[]]}},{}]",
+       "\"id\""},
+      {"[\"\\u00e4 \\\"\\\\\\/\\n\\u0001\"]", "\"id\"",
+       "[\"\xc3\xa4 \\\"\\\\/\\n\\u0001\"]", "\"id\""},
+      /* Numbers are always sent as floating point numbers. */
+      {"[1,-2,1.5,1e3]", "3", "[1.0,-2.0,1.5,1000.0]", "3.0"},
+      {"{}", "\"id\"", NULL, NULL},
+      {"\"text\"", "\"id\"", NULL, NULL},
+      {"[", "\"id\"", NULL, NULL},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    ovs_db_t db;
+    int server;
+    CHECK_ZERO(test_connect(&db, &server));
+
+    char request[256];
+    ssnprintf(request, sizeof(request),
+              "{\"id\":%s,\"method\":\"echo\",\"params\":%s}", cases[i].id,
+              cases[i].params);
+    ovs_db_json_data_process(&db, request, strlen(request));
+
+    char want[256] = "";
+    if (cases[i].want_params != NULL)
+      ssnprintf(want, sizeof(want), "{\"result\":%s,\"error\":null,\"id\":%s}",
+                cases[i].want_params, cases[i].want_id);
+
+    char buffer[1024];
+    EXPECT_EQ_STR(want, test_receive(server, buffer, sizeof(buffer)));
+
+    test_disconnect(&db, server);
+  }
+
+  return 0;
+}
+
 DEF_TEST(send_request) {
   ovs_db_t db;
   int server;
@@ -115,10 +161,51 @@ DEF_TEST(table_cb_register) {
   return 0;
 }
 
+DEF_TEST(table_cb_register_flags) {
+  struct {
+    unsigned int flags;
+    char const *want;
+  } cases[] = {
+      {OVS_DB_TABLE_CB_FLAG_INSERT, "\"initial\":false,\"insert\":true,"
+                                    "\"delete\":false,\"modify\":false"},
+      {OVS_DB_TABLE_CB_FLAG_DELETE, "\"initial\":false,\"insert\":false,"
+                                    "\"delete\":true,\"modify\":false"},
+      {OVS_DB_TABLE_CB_FLAG_MODIFY, "\"initial\":false,\"insert\":false,"
+                                    "\"delete\":false,\"modify\":true"},
+      {OVS_DB_TABLE_CB_FLAG_ALL, "\"initial\":true,\"insert\":true,"
+                                 "\"delete\":true,\"modify\":true"},
+  };
+
+  for (size_t i = 0; i < STATIC_ARRAY_SIZE(cases); i++) {
+    ovs_db_t db;
+    int server;
+    CHECK_ZERO(test_connect(&db, &server));
+
+    /* All columns are monitored if none are given. */
+    ovs_uid = 0x2a;
+    CHECK_ZERO(ovs_db_table_cb_register(&db, "Bridge", NULL, test_table_cb,
+                                        NULL, cases[i].flags));
+
+    char want[512];
+    ssnprintf(want, sizeof(want),
+              "{\"method\":\"monitor\",\"params\":[\"Open_vSwitch\",\"2B\","
+              "{\"Bridge\":[{\"select\":{%s}}]}],\"id\":\"2C\"}",
+              cases[i].want);
+    char buffer[1024];
+    EXPECT_EQ_STR(want, test_receive(server, buffer, sizeof(buffer)));
+
+    test_disconnect(&db, server);
+  }
+
+  return 0;
+}
+
 int main(void) {
   RUN_TEST(echo_reply);
+  RUN_TEST(echo_reply_values);
   RUN_TEST(send_request);
   RUN_TEST(table_cb_register);
+  RUN_TEST(table_cb_register_flags);
 
   END_TEST;
 }
