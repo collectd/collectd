@@ -502,12 +502,12 @@ static int ovs_db_table_echo_cb(ovs_db_t *pdb, yajl_val jnode) {
     goto yajl_gen_failure;
   }
   /* clean up and return success */
-  yajl_gen_clear(jgen);
+  yajl_gen_free(jgen);
   return 0;
 
 yajl_gen_failure:
   /* release memory */
-  yajl_gen_clear(jgen);
+  yajl_gen_free(jgen);
   return -1;
 }
 
@@ -1218,7 +1218,7 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
   /* try to parse params */
   if ((jparams = yajl_tree_parse(params, NULL, 0)) == NULL) {
     OVS_ERROR("params is not a JSON string");
-    yajl_gen_clear(jgen);
+    yajl_gen_free(jgen);
     return -1;
   }
 
@@ -1290,7 +1290,7 @@ yajl_gen_failure:
   }
 
   /* release memory */
-  yajl_gen_clear(jgen);
+  yajl_gen_free(jgen);
   return (yajl_gen_ret != yajl_gen_status_ok) ? (-1) : ret;
 }
 
@@ -1392,7 +1392,7 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
 
 yajl_gen_failure:
   /* release memory */
-  yajl_gen_clear(jgen);
+  yajl_gen_free(jgen);
   return ovs_db_ret;
 }
 
