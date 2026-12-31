@@ -128,12 +128,12 @@ connection count can rise and fall and can be summed across states, so use
 
 - Split a multi-column `ValuesFrom` into one `Result` per value column.
   Specify `ValueFrom` in each one. Omitting it selects the first column.
-  If columns count the same thing across categories, you can instead return
-  one row per category with a label, as in the
+  If columns count the same thing across categories, use the same metric
+  family and distinguish the results with fixed labels, as in the
   [`transactions` query](../../src/postgresql_default.conf#L24).
 - Replace each `InstancesFrom` column with a `LabelFrom`. For a constant
-  such as `InstancePrefix "commit"`, select `'commit' AS outcome` in SQL
-  and add `LabelFrom "outcome" "postgresql.transaction.outcome"`.
+  such as `InstancePrefix "commit"`, use
+  `Label "postgresql.transaction.outcome" "commit"`.
 - Without `LabelFrom`, the plugin derives labels from the remaining columns
   after excluding value and metadata columns across all results. It prefixes
   column names with `postgresql.result.` unless they already contain a period.

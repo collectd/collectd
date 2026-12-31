@@ -144,9 +144,12 @@ SELECT bool_or(name = 'test.gauge' AND value = 42.5 AND unit = '1'
                AND labels->>'db.collection.name' = 'collectd_metrics'
                AND labels->>'db.namespace' = 'postgres'
                AND labels->>'postgresql.schema.name' = 'a|b')
-   AND bool_or(name = 'postgresql.transactions' AND labels->>'postgresql.transaction.outcome' = 'commit')
+   AND count(DISTINCT labels->>'postgresql.transaction.outcome')
+       FILTER (WHERE name = 'postgresql.transactions' AND labels->>'postgresql.transaction.outcome' IN ('commit', 'rollback')) = 2
    AND bool_and(NOT labels ?| array['postgresql.result.scans', 'postgresql.result.scanned_rows',
-                                   'postgresql.result.operations', 'postgresql.result.hot_updates',
+                                   'postgresql.result.xact_commit', 'postgresql.result.xact_rollback',
+                                   'postgresql.result.n_tup_ins', 'postgresql.result.n_tup_upd',
+                                   'postgresql.result.n_tup_del', 'postgresql.result.n_tup_hot_upd',
                                    'postgresql.result.tag', 'postgresql.result.val'])
    AND bool_and(NOT labels ? 'postgresql.row.operation') FILTER (WHERE name = 'postgresql.row.hot_updates')
    AND count(DISTINCT labels->>'postgresql.row.operation') FILTER (WHERE name = 'postgresql.row.operations') = 3
