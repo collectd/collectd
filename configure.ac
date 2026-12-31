@@ -6790,7 +6790,7 @@ plugin_ipstats="no"
 plugin_ipvs="no"
 plugin_irq="no"
 plugin_load="no"
-plugin_log_logstash="no"
+plugin_log_logstash="yes"
 plugin_mcelog="no"
 plugin_mdevents="no"
 plugin_memory="no"
@@ -6887,11 +6887,12 @@ if test "x$ac_system" = "xLinux"; then
   if test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
     plugin_ovs_events="yes"
     plugin_ovs_stats="yes"
-    plugin_procevent="yes"
+  fi
 
-    if test "x$with_libmnl" = "xyes"; then
-      plugin_connectivity="yes"
-    fi
+  plugin_procevent="yes"
+
+  if test "x$with_libmnl" = "xyes"; then
+    plugin_connectivity="yes"
   fi
 
   if test "x$have_pci_regs_h" = "xyes"; then
@@ -7090,10 +7091,6 @@ fi
 
 if test "x$have_getloadavg" = "xyes"; then
   plugin_load="yes"
-fi
-
-if test "x$with_libyajl" = "xyes"; then
-  plugin_log_logstash="yes"
 fi
 
 if test "x$with_libperl" = "xyes" && test "x$c_cv_have_perl_ithreads" = "xyes"; then

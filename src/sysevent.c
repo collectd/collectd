@@ -29,6 +29,7 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
+#include "utils/json/json_writer.h"
 #include "utils_complain.h"
 
 #include <errno.h>
@@ -42,7 +43,6 @@
 #include <unistd.h>
 
 #include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
 
 #if HAVE_YAJL_YAJL_VERSION_H
 #include <yajl/yajl_version.h>
@@ -67,19 +67,19 @@
 #define SYSEVENT_REPORTING_ENTITY_NAME_FIELD "reportingEntityName"
 #define SYSEVENT_REPORTING_ENTITY_NAME_VALUE "collectd sysevent plugin"
 #define SYSEVENT_SEQUENCE_FIELD "sequence"
-#define SYSEVENT_SEQUENCE_VALUE "0"
+#define SYSEVENT_SEQUENCE_VALUE 0
 #define SYSEVENT_SOURCE_NAME_FIELD "sourceName"
 #define SYSEVENT_SOURCE_NAME_VALUE "syslog"
 #define SYSEVENT_START_EPOCH_MICROSEC_FIELD "startEpochMicrosec"
 #define SYSEVENT_VERSION_FIELD "version"
-#define SYSEVENT_VERSION_VALUE "1.0"
+#define SYSEVENT_VERSION_VALUE 1.0
 
 #define SYSEVENT_EVENT_SOURCE_HOST_FIELD "eventSourceHost"
 #define SYSEVENT_EVENT_SOURCE_TYPE_FIELD "eventSourceType"
 #define SYSEVENT_EVENT_SOURCE_TYPE_VALUE "host"
 #define SYSEVENT_SYSLOG_FIELDS_FIELD "syslogFields"
 #define SYSEVENT_SYSLOG_FIELDS_VERSION_FIELD "syslogFieldsVersion"
-#define SYSEVENT_SYSLOG_FIELDS_VERSION_VALUE "1.0"
+#define SYSEVENT_SYSLOG_FIELDS_VERSION_VALUE 1.0
 #define SYSEVENT_SYSLOG_MSG_FIELD "syslogMsg"
 #define SYSEVENT_SYSLOG_PROC_FIELD "syslogProc"
 #define SYSEVENT_SYSLOG_SEV_FIELD "syslogSev"
@@ -136,269 +136,140 @@ static const char *rsyslog_field_keys[5] = {
 static int gen_message_payload(const char *msg, char *sev, int sev_num,
                                char *process, char *host, cdtime_t timestamp,
                                char **buf) {
-  const unsigned char *buf2;
-  yajl_gen g;
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
+    ERROR("sysevent plugin: json_writer_create failed");
+    return -1;
+  }
+
   char json_str[DATA_MAX_NAME_LEN];
-
-#if !defined(HAVE_YAJL_V2)
-  yajl_gen_config conf = {0};
-#endif
-
-#if HAVE_YAJL_V2
-  size_t len;
-  g = yajl_gen_alloc(NULL);
-  yajl_gen_config(g, yajl_gen_beautify, 0);
-#else
-  unsigned int len;
-  g = yajl_gen_alloc(&conf, NULL);
-#endif
-
-  yajl_gen_clear(g);
 
   // *** BEGIN common event header ***
 
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_open(w);
 
   // domain
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_DOMAIN_FIELD,
-                      strlen(SYSEVENT_DOMAIN_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_DOMAIN_VALUE,
-                      strlen(SYSEVENT_DOMAIN_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_DOMAIN_FIELD);
+  json_writer_string(w, SYSEVENT_DOMAIN_VALUE);
 
   // eventId
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_EVENT_ID_FIELD,
-                      strlen(SYSEVENT_EVENT_ID_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
   event_id = event_id + 1;
-  snprintf(json_str, sizeof(json_str), "%d", event_id);
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, SYSEVENT_EVENT_ID_FIELD);
+  json_writer_int64(w, event_id);
 
   // eventName
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_EVENT_NAME_FIELD,
-                      strlen(SYSEVENT_EVENT_NAME_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  snprintf(json_str, sizeof(json_str), "host %s rsyslog message", host);
-
-  if (yajl_gen_string(g, (u_char *)json_str, strlen(json_str)) !=
-      yajl_gen_status_ok) {
-    goto err;
-  }
+  ssnprintf(json_str, sizeof(json_str), "host %s rsyslog message", host);
+  json_writer_string(w, SYSEVENT_EVENT_NAME_FIELD);
+  json_writer_string(w, json_str);
 
   // lastEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_LAST_EPOCH_MICROSEC_FIELD,
-                      strlen(SYSEVENT_LAST_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  snprintf(json_str, sizeof(json_str), "%" PRIu64, CDTIME_T_TO_US(cdtime()));
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, SYSEVENT_LAST_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(cdtime()));
 
   // priority
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_PRIORITY_FIELD,
-                      strlen(SYSEVENT_PRIORITY_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
+  json_writer_string(w, SYSEVENT_PRIORITY_FIELD);
   switch (sev_num) {
   case 4:
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_PRIORITY_VALUE_MEDIUM,
-                        strlen(SYSEVENT_PRIORITY_VALUE_MEDIUM)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_PRIORITY_VALUE_MEDIUM);
     break;
   case 5:
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_PRIORITY_VALUE_NORMAL,
-                        strlen(SYSEVENT_PRIORITY_VALUE_NORMAL)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_PRIORITY_VALUE_NORMAL);
     break;
   case 6:
   case 7:
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_PRIORITY_VALUE_LOW,
-                        strlen(SYSEVENT_PRIORITY_VALUE_LOW)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_PRIORITY_VALUE_LOW);
     break;
   default:
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_PRIORITY_VALUE_UNKNOWN,
-                        strlen(SYSEVENT_PRIORITY_VALUE_UNKNOWN)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_PRIORITY_VALUE_UNKNOWN);
     break;
   }
 
   // reportingEntityName
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_REPORTING_ENTITY_NAME_FIELD,
-                      strlen(SYSEVENT_REPORTING_ENTITY_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_REPORTING_ENTITY_NAME_VALUE,
-                      strlen(SYSEVENT_REPORTING_ENTITY_NAME_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_REPORTING_ENTITY_NAME_FIELD);
+  json_writer_string(w, SYSEVENT_REPORTING_ENTITY_NAME_VALUE);
 
   // sequence
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SEQUENCE_FIELD,
-                      strlen(SYSEVENT_SEQUENCE_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, SYSEVENT_SEQUENCE_VALUE,
-                      strlen(SYSEVENT_SEQUENCE_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_SEQUENCE_FIELD);
+  json_writer_int64(w, SYSEVENT_SEQUENCE_VALUE);
 
   // sourceName
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SOURCE_NAME_FIELD,
-                      strlen(SYSEVENT_SOURCE_NAME_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SOURCE_NAME_VALUE,
-                      strlen(SYSEVENT_SOURCE_NAME_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_SOURCE_NAME_FIELD);
+  json_writer_string(w, SYSEVENT_SOURCE_NAME_VALUE);
 
   // startEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_START_EPOCH_MICROSEC_FIELD,
-                      strlen(SYSEVENT_START_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  snprintf(json_str, sizeof(json_str), "%" PRIu64, CDTIME_T_TO_US(timestamp));
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, SYSEVENT_START_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(timestamp));
 
   // version
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_VERSION_FIELD,
-                      strlen(SYSEVENT_VERSION_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, SYSEVENT_VERSION_VALUE,
-                      strlen(SYSEVENT_VERSION_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_VERSION_FIELD);
+  json_writer_double(w, SYSEVENT_VERSION_VALUE);
 
   // *** END common event header ***
 
   // *** BEGIN syslog fields ***
 
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_FIELDS_FIELD,
-                      strlen(SYSEVENT_SYSLOG_FIELDS_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_SYSLOG_FIELDS_FIELD);
+  json_writer_object_open(w);
 
   // eventSourceHost
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_EVENT_SOURCE_HOST_FIELD,
-                      strlen(SYSEVENT_EVENT_SOURCE_HOST_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)host, strlen(host)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_EVENT_SOURCE_HOST_FIELD);
+  json_writer_string(w, host);
 
   // eventSourceType
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_EVENT_SOURCE_TYPE_FIELD,
-                      strlen(SYSEVENT_EVENT_SOURCE_TYPE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_EVENT_SOURCE_TYPE_VALUE,
-                      strlen(SYSEVENT_EVENT_SOURCE_TYPE_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_EVENT_SOURCE_TYPE_FIELD);
+  json_writer_string(w, SYSEVENT_EVENT_SOURCE_TYPE_VALUE);
 
   // syslogFieldsVersion
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_FIELDS_VERSION_FIELD,
-                      strlen(SYSEVENT_SYSLOG_FIELDS_VERSION_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, SYSEVENT_SYSLOG_FIELDS_VERSION_VALUE,
-                      strlen(SYSEVENT_SYSLOG_FIELDS_VERSION_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_SYSLOG_FIELDS_VERSION_FIELD);
+  json_writer_double(w, SYSEVENT_SYSLOG_FIELDS_VERSION_VALUE);
 
   // syslogMsg
   if (msg != NULL) {
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_MSG_FIELD,
-                        strlen(SYSEVENT_SYSLOG_MSG_FIELD)) !=
-        yajl_gen_status_ok)
-      goto err;
-
-    if (yajl_gen_string(g, (u_char *)msg, strlen(msg)) != yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_SYSLOG_MSG_FIELD);
+    json_writer_string(w, msg);
   }
 
   // syslogProc
   if (process != NULL) {
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_PROC_FIELD,
-                        strlen(SYSEVENT_SYSLOG_PROC_FIELD)) !=
-        yajl_gen_status_ok)
-      goto err;
-
-    if (yajl_gen_string(g, (u_char *)process, strlen(process)) !=
-        yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_SYSLOG_PROC_FIELD);
+    json_writer_string(w, process);
   }
 
   // syslogSev
   if (sev != NULL) {
-    if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_SEV_FIELD,
-                        strlen(SYSEVENT_SYSLOG_SEV_FIELD)) !=
-        yajl_gen_status_ok)
-      goto err;
-
-    if (yajl_gen_string(g, (u_char *)sev, strlen(sev)) != yajl_gen_status_ok)
-      goto err;
+    json_writer_string(w, SYSEVENT_SYSLOG_SEV_FIELD);
+    json_writer_string(w, sev);
   }
 
   // syslogTag
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_TAG_FIELD,
-                      strlen(SYSEVENT_SYSLOG_TAG_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)SYSEVENT_SYSLOG_TAG_VALUE,
-                      strlen(SYSEVENT_SYSLOG_TAG_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, SYSEVENT_SYSLOG_TAG_FIELD);
+  json_writer_string(w, SYSEVENT_SYSLOG_TAG_VALUE);
 
   // *** END syslog fields ***
 
   // close syslog and header fields
-  if (yajl_gen_map_close(g) != yajl_gen_status_ok ||
-      yajl_gen_map_close(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_close(w);
+  json_writer_object_close(w);
 
-  if (yajl_gen_get_buf(g, &buf2, &len) != yajl_gen_status_ok)
-    goto err;
-
-  *buf = strdup((char *)buf2);
-
-  if (*buf == NULL) {
-    ERROR("sysevent plugin: gen_message_payload strdup failed");
-    goto err;
+  /* All errors of the functions above are reported here. */
+  char const *json = NULL;
+  int status = json_writer_get(w, &json);
+  if (status != 0) {
+    ERROR("sysevent plugin: gen_message_payload failed to generate JSON: %s",
+          STRERROR(status));
+    json_writer_destroy(w);
+    return -1;
   }
 
-  yajl_gen_free(g);
+  *buf = strdup(json);
+  json_writer_destroy(w);
+  if (*buf == NULL) {
+    ERROR("sysevent plugin: strdup failed during gen_message_payload: %s",
+          STRERRNO);
+    return -1;
+  }
 
   return 0;
-
-err:
-  yajl_gen_free(g);
-  ERROR("sysevent plugin: gen_message_payload failed to generate JSON");
-  return -1;
 }
 
 static int read_socket() {
