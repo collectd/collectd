@@ -139,6 +139,7 @@ noinst_LTLIBRARIES = \
 	libformat_json.la \
 	libheap.la \
 	libignorelist.la \
+	libjson_writer.la \
 	liblatency.la \
 	libllist.la \
 	liblookup.la \
@@ -159,6 +160,7 @@ check_PROGRAMS = \
 	test_utils_cmds \
 	test_utils_cmds_putval \
 	test_utils_heap \
+	test_utils_json_writer \
 	test_utils_latency \
 	test_utils_message_parser \
 	test_utils_mount \
@@ -562,6 +564,14 @@ if BUILD_WITH_LIBKSTAT
 test_utils_mount_LDADD += -lkstat
 endif
 
+libjson_writer_la_SOURCES = \
+	src/utils/json/json_writer.c \
+	src/utils/json/json_writer.h
+
+test_utils_json_writer_SOURCES = \
+	src/utils/json/json_writer_test.c \
+	src/testing.h
+test_utils_json_writer_LDADD = libjson_writer.la -lm
 
 libcollectdclient_la_SOURCES = \
 	src/libcollectdclient/client.c \
