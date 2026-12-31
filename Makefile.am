@@ -1012,6 +1012,12 @@ if BUILD_PLUGIN_CPUFREQ
 pkglib_LTLIBRARIES += cpufreq.la
 cpufreq_la_SOURCES = src/cpufreq.c
 cpufreq_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+
+test_plugin_cpufreq_SOURCES = src/cpufreq_test.c
+test_plugin_cpufreq_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_cpufreq_LDADD = libplugin_mock.la
+check_PROGRAMS += test_plugin_cpufreq
+TESTS += test_plugin_cpufreq
 endif
 
 if BUILD_PLUGIN_CPUSLEEP
