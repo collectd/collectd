@@ -566,6 +566,24 @@ test_utils_json_writer_SOURCES = \
 	src/testing.h
 test_utils_json_writer_LDADD = libjson_writer.la -lm
 
+if BUILD_WITH_JSON_PARSER
+noinst_LTLIBRARIES += libjson_parser.la
+libjson_parser_la_SOURCES = \
+	src/utils/json/json_parser.c \
+	src/utils/json/json_parser.h \
+	src/utils/json/json_yajl.c \
+	src/utils/json/json_yajl.h
+libjson_parser_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+libjson_parser_la_LIBADD = $(BUILD_WITH_JSON_PARSER_LIBS)
+
+check_PROGRAMS += test_utils_json_parser
+test_utils_json_parser_SOURCES = \
+	src/utils/json/json_parser_test.c \
+	src/testing.h
+test_utils_json_parser_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_utils_json_parser_LDADD = libjson_parser.la libjson_writer.la libplugin_mock.la
+endif
+
 libcollectdclient_la_SOURCES = \
 	src/libcollectdclient/client.c \
 	src/libcollectdclient/network.c \

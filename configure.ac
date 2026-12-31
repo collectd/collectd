@@ -4715,6 +4715,57 @@ AC_SUBST([BUILD_WITH_LIBPQOS_LDFLAGS])
 AC_SUBST([BUILD_WITH_LIBPQOS_LIBS])
 # }}}
 
+# --with-libjson-c {{{
+AC_ARG_WITH([libjson-c],
+  [AS_HELP_STRING([--with-libjson-c@<:@=PREFIX@:>@], [Path to json-c (0.14 or later).])],
+  [
+    if test "x$withval" != "xno" && test "x$withval" != "xyes"; then
+      LIBJSON_C_CFLAGS="-I$withval/include"
+      LIBJSON_C_LIBS="-L$withval/lib -ljson-c"
+      with_libjson_c="yes"
+    else
+      with_libjson_c="$withval"
+    fi
+  ],
+  [with_libjson_c="yes"]
+)
+
+if test "x$with_libjson_c" = "xyes"; then
+  PKG_CHECK_MODULES([LIBJSON_C], [json-c >= 0.14],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (pkg-config could not find json-c >= 0.14)"]
+  )
+fi
+
+if test "x$with_libjson_c" = "xyes"; then
+  SAVE_CPPFLAGS="$CPPFLAGS"
+  SAVE_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $LIBJSON_C_CFLAGS"
+  LIBS="$LIBJSON_C_LIBS $LIBS"
+
+  # These have been added in version 0.14.
+  AC_LINK_IFELSE(
+    [
+      AC_LANG_PROGRAM(
+        [[
+          #include <json-c/json.h>
+        ]],
+        [[
+          struct json_tokener *tok = json_tokener_new();
+          json_tokener_set_flags(tok, JSON_TOKENER_VALIDATE_UTF8);
+          return (int)json_tokener_get_parse_end(tok);
+        ]]
+      )
+    ],
+    [with_libjson_c="yes"],
+    [with_libjson_c="no (json-c 0.14 or later not usable)"]
+  )
+
+  CPPFLAGS="$SAVE_CPPFLAGS"
+  LIBS="$SAVE_LIBS"
+fi
+# }}}
+
 # --with-libjansson {{{
 AC_ARG_WITH([libjansson],
 [AS_HELP_STRING([--with-libjansson@<:@=PREFIX@:>@], [Path to libjansson.])],
@@ -6171,6 +6222,29 @@ AM_CONDITIONAL([BUILD_WITH_LIBYAJL], [test "x$with_libyajl" = "xyes"])
 AM_CONDITIONAL([BUILD_WITH_LIBYAJL2], [test "x$with_libyajl$with_libyajl2" = "xyesyes"])
 # }}}
 
+# JSON parser {{{
+# json-c is preferred. YAJL is used on systems without json-c 0.14 or later.
+if test "x$with_libjson_c" = "xyes"; then
+  with_json_parser="yes (json-c)"
+  BUILD_WITH_JSON_PARSER_CPPFLAGS="$LIBJSON_C_CFLAGS"
+  BUILD_WITH_JSON_PARSER_LIBS="$LIBJSON_C_LIBS"
+  AC_DEFINE([HAVE_LIBJSON_C], [1], [Define to 1 to parse JSON with json-c.])
+else
+  if test "x$with_libyajl" = "xyes"; then
+    with_json_parser="yes (YAJL)"
+    BUILD_WITH_JSON_PARSER_CPPFLAGS="$with_libyajl_cppflags"
+    BUILD_WITH_JSON_PARSER_LIBS="$with_libyajl_ldflags -lyajl"
+  else
+    with_json_parser="no (neither json-c 0.14 nor YAJL found)"
+  fi
+fi
+
+AC_SUBST([BUILD_WITH_JSON_PARSER_CPPFLAGS])
+AC_SUBST([BUILD_WITH_JSON_PARSER_LIBS])
+
+AM_CONDITIONAL([BUILD_WITH_JSON_PARSER], [test "x$with_libjson_c" = "xyes" || test "x$with_libyajl" = "xyes"])
+# }}}
+
 # --with-mic {{{
 with_mic_cppflags="-I/opt/intel/mic/sysmgmt/sdk/include"
 with_mic_ldflags="-L/opt/intel/mic/sysmgmt/sdk/lib/Linux"
@@ -7602,6 +7676,7 @@ AC_MSG_RESULT([    libiokit  . . . . . . $with_libiokit])
 AC_MSG_RESULT([    libiptc . . . . . . . $with_libiptc])
 AC_MSG_RESULT([    libjansson  . . . . . $with_libjansson])
 AC_MSG_RESULT([    libjevents  . . . . . $with_libjevents])
+AC_MSG_RESULT([    libjson-c . . . . . . $with_libjson_c])
 AC_MSG_RESULT([    libjvm  . . . . . . . $with_java])
 AC_MSG_RESULT([    libkstat  . . . . . . $with_kstat])
 AC_MSG_RESULT([    libkvm  . . . . . . . $with_libkvm])
