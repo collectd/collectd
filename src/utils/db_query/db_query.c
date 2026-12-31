@@ -45,6 +45,7 @@ struct udb_result_s {
   char *metric;
   char *unit;
   char *help;
+  label_set_t static_labels;
   udb_label_from_t *label_from;
   size_t label_from_num;
   char *value_from;
@@ -222,6 +223,10 @@ static int udb_result_submit_metric(const char *query_name,
   }
 
   int status = label_set_clone(&m.label, area->labels);
+  for (size_t i = 0; status == 0 && i < r->static_labels.num; i++) {
+    const label_pair_t *label = &r->static_labels.ptr[i];
+    status = label_set_add(&m.label, label->name, label->value);
+  }
   for (size_t i = 0; status == 0 && i < row->label_names_num; i++) {
     if (row->label_names[i] != NULL && columns[i] != NULL)
       status = label_set_add(&m.label, row->label_names[i], columns[i]);
@@ -555,6 +560,7 @@ static void udb_result_free(udb_result_t *r) /* {{{ */
     sfree(r->label_from[i].name);
   }
   sfree(r->label_from);
+  label_set_reset(&r->static_labels);
   sfree(r->instance_prefix);
 
   for (size_t i = 0; i < r->instances_num; i++)
@@ -574,13 +580,20 @@ static void udb_result_free(udb_result_t *r) /* {{{ */
   sfree(r);
 } /* }}} void udb_result_free */
 
-static int udb_config_label_from(udb_result_t *r, const oconfig_item_t *ci) {
+static int udb_config_label(udb_result_t *r, const oconfig_item_t *ci) {
   if (ci->values_num < 1 || ci->values_num > 2)
     return EINVAL;
   for (int i = 0; i < ci->values_num; i++)
     if (ci->values[i].type != OCONFIG_TYPE_STRING ||
         !ci->values[i].value.string[0])
       return EINVAL;
+
+  if (strcasecmp("Label", ci->key) == 0) {
+    if (ci->values_num != 2)
+      return EINVAL;
+    return label_set_add(&r->static_labels, ci->values[0].value.string,
+                         ci->values[1].value.string);
+  }
 
   udb_label_from_t *tmp =
       realloc(r->label_from, (r->label_from_num + 1) * sizeof(*tmp));
@@ -596,8 +609,9 @@ static int udb_config_label_from(udb_result_t *r, const oconfig_item_t *ci) {
 }
 
 static int udb_metric_option(udb_result_t *r, oconfig_item_t *ci) {
-  if (strcasecmp("LabelFrom", ci->key) == 0)
-    return udb_config_label_from(r, ci);
+  if (strcasecmp("Label", ci->key) == 0 ||
+      strcasecmp("LabelFrom", ci->key) == 0)
+    return udb_config_label(r, ci);
 
   char **field = NULL;
   if (strcasecmp("Type", ci->key) == 0)
@@ -1016,21 +1030,28 @@ void udb_query_finish_result(udb_query_t const *q, /* {{{ */
   }
 } /* }}} void udb_query_finish_result */
 
+static bool udb_has_column_label(const udb_result_preparation_area_t *row,
+                                 const char *name) {
+  for (size_t i = 0; i < row->label_names_num; i++)
+    if (row->label_names[i] && strcmp(row->label_names[i], name) == 0)
+      return true;
+  return false;
+}
+
 int udb_query_set_metric_label(const udb_query_t *q,
                                udb_query_preparation_area_t *area,
                                const char *name, const char *value) {
   if (q == NULL || area == NULL || name == NULL)
     return EINVAL;
 
-  for (const udb_result_preparation_area_t *row = area->result_prep_areas;
-       row != NULL; row = row->next) {
-    for (size_t i = 0; i < row->label_names_num; i++) {
-      if (row->label_names[i] && strcmp(row->label_names[i], name) == 0) {
-        P_ERROR(
-            "Query %s: Label '%s' conflicts with a database connection label.",
-            q->name, name);
-        return EEXIST;
-      }
+  const udb_result_preparation_area_t *row = area->result_prep_areas;
+  for (const udb_result_t *r = q->results; r; r = r->next, row = row->next) {
+    if (label_set_get(r->static_labels, name) ||
+        udb_has_column_label(row, name)) {
+      P_ERROR(
+          "Query %s: Label '%s' conflicts with a database connection label.",
+          q->name, name);
+      return EEXIST;
     }
   }
   return label_set_update(&area->labels, name, value);
@@ -1193,6 +1214,14 @@ static int udb_prepare_metrics(const udb_query_t *q,
         int status = udb_set_label_name(row, i, area->plugin, names[i], NULL);
         if (status != 0)
           return status;
+      }
+    }
+    for (size_t i = 0; i < r->static_labels.num; i++) {
+      const char *name = r->static_labels.ptr[i].name;
+      if (udb_has_column_label(row, name)) {
+        P_ERROR("Query %s: Static label '%s' conflicts with a column label.",
+                q->name, name);
+        return EEXIST;
       }
     }
   }

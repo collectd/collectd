@@ -7927,16 +7927,27 @@ Each result that omits B<ValueFrom> uses the first column, even if other
 results also use it. A SQL NULL skips this metric without affecting other
 results for the same row.
 
+=item B<Label> I<name> I<value>
+
+Add a fixed label to every metric produced by this B<Result>. Both arguments
+must be non-empty strings. For example, two results can use the same metric
+family with C<Label "network.io.direction" "receive"> for the receive column
+and C<Label "network.io.direction" "transmit"> for the transmit column.
+Use the same B<Type> and B<Unit> in all results that share a
+B<MetricFamilyName>.
+
+B<Label> may be repeated with distinct names. It does not disable automatic
+labels. Names must not conflict with column or connection labels.
+
 =item B<LabelFrom> I<column> [I<label name>]
 
 By default, every column except those used for values or metadata in
 B<any> result of this query becomes a label. A column named C<status>
 produces the label C<postgresql.result.status>. Column names containing
-a period are used verbatim. To supply a constant label, select a literal
-with an SQL alias.
+a period are used verbatim.
 
 If you specify B<LabelFrom> at least once, only the columns selected by
-B<LabelFrom> in this result become query labels. An explicit label name
+B<LabelFrom> in this result become column labels. An explicit label name
 is used verbatim. For example, C<LabelFrom "status" "rt36.ticket.status">
 maps the C<status> column to C<rt36.ticket.status>. NULL and empty label
 values are omitted.

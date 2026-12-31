@@ -44,6 +44,14 @@ static int capture_values(value_list_t const *vl) {
     }                                                                          \
   }
 
+#define PAIR_OPTION(k, a, b)                                                   \
+  {                                                                            \
+    .key = k, .values_num = 2, .values = (oconfig_value_t[]) {                 \
+      {.type = OCONFIG_TYPE_STRING, .value.string = a},                        \
+          {.type = OCONFIG_TYPE_STRING, .value.string = b},                    \
+    }                                                                          \
+  }
+
 static int create_query(bool metric, udb_query_t ***queries, size_t *num,
                         oconfig_item_t *options, int count) {
   oconfig_item_t query = OPTION("Query", "sample");
@@ -58,9 +66,12 @@ static int create_query(bool metric, udb_query_t ***queries, size_t *num,
 
 DEF_TEST(metric_result) {
   oconfig_item_t options[] = {OPTION("MetricFamilyName", "test.bytes"),
-                              OPTION("Unit", "By"), OPTION("Type", "counter"),
+                              OPTION("Unit", "By"),
+                              OPTION("Type", "counter"),
                               OPTION("MetadataFrom", "owner"),
-                              OPTION("Help", "Bytes read.")};
+                              OPTION("Help", "Bytes read."),
+                              PAIR_OPTION("Label", "test.operation", "read"),
+                              PAIR_OPTION("Label", "test.source", "disk")};
   udb_query_t **queries = NULL;
   size_t num = 0;
   EXPECT_EQ_INT(0, create_query(true, &queries, &num, options,
@@ -92,7 +103,9 @@ DEF_TEST(metric_result) {
   EXPECT_EQ_STR("metrics", metric_label_get(m, "db.namespace"));
   EXPECT_EQ_STR("data", metric_label_get(m, "test.kind"));
   EXPECT_EQ_STR("disk-1", metric_label_get(m, "postgresql.result.device"));
-  EXPECT_EQ_INT(5, m->label.num);
+  EXPECT_EQ_STR("read", metric_label_get(m, "test.operation"));
+  EXPECT_EQ_STR("disk", metric_label_get(m, "test.source"));
+  EXPECT_EQ_INT(7, m->label.num);
   char *owner = NULL;
   EXPECT_EQ_INT(0, meta_data_get_string(m->meta, "owner", &owner));
   EXPECT_EQ_STR("alice", owner);
@@ -162,18 +175,15 @@ static int create_scan_query(udb_query_t **q,
                              udb_query_preparation_area_t **area) {
   oconfig_item_t first[] = {OPTION("MetricFamilyName", "test.scans"),
                             OPTION("Type", "counter"),
-                            OPTION("ValueFrom", "scans")};
-  oconfig_item_t second[] = {
-      OPTION("MetricFamilyName", "test.rows"),
-      OPTION("Type", "counter"),
-      OPTION("ValueFrom", "rows"),
-      OPTION("MetadataFrom", "owner"),
-      OPTION("LabelFrom", "device"),
-      {.key = "LabelFrom",
-       .values_num = 2,
-       .values = (oconfig_value_t[]){
-           {.type = OCONFIG_TYPE_STRING, .value.string = "kind"},
-           {.type = OCONFIG_TYPE_STRING, .value.string = "test.kind"}}}};
+                            OPTION("ValueFrom", "scans"),
+                            PAIR_OPTION("Label", "test.source", "index")};
+  oconfig_item_t second[] = {OPTION("MetricFamilyName", "test.rows"),
+                             OPTION("Type", "counter"),
+                             OPTION("ValueFrom", "rows"),
+                             OPTION("MetadataFrom", "owner"),
+                             OPTION("LabelFrom", "device"),
+                             PAIR_OPTION("LabelFrom", "kind", "test.kind"),
+                             PAIR_OPTION("Label", "test.source", "table")};
   oconfig_item_t query = OPTION("Query", "sample");
   query.children =
       (oconfig_item_t[]){OPTION("Statement", "SELECT * FROM sample"),
@@ -229,6 +239,27 @@ DEF_TEST(metric_columns) {
   return 0;
 }
 
+DEF_TEST(static_label_from_conflict) {
+  oconfig_item_t options[] = {
+      OPTION("MetricFamilyName", "test.bytes"), OPTION("Type", "counter"),
+      PAIR_OPTION("Label", "test.direction", "rx"),
+      PAIR_OPTION("LabelFrom", "direction", "test.direction")};
+  udb_query_t **queries = NULL;
+  size_t num = 0;
+  CHECK_ZERO(
+      create_query(true, &queries, &num, options, STATIC_ARRAY_SIZE(options)));
+  udb_query_preparation_area_t *area =
+      udb_query_allocate_preparation_area(queries[0]);
+  CHECK_NOT_NULL(area);
+  char *columns[] = {"bytes", "direction"};
+  EXPECT_EQ_INT(-EEXIST, udb_query_prepare_result(queries[0], area, "server",
+                                                  "postgresql", "db", columns,
+                                                  STATIC_ARRAY_SIZE(columns)));
+  udb_query_delete_preparation_area(area);
+  udb_query_free(queries, num);
+  return 0;
+}
+
 DEF_TEST(metric_label_conflicts) {
   udb_query_t *q;
   udb_query_preparation_area_t *area;
@@ -238,8 +269,11 @@ DEF_TEST(metric_label_conflicts) {
   CHECK_ZERO(prepare_scan_query(q, area, "device", "extra"));
   EXPECT_EQ_INT(EEXIST,
                 udb_query_set_metric_label(q, area, "test.kind", "data"));
+  EXPECT_EQ_INT(EEXIST,
+                udb_query_set_metric_label(q, area, "test.source", "db"));
   udb_query_finish_result(q, area);
 
+  EXPECT_EQ_INT(-EEXIST, prepare_scan_query(q, area, "device", "test.source"));
   CHECK_ZERO(prepare_scan_query(q, area, "device", "db.namespace"));
   EXPECT_EQ_INT(EEXIST,
                 udb_query_set_metric_label(q, area, "db.namespace", "db"));
@@ -261,6 +295,8 @@ static int check_rows_metric(void) {
   EXPECT_EQ_STR("test.rows", captured->name);
   EXPECT_EQ_INT(1, captured->metric.num);
   EXPECT_EQ_UINT64(42, captured->metric.ptr[0].value.counter);
+  EXPECT_EQ_STR("table", metric_label_get(captured->metric.ptr, "test.source"));
+  EXPECT_EQ_STR("data", metric_label_get(captured->metric.ptr, "test.kind"));
   return 0;
 }
 
@@ -273,6 +309,17 @@ DEF_TEST(multiple_results) {
   char *row[] = {"disk", "data", "extra", "alice", NULL, NULL};
   CHECK_ZERO(udb_query_handle_result(q, area, row));
   EXPECT_EQ_INT(0, submissions);
+
+  row[4] = "17";
+  CHECK_ZERO(udb_query_handle_result(q, area, row));
+  EXPECT_EQ_INT(1, submissions);
+  CHECK_NOT_NULL(captured);
+  EXPECT_EQ_UINT64(17, captured->metric.ptr->value.counter);
+  EXPECT_EQ_STR("index", metric_label_get(captured->metric.ptr, "test.source"));
+  EXPECT_EQ_STR("disk", metric_label_get(captured->metric.ptr,
+                                         "postgresql.result.device"));
+  reset_capture();
+
   row[4] = "invalid";
   OK(udb_query_handle_result(q, area, row) != 0);
   EXPECT_EQ_INT(0, submissions);
@@ -306,6 +353,20 @@ DEF_TEST(invalid_result) {
   OK(create_query(true, &queries, &num, options, STATIC_ARRAY_SIZE(options)) !=
      0);
 
+  oconfig_item_t labels[] = {OPTION("Type", "counter"),
+                             OPTION("MetricFamilyName", "test.bytes"),
+                             PAIR_OPTION("Label", "direction", "rx"),
+                             PAIR_OPTION("Label", "direction", "tx")};
+  OK(create_query(true, &queries, &num, labels, STATIC_ARRAY_SIZE(labels)) !=
+     0);
+  labels[2].values[1].value.string = "";
+  OK(create_query(true, &queries, &num, labels, 3) != 0);
+  labels[2].values[1] =
+      (oconfig_value_t){.type = OCONFIG_TYPE_NUMBER, .value.number = 1};
+  OK(create_query(true, &queries, &num, labels, 3) != 0);
+  labels[2].values_num = 1;
+  OK(create_query(true, &queries, &num, labels, 3) != 0);
+
   /* Legacy options are invalid in a metric result and vice versa. */
   options[2].key = "ValuesFrom";
   OK(create_query(true, &queries, &num, options, 3) != 0);
@@ -326,6 +387,7 @@ int main(void) {
   reset_capture();
   RUN_TEST(metric_columns);
   RUN_TEST(metric_label_conflicts);
+  RUN_TEST(static_label_from_conflict);
   RUN_TEST(multiple_results);
   reset_capture();
   RUN_TEST(metric_value);
