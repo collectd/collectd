@@ -28,6 +28,7 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils_complain.h"
 
 #include "utils/cmds/flush.h"
 #include "utils/cmds/getthreshold.h"
@@ -274,6 +275,7 @@ static void *us_server_thread(void __attribute__((unused)) * arg) {
   int status;
   int *remote_fd;
   pthread_t th;
+  c_complain_t accept_complaint = C_COMPLAIN_INIT_STATIC;
 
   if (us_open_socket() != 0)
     pthread_exit((void *)1);
@@ -286,11 +288,24 @@ static void *us_server_thread(void __attribute__((unused)) * arg) {
       if (errno == EINTR)
         continue;
 
+      /* Temporary errors, for example too many open files. Wait a moment, so
+       * that resources can be freed, and try again. */
+      if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
+          errno == ENOMEM || errno == ECONNABORTED) {
+        c_complain(LOG_ERR, &accept_complaint,
+                   "unixsock plugin: accept failed: %s. Will try again.",
+                   STRERRNO);
+        nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+        continue;
+      }
+
       ERROR("unixsock plugin: accept failed: %s", STRERRNO);
       close(sock_fd);
       sock_fd = -1;
       pthread_exit((void *)1);
     }
+    c_release(LOG_INFO, &accept_complaint,
+              "unixsock plugin: accept succeeded again.");
 
     remote_fd = malloc(sizeof(*remote_fd));
     if (remote_fd == NULL) {
