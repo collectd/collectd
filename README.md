@@ -352,14 +352,14 @@ Features
       The plugin monitors the link status of Open vSwitch (OVS) connected
       interfaces, dispatches the values to collectd and sends the notification
       whenever the link state change occurs in the OVS database. It requires
-      YAJL library to be installed.
+      the json-c or YAJL library to be installed.
       Detailed instructions for installing and setting up Open vSwitch, see
       OVS documentation.
       <http://openvswitch.org/support/dist-docs/INSTALL.rst.html>
 
     - ovs_stats
       The plugin collects the statistics of OVS connected bridges and
-      interfaces. It requires YAJL library to be installed.
+      interfaces. It requires the json-c or YAJL library to be installed.
       Detailed instructions for installing and setting up Open vSwitch, see
       OVS documentation.
       <http://openvswitch.org/support/dist-docs/INSTALL.rst.html>
@@ -896,6 +896,12 @@ Prerequisites
     intel_pmu shared object correctly.
     <https://github.com/andikleen/pmu-tools>
 
+  * libjson-c 0.14 or later (optional)
+    Parse JSON data. This is needed for the `ceph`, `curl_json`, `ovs_events`,
+    `ovs_stats`, `sysevent` and `write_stackdriver` plugins. If it is not
+    available, libyajl is used instead.
+    <https://github.com/json-c/json-c>
+
   * libjvm (optional)
     Library that encapsulates the Java Virtual Machine (JVM). This library is
     used by the `java` plugin to execute Java bytecode.
@@ -1079,8 +1085,7 @@ Prerequisites
     <http://www.xmms.org/>
 
   * libyajl (optional)
-    Parse JSON data. This is needed for the `ceph`, `curl_json`, `ovs_events`,
-    `ovs_stats` and `log_logstash` plugins.
+    Parse JSON data on systems without libjson-c 0.14 or later, see there.
     <http://github.com/lloyd/yajl>
 
   * libvarnish (optional)

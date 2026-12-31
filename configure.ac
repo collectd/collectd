@@ -6180,11 +6180,6 @@ if test "x$with_libyajl" = "xyes"; then
     [with_libyajl="no (yajl/yajl_parse.h not found)"]
   )
 
-  AC_CHECK_HEADERS([yajl/yajl_tree.h],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (yajl/yajl_tree.h not found)"]
-  )
-
   AC_CHECK_HEADERS([yajl/yajl_version.h])
 
   CPPFLAGS="$SAVE_CPPFLAGS"
@@ -6199,50 +6194,30 @@ if test "x$with_libyajl" = "xyes"; then
     [with_libyajl="no (Symbol 'yajl_alloc' not found)"]
   )
 
-  AC_CHECK_LIB([yajl], [yajl_tree_parse],
-    [with_libyajl2="yes"],
-    [with_libyajl2="no (Symbol 'yajl_tree_parse' not found)"]
-  )
-
   LDFLAGS="$SAVE_LDFLAGS"
 fi
-
-if test "x$with_libyajl" = "xyes"; then
-  BUILD_WITH_LIBYAJL_CPPFLAGS="$with_libyajl_cppflags"
-  BUILD_WITH_LIBYAJL_LDFLAGS="$with_libyajl_ldflags"
-  BUILD_WITH_LIBYAJL_LIBS="-lyajl"
-  AC_DEFINE([HAVE_LIBYAJL], [1], [Define if libyajl is present and usable.])
-fi
-
-AC_SUBST([BUILD_WITH_LIBYAJL_CPPFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LDFLAGS])
-AC_SUBST([BUILD_WITH_LIBYAJL_LIBS])
-
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL], [test "x$with_libyajl" = "xyes"])
-AM_CONDITIONAL([BUILD_WITH_LIBYAJL2], [test "x$with_libyajl$with_libyajl2" = "xyesyes"])
 # }}}
 
 # JSON parser {{{
 # json-c is preferred. YAJL is used on systems without json-c 0.14 or later.
+have_json_parser="yes"
 if test "x$with_libjson_c" = "xyes"; then
-  with_json_parser="yes (json-c)"
   BUILD_WITH_JSON_PARSER_CPPFLAGS="$LIBJSON_C_CFLAGS"
   BUILD_WITH_JSON_PARSER_LIBS="$LIBJSON_C_LIBS"
   AC_DEFINE([HAVE_LIBJSON_C], [1], [Define to 1 to parse JSON with json-c.])
 else
   if test "x$with_libyajl" = "xyes"; then
-    with_json_parser="yes (YAJL)"
     BUILD_WITH_JSON_PARSER_CPPFLAGS="$with_libyajl_cppflags"
     BUILD_WITH_JSON_PARSER_LIBS="$with_libyajl_ldflags -lyajl"
   else
-    with_json_parser="no (neither json-c 0.14 nor YAJL found)"
+    have_json_parser="no"
   fi
 fi
 
 AC_SUBST([BUILD_WITH_JSON_PARSER_CPPFLAGS])
 AC_SUBST([BUILD_WITH_JSON_PARSER_LIBS])
 
-AM_CONDITIONAL([BUILD_WITH_JSON_PARSER], [test "x$with_libjson_c" = "xyes" || test "x$with_libyajl" = "xyes"])
+AM_CONDITIONAL([BUILD_WITH_JSON_PARSER], [test "x$have_json_parser" = "xyes"])
 # }}}
 
 # --with-mic {{{
@@ -6958,7 +6933,7 @@ if test "x$ac_system" = "xLinux"; then
     plugin_cpusleep="yes"
   fi
 
-  if test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+  if test "x$have_json_parser" = "xyes"; then
     plugin_ovs_events="yes"
     plugin_ovs_stats="yes"
   fi
@@ -7073,11 +7048,11 @@ if test "x$with_libopenipmipthread" = "xyes"; then
   plugin_ipmi="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libyajl" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$have_json_parser" = "xyes"; then
   plugin_curl_json="yes"
 fi
 
-if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$with_libyajl" = "xyes" && test "x$with_libyajl2" = "xyes"; then
+if test "x$with_libcurl" = "xyes" && test "x$with_libssl" = "xyes" && test "x$have_json_parser" = "xyes"; then
   plugin_write_stackdriver="yes"
 fi
 
@@ -7085,7 +7060,7 @@ if test "x$with_libcurl" = "xyes" && test "x$with_libxml2" = "xyes"; then
   plugin_curl_xml="yes"
 fi
 
-if test "x$with_libyajl" = "xyes"; then
+if test "x$have_json_parser" = "xyes"; then
   plugin_ceph="yes"
   plugin_sysevent="yes"
 fi

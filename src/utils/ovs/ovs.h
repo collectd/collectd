@@ -35,7 +35,7 @@
  *     * Send custom JSON request to OVS DB (poll table data, etc.)
  *     * Handling of echo request from OVS DB server to verify the
  *       liveness of the connection.
- *   - Provides YAJL helpers functions.
+ *   - Provides JSON helpers functions.
  *
  *  OVS DB API User Guide:
  *    All OVS DB function/structure names begins from 'ovs_db_*' prefix. To
@@ -65,14 +65,14 @@
 #ifndef UTILS_OVS_H
 #define UTILS_OVS_H
 
-#include <yajl/yajl_tree.h>
+#include "utils/json/json_parser.h"
 
 /* Forward declaration */
 typedef struct ovs_db_s ovs_db_t;
 
 /* OVS DB callback type declaration */
-typedef void (*ovs_db_table_cb_t)(yajl_val jupdates);
-typedef void (*ovs_db_result_cb_t)(yajl_val jresult, yajl_val jerror);
+typedef void (*ovs_db_table_cb_t)(json_object *jupdates);
+typedef void (*ovs_db_result_cb_t)(json_object *jresult, json_object *jerror);
 
 /* OVS DB structures */
 struct ovs_db_callback_s {
@@ -205,16 +205,16 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
  *   ovs_utils_get_value_by_key
  *
  * DESCRIPTION
- *   Get YAJL value by object name.
+ *   Get JSON value by object name.
  *
  * PARAMETERS
- *   `jval'        YAJL object value.
+ *   `jval'        JSON object value.
  *   `key'         Object key name.
  *
  * RETURN VALUE
- *   YAJL value upon success or NULL if key not found.
+ *   JSON value upon success or NULL if key not found or if its value is null.
  */
-yajl_val ovs_utils_get_value_by_key(yajl_val jval, const char *key);
+json_object *ovs_utils_get_value_by_key(json_object *jval, const char *key);
 
 /*
  * NAME
@@ -224,12 +224,12 @@ yajl_val ovs_utils_get_value_by_key(yajl_val jval, const char *key);
  *   Get OVS DB map value by given map key (rfc7047, "Notation" section).
  *
  * PARAMETERS
- *   `jval'        A 2-element YAJL array that represents a OVS DB map value.
+ *   `jval'        A 2-element JSON array that represents a OVS DB map value.
  *   `key'         OVS DB map key name.
  *
  * RETURN VALUE
- *   YAJL value upon success or NULL if key not found.
+ *   JSON value upon success or NULL if key not found or if its value is null.
  */
-yajl_val ovs_utils_get_map_value(yajl_val jval, const char *key);
+json_object *ovs_utils_get_map_value(json_object *jval, const char *key);
 
 #endif

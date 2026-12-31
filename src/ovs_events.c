@@ -393,60 +393,57 @@ static void ovs_events_dispatch_terminate_notification(const char *msg) {
 
 /* Get OVS DB interface information and stores it into
  * ovs_events_iface_info_t structure */
-static int ovs_events_get_iface_info(yajl_val jobject,
+static int ovs_events_get_iface_info(json_object *jobject,
                                      ovs_events_iface_info_t *ifinfo) {
-  yajl_val jexternal_ids = NULL;
-  yajl_val jvalue = NULL;
-  yajl_val juuid = NULL;
-  const char *state = NULL;
+  json_object *jexternal_ids = NULL;
+  json_object *jvalue = NULL;
+  const char *str = NULL;
 
-  /* check YAJL type */
-  if (!YAJL_IS_OBJECT(jobject))
+  /* check JSON type */
+  if (!json_object_is_type(jobject, json_type_object))
     return -1;
 
   /* try to find external_ids, name and link_state fields */
-  jexternal_ids = ovs_utils_get_value_by_key(jobject, "external_ids");
-  if (jexternal_ids == NULL || ifinfo == NULL)
+  if (!json_object_object_get_ex(jobject, "external_ids", &jexternal_ids) ||
+      ifinfo == NULL)
     return -1;
 
   /* zero the interface info structure */
   memset(ifinfo, 0, sizeof(*ifinfo));
 
   /* get iface-id from external_ids field */
-  jvalue = ovs_utils_get_map_value(jexternal_ids, "iface-id");
-  if (jvalue != NULL && YAJL_IS_STRING(jvalue))
-    sstrncpy(ifinfo->ext_iface_id, YAJL_GET_STRING(jvalue),
-             sizeof(ifinfo->ext_iface_id));
+  str = json_parser_string(ovs_utils_get_map_value(jexternal_ids, "iface-id"));
+  if (str != NULL)
+    sstrncpy(ifinfo->ext_iface_id, str, sizeof(ifinfo->ext_iface_id));
 
   /* get vm-uuid from external_ids field */
-  jvalue = ovs_utils_get_map_value(jexternal_ids, "vm-uuid");
-  if (jvalue != NULL && YAJL_IS_STRING(jvalue))
-    sstrncpy(ifinfo->ext_vm_uuid, YAJL_GET_STRING(jvalue),
-             sizeof(ifinfo->ext_vm_uuid));
+  str = json_parser_string(ovs_utils_get_map_value(jexternal_ids, "vm-uuid"));
+  if (str != NULL)
+    sstrncpy(ifinfo->ext_vm_uuid, str, sizeof(ifinfo->ext_vm_uuid));
 
   /* get interface uuid */
   jvalue = ovs_utils_get_value_by_key(jobject, "_uuid");
-  if (jvalue == NULL || !YAJL_IS_ARRAY(jvalue) ||
-      YAJL_GET_ARRAY(jvalue)->len != 2)
+  if (!json_object_is_type(jvalue, json_type_array) ||
+      json_object_array_length(jvalue) != 2)
     return -1;
-  juuid = YAJL_GET_ARRAY(jvalue)->values[1];
-  if (juuid == NULL || !YAJL_IS_STRING(juuid))
+  str = json_parser_string(json_object_array_get_idx(jvalue, 1));
+  if (str == NULL)
     return -1;
-  sstrncpy(ifinfo->uuid, YAJL_GET_STRING(juuid), sizeof(ifinfo->uuid));
+  sstrncpy(ifinfo->uuid, str, sizeof(ifinfo->uuid));
 
   /* get interface name */
-  jvalue = ovs_utils_get_value_by_key(jobject, "name");
-  if (jvalue == NULL || !YAJL_IS_STRING(jvalue))
+  str = json_parser_string(ovs_utils_get_value_by_key(jobject, "name"));
+  if (str == NULL)
     return -1;
-  sstrncpy(ifinfo->name, YAJL_GET_STRING(jvalue), sizeof(ifinfo->name));
+  sstrncpy(ifinfo->name, str, sizeof(ifinfo->name));
 
   /* get OVS DB interface link status */
-  jvalue = ovs_utils_get_value_by_key(jobject, "link_state");
-  if (jvalue != NULL && ((state = YAJL_GET_STRING(jvalue)) != NULL)) {
+  str = json_parser_string(ovs_utils_get_value_by_key(jobject, "link_state"));
+  if (str != NULL) {
     /* convert OVS table link state to link status */
-    if (strcmp(state, "up") == 0)
+    if (strcmp(str, "up") == 0)
       ifinfo->link_status = UP;
-    else if (strcmp(state, "down") == 0)
+    else if (strcmp(str, "down") == 0)
       ifinfo->link_status = DOWN;
   }
   return 0;
@@ -456,10 +453,7 @@ static int ovs_events_get_iface_info(yajl_val jobject,
  * and dispatches the value(s) to collectd if interface name matches one of
  * interfaces specified in configuration file.
  */
-static void ovs_events_table_update_cb(yajl_val jupdates) {
-  yajl_val jnew_val = NULL;
-  yajl_val jupdate = NULL;
-  yajl_val jrow_update = NULL;
+static void ovs_events_table_update_cb(json_object *jupdates) {
   ovs_events_iface_info_t ifinfo;
 
   /* JSON "Interface" table update example:
@@ -481,23 +475,17 @@ static void ovs_events_table_update_cb(yajl_val jupdates) {
    *  }
    * }
    */
-  if (!YAJL_IS_OBJECT(jupdates) || !(YAJL_GET_OBJECT(jupdates)->len > 0)) {
-    ERROR(OVS_EVENTS_PLUGIN ": unexpected OVS DB update event received");
-    return;
-  }
-  /* verify if this is a table event */
-  jupdate = YAJL_GET_OBJECT(jupdates)->values[0];
-  if (!YAJL_IS_OBJECT(jupdate)) {
+  json_object *jupdate = ovs_utils_get_value_by_key(jupdates, "Interface");
+  if (!json_object_is_type(jupdate, json_type_object)) {
     ERROR(OVS_EVENTS_PLUGIN ": unexpected table update event received");
     return;
   }
   /* go through all row updates  */
-  for (size_t row_index = 0; row_index < YAJL_GET_OBJECT(jupdate)->len;
-       ++row_index) {
-    jrow_update = YAJL_GET_OBJECT(jupdate)->values[row_index];
+  json_object_object_foreach(jupdate, row_uuid, jrow_update) {
+    (void)row_uuid;
 
     /* check row update */
-    jnew_val = ovs_utils_get_value_by_key(jrow_update, "new");
+    json_object *jnew_val = ovs_utils_get_value_by_key(jrow_update, "new");
     if (jnew_val == NULL) {
       ERROR(OVS_EVENTS_PLUGIN ": unexpected row update received");
       return;
@@ -521,33 +509,32 @@ static void ovs_events_table_update_cb(yajl_val jupdates) {
  * interface information and dispatches the info to
  * collectd
  */
-static void ovs_events_poll_result_cb(yajl_val jresult, yajl_val jerror) {
-  yajl_val *jvalues = NULL;
-  yajl_val jvalue = NULL;
+static void ovs_events_poll_result_cb(json_object *jresult,
+                                      json_object *jerror) {
   ovs_events_iface_info_t ifinfo;
 
-  if (!YAJL_IS_NULL(jerror)) {
+  if (jerror != NULL) {
     ERROR(OVS_EVENTS_PLUGIN "error received by OVS DB server");
     return;
   }
 
   /* result should be an array */
-  if (!YAJL_IS_ARRAY(jresult)) {
+  if (!json_object_is_type(jresult, json_type_array)) {
     ERROR(OVS_EVENTS_PLUGIN "invalid data (array is expected)");
     return;
   }
 
   /* go through all rows and get interface info */
-  jvalues = YAJL_GET_ARRAY(jresult)->values;
-  for (size_t i = 0; i < YAJL_GET_ARRAY(jresult)->len; i++) {
-    jvalue = ovs_utils_get_value_by_key(jvalues[i], "rows");
-    if (jvalue == NULL || !YAJL_IS_ARRAY(jvalue)) {
+  for (size_t i = 0; i < json_object_array_length(jresult); i++) {
+    json_object *jrows = ovs_utils_get_value_by_key(
+        json_object_array_get_idx(jresult, i), "rows");
+    if (!json_object_is_type(jrows, json_type_array)) {
       ERROR(OVS_EVENTS_PLUGIN "invalid data (array of rows is expected)");
       return;
     }
     /* get interfaces info */
-    for (size_t j = 0; j < YAJL_GET_ARRAY(jvalue)->len; j++) {
-      if (ovs_events_get_iface_info(YAJL_GET_ARRAY(jvalue)->values[j],
+    for (size_t j = 0; j < json_object_array_length(jrows); j++) {
+      if (ovs_events_get_iface_info(json_object_array_get_idx(jrows, j),
                                     &ifinfo) < 0) {
         ERROR(OVS_EVENTS_PLUGIN
               "unexpected interface information data received");

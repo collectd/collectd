@@ -469,9 +469,9 @@ test_format_json_LDADD = \
 
 if BUILD_PLUGIN_CEPH
 test_plugin_ceph_SOURCES = src/ceph_test.c
-test_plugin_ceph_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_ceph_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_ceph_LDADD = libplugin_mock.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_ceph_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_plugin_ceph_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_ceph_LDADD = libplugin_mock.la libjson_parser.la
 check_PROGRAMS += test_plugin_ceph
 endif
 
@@ -632,7 +632,7 @@ liboconfig_la_LDFLAGS = -avoid-version $(LEXLIB)
 
 if BUILD_WITH_LIBCURL
 if BUILD_WITH_LIBSSL
-if BUILD_WITH_LIBYAJL2
+if BUILD_WITH_JSON_PARSER
 noinst_LTLIBRARIES += liboauth.la
 liboauth_la_SOURCES = \
 	src/utils/oauth/oauth.c \
@@ -641,11 +641,11 @@ liboauth_la_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	$(BUILD_WITH_LIBCURL_CFLAGS) \
 	$(BUILD_WITH_LIBSSL_CFLAGS) \
-	$(BUILD_WITH_LIBYAJL_CPPFLAGS)
+	$(BUILD_WITH_JSON_PARSER_CPPFLAGS)
 liboauth_la_LIBADD = \
 	$(BUILD_WITH_LIBCURL_LIBS) \
 	$(BUILD_WITH_LIBSSL_LIBS) \
-	$(BUILD_WITH_LIBYAJL_LIBS)
+	libjson_parser.la
 
 check_PROGRAMS += test_utils_oauth
 TESTS += test_utils_oauth
@@ -833,9 +833,9 @@ endif
 if BUILD_PLUGIN_CEPH
 pkglib_LTLIBRARIES += ceph.la
 ceph_la_SOURCES = src/ceph.c
-ceph_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-ceph_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ceph_la_LIBADD = $(BUILD_WITH_LIBYAJL_LIBS)
+ceph_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+ceph_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+ceph_la_LIBADD = libjson_parser.la
 endif
 
 if BUILD_PLUGIN_CGROUPS
@@ -949,17 +949,17 @@ curl_json_la_SOURCES = \
 	src/utils/curl_stats/curl_stats.c \
 	src/utils/curl_stats/curl_stats.h
 curl_json_la_CFLAGS = $(AM_CFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
-curl_json_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-curl_json_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-curl_json_la_LIBADD = $(BUILD_WITH_LIBCURL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
+curl_json_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+curl_json_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+curl_json_la_LIBADD = $(BUILD_WITH_LIBCURL_LIBS) libjson_parser.la
 
 test_plugin_curl_json_SOURCES = src/curl_json_test.c \
 				src/utils/curl_stats/curl_stats.c \
 				src/daemon/configfile.c \
 				src/daemon/types_list.c
-test_plugin_curl_json_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_curl_json_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_curl_json_LDADD = libavltree.la liboconfig.la libplugin_mock.la $(BUILD_WITH_LIBCURL_LIBS) $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_curl_json_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_plugin_curl_json_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_curl_json_LDADD = libavltree.la liboconfig.la libplugin_mock.la $(BUILD_WITH_LIBCURL_LIBS) libjson_parser.la
 check_PROGRAMS += test_plugin_curl_json
 endif
 
@@ -1756,16 +1756,16 @@ ovs_events_la_SOURCES = \
 	src/ovs_events.c \
 	src/utils/ovs/ovs.c \
 	src/utils/ovs/ovs.h
-ovs_events_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-ovs_events_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_events_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_events_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+ovs_events_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+ovs_events_la_LIBADD = libjson_parser.la libjson_writer.la
 
 test_utils_ovs_SOURCES = \
 	src/utils/ovs/ovs_test.c \
 	src/testing.h
-test_utils_ovs_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_utils_ovs_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_utils_ovs_LDADD = libplugin_mock.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_utils_ovs_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_utils_ovs_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_utils_ovs_LDADD = libplugin_mock.la libjson_parser.la libjson_writer.la
 check_PROGRAMS += test_utils_ovs
 
 test_plugin_ovs_events_SOURCES = \
@@ -1773,9 +1773,9 @@ test_plugin_ovs_events_SOURCES = \
 	src/daemon/configfile.c \
 	src/daemon/types_list.c \
 	src/testing.h
-test_plugin_ovs_events_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_ovs_events_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_ovs_events_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_ovs_events_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_plugin_ovs_events_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_ovs_events_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_parser.la libjson_writer.la
 check_PROGRAMS += test_plugin_ovs_events
 endif
 
@@ -1785,18 +1785,18 @@ ovs_stats_la_SOURCES = \
 	src/ovs_stats.c \
 	src/utils/ovs/ovs.c \
 	src/utils/ovs/ovs.h
-ovs_stats_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-ovs_stats_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-ovs_stats_la_LIBADD = libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+ovs_stats_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+ovs_stats_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+ovs_stats_la_LIBADD = libjson_parser.la libjson_writer.la
 
 test_plugin_ovs_stats_SOURCES = \
 	src/ovs_stats_test.c \
 	src/daemon/configfile.c \
 	src/daemon/types_list.c \
 	src/testing.h
-test_plugin_ovs_stats_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_ovs_stats_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_ovs_stats_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_ovs_stats_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_plugin_ovs_stats_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_ovs_stats_LDADD = libplugin_mock.la liboconfig.la libmetadata.la libjson_parser.la libjson_writer.la
 check_PROGRAMS += test_plugin_ovs_stats
 endif
 
@@ -2143,18 +2143,18 @@ endif
 if BUILD_PLUGIN_SYSEVENT
 pkglib_LTLIBRARIES += sysevent.la
 sysevent_la_SOURCES = src/sysevent.c
-sysevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-sysevent_la_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-sysevent_la_LIBADD = libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+sysevent_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+sysevent_la_LDFLAGS = $(PLUGIN_LDFLAGS)
+sysevent_la_LIBADD = libignorelist.la libjson_parser.la libjson_writer.la
 
 test_plugin_sysevent_SOURCES = \
 	src/sysevent_test.c \
 	src/daemon/configfile.c \
 	src/daemon/types_list.c \
 	src/testing.h
-test_plugin_sysevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBYAJL_CPPFLAGS)
-test_plugin_sysevent_LDFLAGS = $(PLUGIN_LDFLAGS) $(BUILD_WITH_LIBYAJL_LDFLAGS)
-test_plugin_sysevent_LDADD = libplugin_mock.la liboconfig.la libignorelist.la libjson_writer.la $(BUILD_WITH_LIBYAJL_LIBS)
+test_plugin_sysevent_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_JSON_PARSER_CPPFLAGS)
+test_plugin_sysevent_LDFLAGS = $(PLUGIN_LDFLAGS)
+test_plugin_sysevent_LDADD = libplugin_mock.la liboconfig.la libignorelist.la libjson_parser.la libjson_writer.la
 check_PROGRAMS += test_plugin_sysevent
 endif
 
@@ -2490,7 +2490,8 @@ if BUILD_PLUGIN_WRITE_STACKDRIVER
 pkglib_LTLIBRARIES += write_stackdriver.la
 write_stackdriver_la_SOURCES = src/write_stackdriver.c
 write_stackdriver_la_LDFLAGS = $(PLUGIN_LDFLAGS)
-write_stackdriver_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+write_stackdriver_la_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS) \
+	$(BUILD_WITH_JSON_PARSER_CPPFLAGS)
 write_stackdriver_la_LIBADD = libformat_stackdriver.la libgce.la liboauth.la \
                      $(BUILD_WITH_LIBCURL_LIBS)
 
@@ -2499,7 +2500,8 @@ test_plugin_write_stackdriver_SOURCES = \
 	src/daemon/configfile.c \
 	src/daemon/types_list.c \
 	src/testing.h
-test_plugin_write_stackdriver_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS)
+test_plugin_write_stackdriver_CPPFLAGS = $(AM_CPPFLAGS) $(BUILD_WITH_LIBCURL_CFLAGS) \
+	$(BUILD_WITH_JSON_PARSER_CPPFLAGS)
 test_plugin_write_stackdriver_LDFLAGS = $(PLUGIN_LDFLAGS)
 test_plugin_write_stackdriver_LDADD = libformat_stackdriver.la libgce.la liboauth.la \
 	libplugin_mock.la liboconfig.la $(BUILD_WITH_LIBCURL_LIBS)

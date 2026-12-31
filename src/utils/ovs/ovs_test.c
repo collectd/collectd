@@ -55,7 +55,7 @@ static char const *test_receive(int server, char *buffer, size_t buffer_size) {
   return buffer;
 }
 
-static void test_table_cb(__attribute__((unused)) yajl_val jupdates) {}
+static void test_table_cb(__attribute__((unused)) json_object *jupdates) {}
 
 DEF_TEST(echo_reply) {
   ovs_db_t db;
