@@ -33,18 +33,8 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/json/json_writer.h"
 #include "utils_cache.h"
-
-#if HAVE_LIBYAJL
-#include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
-#endif
 
 /* This is the KAIROSDB format for write_http output
  *
@@ -63,15 +53,6 @@
  *   }
  * ]
  */
-static int json_add_string(yajl_gen g, char const *str) /* {{{ */
-{
-  if (str == NULL)
-    return (int)yajl_gen_null(g);
-
-  return (int)yajl_gen_string(g, (const unsigned char *)str,
-                              (unsigned int)strlen(str));
-} /* }}} int json_add_string */
-
 #define CHECK(f)                                                               \
   do {                                                                         \
     int status = (f);                                                          \
@@ -81,7 +62,7 @@ static int json_add_string(yajl_gen g, char const *str) /* {{{ */
     }                                                                          \
   } while (0)
 
-static int json_add_rate(yajl_gen g, metric_t const *m) {
+static int json_add_rate(json_writer_t *w, metric_t const *m) {
   gauge_t rate = NAN;
   int err = uc_get_rate(m, &rate);
   if (err) {
@@ -90,41 +71,41 @@ static int json_add_rate(yajl_gen g, metric_t const *m) {
   }
 
   if (isfinite(rate)) {
-    CHECK(yajl_gen_double(g, rate));
+    CHECK(json_writer_double(w, rate));
   } else {
-    CHECK(yajl_gen_null(g));
+    CHECK(json_writer_null(w));
   }
 
   return 0;
 }
 
-static int json_add_value(yajl_gen g, metric_t const *m,
+static int json_add_value(json_writer_t *w, metric_t const *m,
                           format_kairosdb_opts_t const *opts) {
   if (opts != NULL && opts->store_rates) {
-    return json_add_rate(g, m);
+    return json_add_rate(w, m);
   }
 
   switch (m->family->type) {
   case METRIC_TYPE_GAUGE: {
     double v = m->value.gauge;
     if (isfinite(v)) {
-      CHECK(yajl_gen_double(g, v));
+      CHECK(json_writer_double(w, v));
     } else {
-      CHECK(yajl_gen_null(g));
+      CHECK(json_writer_null(w));
     }
     return 0;
   }
   case METRIC_TYPE_COUNTER:
-    CHECK(yajl_gen_integer(g, (long long int)m->value.counter));
+    CHECK(json_writer_int64(w, (int64_t)m->value.counter));
     return 0;
   case METRIC_TYPE_COUNTER_FP:
-    CHECK(yajl_gen_double(g, m->value.counter_fp));
+    CHECK(json_writer_double(w, m->value.counter_fp));
     return 0;
   case METRIC_TYPE_UP_DOWN:
-    CHECK(yajl_gen_integer(g, (long long int)m->value.up_down));
+    CHECK(json_writer_int64(w, (int64_t)m->value.up_down));
     return 0;
   case METRIC_TYPE_UP_DOWN_FP:
-    CHECK(yajl_gen_double(g, m->value.up_down_fp));
+    CHECK(json_writer_double(w, m->value.up_down_fp));
     return 0;
   case METRIC_TYPE_UNTYPED:
     break;
@@ -134,59 +115,59 @@ static int json_add_value(yajl_gen g, metric_t const *m,
   return EINVAL;
 }
 
-static int json_add_metric(yajl_gen g, metric_t const *m,
+static int json_add_metric(json_writer_t *w, metric_t const *m,
                            format_kairosdb_opts_t const *opts) {
-  CHECK(yajl_gen_map_open(g));
+  CHECK(json_writer_object_open(w));
 
-  CHECK(json_add_string(g, "name"));
+  CHECK(json_writer_string(w, "name"));
   if ((opts != NULL) && (opts->metrics_prefix != NULL)) {
     strbuf_t buf = STRBUF_CREATE;
     strbuf_print(&buf, opts->metrics_prefix);
     strbuf_print(&buf, m->family->name);
-    CHECK(json_add_string(g, buf.ptr));
+    CHECK(json_writer_string(w, buf.ptr));
     STRBUF_DESTROY(buf);
   } else {
-    CHECK(json_add_string(g, m->family->name));
+    CHECK(json_writer_string(w, m->family->name));
   }
 
-  CHECK(json_add_string(g, "timestamp"));
-  CHECK(yajl_gen_integer(g, (long long int)CDTIME_T_TO_MS(m->time)));
+  CHECK(json_writer_string(w, "timestamp"));
+  CHECK(json_writer_int64(w, (int64_t)CDTIME_T_TO_MS(m->time)));
 
-  CHECK(json_add_string(g, "value"));
-  CHECK(json_add_value(g, m, opts));
+  CHECK(json_writer_string(w, "value"));
+  CHECK(json_add_value(w, m, opts));
 
   if ((opts != NULL) && (opts->ttl_secs != 0)) {
-    CHECK(json_add_string(g, "ttl"));
-    CHECK(yajl_gen_integer(g, (long long int)opts->ttl_secs));
+    CHECK(json_writer_string(w, "ttl"));
+    CHECK(json_writer_int64(w, (int64_t)opts->ttl_secs));
   }
 
   if (m->label.num != 0) {
-    CHECK(json_add_string(g, "tags"));
-    CHECK(yajl_gen_map_open(g));
+    CHECK(json_writer_string(w, "tags"));
+    CHECK(json_writer_object_open(w));
 
     for (size_t i = 0; i < m->label.num; i++) {
       label_pair_t *l = m->label.ptr + i;
-      CHECK(json_add_string(g, l->name));
-      CHECK(json_add_string(g, l->value));
+      CHECK(json_writer_string(w, l->name));
+      CHECK(json_writer_string(w, l->value));
     }
 
-    CHECK(yajl_gen_map_close(g));
+    CHECK(json_writer_object_close(w));
   }
 
-  CHECK(yajl_gen_map_close(g));
+  CHECK(json_writer_object_close(w));
   return 0;
 }
 
-static int json_metric_family(yajl_gen g, metric_family_t const *fam,
+static int json_metric_family(json_writer_t *w, metric_family_t const *fam,
                               format_kairosdb_opts_t const *opts) {
-  CHECK(yajl_gen_array_open(g));
+  CHECK(json_writer_array_open(w));
 
   for (size_t i = 0; i < fam->metric.num; i++) {
     metric_t const *m = fam->metric.ptr + i;
-    CHECK(json_add_metric(g, m, opts));
+    CHECK(json_add_metric(w, m, opts));
   }
 
-  CHECK(yajl_gen_array_close(g));
+  CHECK(json_writer_array_close(w));
   return 0;
 }
 
@@ -195,47 +176,28 @@ int format_kairosdb_metric_family(strbuf_t *buf, metric_family_t const *fam,
   if ((buf == NULL) || (fam == NULL))
     return EINVAL;
 
-#if HAVE_YAJL_V2
-  yajl_gen g = yajl_gen_alloc(NULL);
-  if (g == NULL)
+  json_writer_t *w = json_writer_create();
+  if (w == NULL)
     return ENOMEM;
-#if COLLECT_DEBUG
-  yajl_gen_config(g, yajl_gen_validate_utf8, 1);
-#endif
 
-#else /* !HAVE_YAJL_V2 */
-  yajl_gen_config conf = {0};
-  yajl_gen g = yajl_gen_alloc(&conf, NULL);
-  if (g == NULL)
-    return ENOMEM;
-#endif
-
-  int status = json_metric_family(g, fam, opts);
+  int status = json_metric_family(w, fam, opts);
   if (status != 0) {
-    yajl_gen_clear(g);
-    yajl_gen_free(g);
+    json_writer_destroy(w);
     return status;
   }
 
   /* copy to output buffer */
-  unsigned char const *out = NULL;
-#if HAVE_YAJL_V2
-  size_t out_len = 0;
-#else
-  unsigned int out_len = 0;
-#endif
-  yajl_gen_status yajl_status = yajl_gen_get_buf(g, &out, &out_len);
-  if (yajl_status != yajl_gen_status_ok) {
-    yajl_gen_clear(g);
-    yajl_gen_free(g);
-    return (int)yajl_status;
+  char const *out = NULL;
+  status = json_writer_get(w, &out);
+  if (status != 0) {
+    json_writer_destroy(w);
+    return status;
   }
 
   if (buf->fixed) {
     size_t avail = (buf->size == 0) ? 0 : buf->size - (buf->pos + 1);
-    if (avail < out_len) {
-      yajl_gen_clear(g);
-      yajl_gen_free(g);
+    if (avail < json_writer_size(w)) {
+      json_writer_destroy(w);
       return ENOBUFS;
     }
   }
@@ -250,9 +212,8 @@ int format_kairosdb_metric_family(strbuf_t *buf, metric_family_t const *fam,
     out++;
   }
 
-  status = strbuf_print(buf, (void *)out);
+  status = strbuf_print(buf, out);
 
-  yajl_gen_clear(g);
-  yajl_gen_free(g);
+  json_writer_destroy(w);
   return status;
 } /* }}} format_kairosdb_metric_family */

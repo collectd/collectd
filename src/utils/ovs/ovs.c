@@ -71,6 +71,7 @@
 #include "collectd.h"
 
 #include "utils/common/common.h"
+#include "utils/json/json_writer.h"
 
 /* private headers */
 #include "utils/ovs/ovs.h"
@@ -116,12 +117,6 @@
 
 #define OVS_DB_SEND_REQ_TIMEOUT 5 /* send request timeout (sec) */
 
-#define OVS_YAJL_CALL(func, ...)                                               \
-  do {                                                                         \
-    yajl_gen_ret = yajl_gen_status_ok;                                         \
-    if ((yajl_gen_ret = func(__VA_ARGS__)) != yajl_gen_status_ok)              \
-      goto yajl_gen_failure;                                                   \
-  } while (0)
 #define OVS_YAJL_ERROR_BUFFER_SIZE 1024
 #define OVS_ERROR_BUFF_SIZE 512
 #define OVS_UID_STR_SIZE 17 /* 64-bit HEX string len + '\0' */
@@ -383,75 +378,53 @@ static int ovs_db_data_send(ovs_db_t *pdb, const char *data, size_t len) {
  * Documentation (https://lloyd.github.io/yajl/)
  */
 
-/* Add null-terminated string into YAJL generator handle (JSON object).
- * Similar function to yajl_gen_string() but takes null-terminated string
- * instead of string and its length.
+/* Add a YAJL value to a JSON document
  *
- * jgen   - YAJL generator handle allocated by yajl_gen_alloc()
- * string - Null-terminated string
- */
-static yajl_gen_status ovs_yajl_gen_tstring(yajl_gen hander,
-                                            const char *string) {
-  return yajl_gen_string(hander, (const unsigned char *)string, strlen(string));
-}
-
-/* Add YAJL value into YAJL generator handle (JSON object)
- *
- * jgen - YAJL generator handle allocated by yajl_gen_alloc()
+ * w    - JSON writer the value is added to
  * jval - YAJL value usually returned by yajl_tree_get()
  */
-static yajl_gen_status ovs_yajl_gen_val(yajl_gen jgen, yajl_val jval) {
-  size_t array_len = 0;
-  yajl_val *jvalues = NULL;
-  yajl_val jobj_value = NULL;
-  const char *obj_key = NULL;
-  size_t obj_len = 0;
-  yajl_gen_status yajl_gen_ret = yajl_gen_status_ok;
-
+static int ovs_json_add_val(json_writer_t *w, yajl_val jval) {
   if (jval == NULL)
-    return yajl_gen_generation_complete;
+    return EINVAL;
 
   if (YAJL_IS_STRING(jval))
-    OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, YAJL_GET_STRING(jval));
-  else if (YAJL_IS_DOUBLE(jval))
-    OVS_YAJL_CALL(yajl_gen_double, jgen, YAJL_GET_DOUBLE(jval));
-  else if (YAJL_IS_INTEGER(jval))
-    OVS_YAJL_CALL(yajl_gen_double, jgen, YAJL_GET_INTEGER(jval));
-  else if (YAJL_IS_TRUE(jval))
-    OVS_YAJL_CALL(yajl_gen_bool, jgen, 1);
-  else if (YAJL_IS_FALSE(jval))
-    OVS_YAJL_CALL(yajl_gen_bool, jgen, 0);
-  else if (YAJL_IS_NULL(jval))
-    OVS_YAJL_CALL(yajl_gen_null, jgen);
-  else if (YAJL_IS_ARRAY(jval)) {
-    /* create new array and add all elements into the array */
-    array_len = YAJL_GET_ARRAY(jval)->len;
-    jvalues = YAJL_GET_ARRAY(jval)->values;
-    OVS_YAJL_CALL(yajl_gen_array_open, jgen);
-    for (size_t i = 0; i < array_len; i++)
-      OVS_YAJL_CALL(ovs_yajl_gen_val, jgen, jvalues[i]);
-    OVS_YAJL_CALL(yajl_gen_array_close, jgen);
-  } else if (YAJL_IS_OBJECT(jval)) {
-    /* create new object and add all elements into the object */
-    OVS_YAJL_CALL(yajl_gen_map_open, jgen);
-    obj_len = YAJL_GET_OBJECT(jval)->len;
-    for (size_t i = 0; i < obj_len; i++) {
-      obj_key = YAJL_GET_OBJECT(jval)->keys[i];
-      jobj_value = YAJL_GET_OBJECT(jval)->values[i];
-      OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, obj_key);
-      OVS_YAJL_CALL(ovs_yajl_gen_val, jgen, jobj_value);
-    }
-    OVS_YAJL_CALL(yajl_gen_map_close, jgen);
-  } else {
-    OVS_ERROR("%s() unsupported value type %d (skip)", __func__,
-              (int)(jval)->type);
-    goto yajl_gen_failure;
-  }
-  return yajl_gen_status_ok;
+    return json_writer_string(w, YAJL_GET_STRING(jval));
+  if (YAJL_IS_DOUBLE(jval))
+    return json_writer_double(w, YAJL_GET_DOUBLE(jval));
+  if (YAJL_IS_INTEGER(jval))
+    return json_writer_double(w, YAJL_GET_INTEGER(jval));
+  if (YAJL_IS_TRUE(jval))
+    return json_writer_bool(w, true);
+  if (YAJL_IS_FALSE(jval))
+    return json_writer_bool(w, false);
+  if (YAJL_IS_NULL(jval))
+    return json_writer_null(w);
 
-yajl_gen_failure:
-  OVS_ERROR("%s() error to generate value", __func__);
-  return yajl_gen_ret;
+  if (YAJL_IS_ARRAY(jval)) {
+    /* create new array and add all elements into the array */
+    json_writer_array_open(w);
+    for (size_t i = 0; i < YAJL_GET_ARRAY(jval)->len; i++) {
+      int status = ovs_json_add_val(w, YAJL_GET_ARRAY(jval)->values[i]);
+      if (status != 0)
+        return status;
+    }
+    return json_writer_array_close(w);
+  }
+
+  if (YAJL_IS_OBJECT(jval)) {
+    /* create new object and add all elements into the object */
+    json_writer_object_open(w);
+    for (size_t i = 0; i < YAJL_GET_OBJECT(jval)->len; i++) {
+      json_writer_string(w, YAJL_GET_OBJECT(jval)->keys[i]);
+      int status = ovs_json_add_val(w, YAJL_GET_OBJECT(jval)->values[i]);
+      if (status != 0)
+        return status;
+    }
+    return json_writer_object_close(w);
+  }
+
+  OVS_ERROR("%s() unsupported value type %d", __func__, (int)(jval)->type);
+  return EINVAL;
 }
 
 /* OVS DB echo request handler. When OVS DB sends
@@ -461,53 +434,50 @@ yajl_gen_failure:
 static int ovs_db_table_echo_cb(ovs_db_t *pdb, yajl_val jnode) {
   yajl_val jparams;
   yajl_val jid;
-  yajl_gen jgen;
-  size_t resp_len = 0;
-  const char *resp = NULL;
   const char *params_path[] = {"params", NULL};
   const char *id_path[] = {"id", NULL};
-  yajl_gen_status yajl_gen_ret;
-
-  if ((jgen = yajl_gen_alloc(NULL)) == NULL)
-    return -1;
 
   /* check & get request attributes */
   if ((jparams = yajl_tree_get(jnode, params_path, yajl_t_array)) == NULL ||
       ((jid = yajl_tree_get(jnode, id_path, yajl_t_any)) == NULL)) {
     OVS_ERROR("parse echo request failed");
-    goto yajl_gen_failure;
+    return -1;
   }
 
+  json_writer_t *w = json_writer_create();
+  if (w == NULL)
+    return -1;
+
   /* generate JSON echo response */
-  OVS_YAJL_CALL(yajl_gen_map_open, jgen);
+  json_writer_object_open(w);
 
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "result");
-  OVS_YAJL_CALL(ovs_yajl_gen_val, jgen, jparams);
+  json_writer_string(w, "result");
+  ovs_json_add_val(w, jparams);
 
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "error");
-  OVS_YAJL_CALL(yajl_gen_null, jgen);
+  json_writer_string(w, "error");
+  json_writer_null(w);
 
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "id");
-  OVS_YAJL_CALL(ovs_yajl_gen_val, jgen, jid);
+  json_writer_string(w, "id");
+  ovs_json_add_val(w, jid);
 
-  OVS_YAJL_CALL(yajl_gen_map_close, jgen);
-  OVS_YAJL_CALL(yajl_gen_get_buf, jgen, (const unsigned char **)&resp,
-                &resp_len);
+  json_writer_object_close(w);
+
+  /* errors of the functions above are reported here */
+  char const *resp = NULL;
+  if (json_writer_get(w, &resp) != 0) {
+    OVS_ERROR("generate echo reply failed");
+    json_writer_destroy(w);
+    return -1;
+  }
 
   /* send the response */
   OVS_DEBUG("response: %s", resp);
-  if (ovs_db_data_send(pdb, resp, resp_len) < 0) {
+  int status = ovs_db_data_send(pdb, resp, json_writer_size(w));
+  if (status < 0)
     OVS_ERROR("send echo reply failed");
-    goto yajl_gen_failure;
-  }
-  /* clean up and return success */
-  yajl_gen_free(jgen);
-  return 0;
 
-yajl_gen_failure:
-  /* release memory */
-  yajl_gen_free(jgen);
-  return -1;
+  json_writer_destroy(w);
+  return (status < 0) ? -1 : 0;
 }
 
 /* Get OVS DB registered callback by YAJL val. The YAJL
@@ -1197,53 +1167,61 @@ ovs_db_t *ovs_db_init(const char *node, const char *service,
 int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
                         ovs_db_result_cb_t cb) {
   int ret = 0;
-  yajl_gen_status yajl_gen_ret;
   yajl_val jparams;
-  yajl_gen jgen;
   ovs_callback_t *new_cb = NULL;
   uint64_t uid;
   char uid_buff[OVS_UID_STR_SIZE];
-  const char *req = NULL;
-  size_t req_len = 0;
   struct timespec ts;
 
   /* sanity check */
   if (!pdb || !method || !params)
     return -1;
 
-  if ((jgen = yajl_gen_alloc(NULL)) == NULL)
-    return -1;
-
   /* try to parse params */
   if ((jparams = yajl_tree_parse(params, NULL, 0)) == NULL) {
     OVS_ERROR("params is not a JSON string");
-    yajl_gen_free(jgen);
     return -1;
   }
 
-  /* generate method field */
-  OVS_YAJL_CALL(yajl_gen_map_open, jgen);
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
+    yajl_tree_free(jparams);
+    return -1;
+  }
 
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "method");
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, method);
+  json_writer_object_open(w);
+
+  /* generate method field */
+  json_writer_string(w, "method");
+  json_writer_string(w, method);
 
   /* generate params field */
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "params");
-  OVS_YAJL_CALL(ovs_yajl_gen_val, jgen, jparams);
+  json_writer_string(w, "params");
+  ovs_json_add_val(w, jparams);
   yajl_tree_free(jparams);
 
   /* generate id field */
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "id");
   uid = ovs_uid_generate();
   ssnprintf(uid_buff, sizeof(uid_buff), "%" PRIX64, uid);
-  OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, uid_buff);
+  json_writer_string(w, "id");
+  json_writer_string(w, uid_buff);
 
-  OVS_YAJL_CALL(yajl_gen_map_close, jgen);
+  json_writer_object_close(w);
+
+  /* errors of the functions above are reported here */
+  char const *req = NULL;
+  if (json_writer_get(w, &req) != 0) {
+    OVS_ERROR("%s() failed to generate the request", __func__);
+    json_writer_destroy(w);
+    return -1;
+  }
 
   if (cb) {
     /* register result callback */
-    if ((new_cb = calloc(1, sizeof(*new_cb))) == NULL)
-      goto yajl_gen_failure;
+    if ((new_cb = calloc(1, sizeof(*new_cb))) == NULL) {
+      json_writer_destroy(w);
+      return -1;
+    }
 
     /* add new callback to front */
     sem_init(&new_cb->result.sync, 0, 0);
@@ -1254,9 +1232,8 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
   }
 
   /* send the request */
-  OVS_YAJL_CALL(yajl_gen_get_buf, jgen, (const unsigned char **)&req, &req_len);
   OVS_DEBUG("%s", req);
-  if (!ovs_db_data_send(pdb, req, req_len)) {
+  if (!ovs_db_data_send(pdb, req, json_writer_size(w))) {
     if (cb) {
       /* wait for result */
       clock_gettime(CLOCK_REALTIME, &ts);
@@ -1282,27 +1259,22 @@ int ovs_db_send_request(ovs_db_t *pdb, const char *method, const char *params,
     ret = (-1);
   }
 
-yajl_gen_failure:
   if (new_cb) {
     /* destroy callback (also destroys the semaphore) */
     ovs_db_callback_remove(pdb, new_cb);
   }
 
   /* release memory */
-  yajl_gen_free(jgen);
-  return (yajl_gen_ret != yajl_gen_status_ok) ? (-1) : ret;
+  json_writer_destroy(w);
+  return ret;
 }
 
 int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
                              const char **tb_column,
                              ovs_db_table_cb_t update_cb,
                              ovs_db_result_cb_t result_cb, unsigned int flags) {
-  yajl_gen jgen;
-  yajl_gen_status yajl_gen_ret;
   ovs_callback_t *new_cb = NULL;
   char uid_str[OVS_UID_STR_SIZE];
-  char *params;
-  size_t params_len;
   int ovs_db_ret = 0;
 
   /* sanity check */
@@ -1313,8 +1285,8 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
   if ((new_cb = calloc(1, sizeof(*new_cb))) == NULL)
     return -1;
 
-  /* init YAJL generator */
-  if ((jgen = yajl_gen_alloc(NULL)) == NULL) {
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
     sfree(new_cb);
     return -1;
   }
@@ -1327,71 +1299,72 @@ int ovs_db_table_cb_register(ovs_db_t *pdb, const char *tb_name,
 
   /* make update notification request
    * [<db-name>, <json-value>, <monitor-requests>] */
-  OVS_YAJL_CALL(yajl_gen_array_open, jgen);
+  json_writer_array_open(w);
   {
-    OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, OVS_DB_DEFAULT_DB_NAME);
+    json_writer_string(w, OVS_DB_DEFAULT_DB_NAME);
 
     /* uid string <json-value> */
     ssnprintf(uid_str, sizeof(uid_str), "%" PRIX64, uid);
-    OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, uid_str);
+    json_writer_string(w, uid_str);
 
     /* <monitor-requests> */
-    OVS_YAJL_CALL(yajl_gen_map_open, jgen);
+    json_writer_object_open(w);
     {
-      OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, tb_name);
-      OVS_YAJL_CALL(yajl_gen_array_open, jgen);
+      json_writer_string(w, tb_name);
+      json_writer_array_open(w);
       {
         /* <monitor-request> */
-        OVS_YAJL_CALL(yajl_gen_map_open, jgen);
+        json_writer_object_open(w);
         {
           if (tb_column) {
             /* columns within the table to be monitored */
-            OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "columns");
-            OVS_YAJL_CALL(yajl_gen_array_open, jgen);
+            json_writer_string(w, "columns");
+            json_writer_array_open(w);
             for (; *tb_column; tb_column++)
-              OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, *tb_column);
-            OVS_YAJL_CALL(yajl_gen_array_close, jgen);
+              json_writer_string(w, *tb_column);
+            json_writer_array_close(w);
           }
           /* specify select option */
-          OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "select");
+          json_writer_string(w, "select");
           {
-            OVS_YAJL_CALL(yajl_gen_map_open, jgen);
+            json_writer_object_open(w);
             {
-              OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "initial");
-              OVS_YAJL_CALL(yajl_gen_bool, jgen,
-                            flags & OVS_DB_TABLE_CB_FLAG_INITIAL);
-              OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "insert");
-              OVS_YAJL_CALL(yajl_gen_bool, jgen,
-                            flags & OVS_DB_TABLE_CB_FLAG_INSERT);
-              OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "delete");
-              OVS_YAJL_CALL(yajl_gen_bool, jgen,
-                            flags & OVS_DB_TABLE_CB_FLAG_DELETE);
-              OVS_YAJL_CALL(ovs_yajl_gen_tstring, jgen, "modify");
-              OVS_YAJL_CALL(yajl_gen_bool, jgen,
-                            flags & OVS_DB_TABLE_CB_FLAG_MODIFY);
+              json_writer_string(w, "initial");
+              json_writer_bool(w, flags & OVS_DB_TABLE_CB_FLAG_INITIAL);
+              json_writer_string(w, "insert");
+              json_writer_bool(w, flags & OVS_DB_TABLE_CB_FLAG_INSERT);
+              json_writer_string(w, "delete");
+              json_writer_bool(w, flags & OVS_DB_TABLE_CB_FLAG_DELETE);
+              json_writer_string(w, "modify");
+              json_writer_bool(w, flags & OVS_DB_TABLE_CB_FLAG_MODIFY);
             }
-            OVS_YAJL_CALL(yajl_gen_map_close, jgen);
+            json_writer_object_close(w);
           }
         }
-        OVS_YAJL_CALL(yajl_gen_map_close, jgen);
+        json_writer_object_close(w);
       }
-      OVS_YAJL_CALL(yajl_gen_array_close, jgen);
+      json_writer_array_close(w);
     }
-    OVS_YAJL_CALL(yajl_gen_map_close, jgen);
+    json_writer_object_close(w);
   }
-  OVS_YAJL_CALL(yajl_gen_array_close, jgen);
+  json_writer_array_close(w);
+
+  /* errors of the functions above are reported here */
+  char const *params = NULL;
+  if (json_writer_get(w, &params) != 0) {
+    OVS_ERROR("%s() failed to generate the request", __func__);
+    json_writer_destroy(w);
+    return -1;
+  }
 
   /* make a request to subscribe to given table */
-  OVS_YAJL_CALL(yajl_gen_get_buf, jgen, (const unsigned char **)&params,
-                &params_len);
   if (ovs_db_send_request(pdb, "monitor", params, result_cb) < 0) {
     OVS_ERROR("Failed to subscribe to \"%s\" table", tb_name);
     ovs_db_ret = (-1);
   }
 
-yajl_gen_failure:
   /* release memory */
-  yajl_gen_free(jgen);
+  json_writer_destroy(w);
   return ovs_db_ret;
 }
 
