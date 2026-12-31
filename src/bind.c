@@ -1573,6 +1573,13 @@ static int bind_read(void) /* {{{ */
     return -1;
   }
 
+  /* The callback is not called for an empty response. The buffer is then NULL
+   * or holds the previous response. */
+  if (bind_buffer_fill == 0) {
+    ERROR("bind plugin: The server sent an empty response.");
+    return -1;
+  }
+
   int status = bind_xml(bind_buffer);
   if (status != 0)
     return -1;

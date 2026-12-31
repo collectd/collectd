@@ -509,6 +509,13 @@ static int apache_read_host(user_data_t *user_data) /* {{{ */
     return -1;
   }
 
+  /* The callback is not called for an empty response. The buffer is then NULL
+   * or holds the previous response. */
+  if (st->apache_buffer_fill == 0) {
+    ERROR("apache plugin: The server sent an empty response.");
+    return -1;
+  }
+
   /* fallback - server_type to apache if not set at this time */
   if (st->server_type == -1) {
     WARNING("apache plugin: Unable to determine server software "
