@@ -27,21 +27,13 @@
 #include "utils/avltree/avltree.h"
 #include "utils/common/common.h"
 #include "utils/curl_stats/curl_stats.h"
+#include "utils/json/json_parser.h"
 #include "utils_complain.h"
 
 #include <sys/types.h>
 #include <sys/un.h>
 
 #include <curl/curl.h>
-
-#include <yajl/yajl_parse.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
 
 #define CJ_DEFAULT_HOST "localhost"
 #define CJ_ANY "*"
@@ -50,6 +42,12 @@
  * null byte. Longer keys and values are ignored. */
 #ifndef CJ_BUFFER_SIZE
 #define CJ_BUFFER_SIZE 1024
+#endif
+
+/* Longer replies are not parsed. A parsed document needs more than ten times
+ * the memory of its text. */
+#ifndef CJ_MAX_REPLY_SIZE
+#define CJ_MAX_REPLY_SIZE (64 * 1024 * 1024)
 #endif
 
 #define COUCH_MIN(x, y) ((x) < (y) ? (x) : (y))
@@ -110,18 +108,16 @@ struct cj_s /* {{{ */
   CURL *curl;
   char curl_errbuf[CURL_ERROR_SIZE];
 
-  yajl_handle yajl;
+  /* reply of the server */
+  char *reply;
+  size_t reply_len;
+  size_t reply_size;
+
   c_avl_tree_t *tree;
   int depth;
-  cj_state_t state[YAJL_MAX_DEPTH];
+  cj_state_t state[JSON_PARSER_MAX_DEPTH];
 };
 typedef struct cj_s cj_t; /* }}} */
-
-#if HAVE_YAJL_V2
-typedef size_t yajl_len_t;
-#else
-typedef unsigned int yajl_len_t;
-#endif
 
 static int cj_read(user_data_t *ud);
 static void cj_submit_impl(cj_t *db, cj_key_t *key, value_t *value);
@@ -130,35 +126,38 @@ static void cj_submit_impl(cj_t *db, cj_key_t *key, value_t *value);
  * overwrite which function is called. */
 static void (*cj_submit)(cj_t *, cj_key_t *, value_t *) = cj_submit_impl;
 
+/* cj_curl_callback appends data to the reply. */
 static size_t cj_curl_callback(void *buf, /* {{{ */
                                size_t size, size_t nmemb, void *user_data) {
-  cj_t *db;
-  size_t len;
-  yajl_status status;
+  size_t len = size * nmemb;
+  cj_t *db = user_data;
 
-  len = size * nmemb;
-
-  if (len == 0)
-    return len;
-
-  db = user_data;
-  if (db == NULL)
+  if (len == 0 || db == NULL)
     return 0;
 
-  status = yajl_parse(db->yajl, (unsigned char *)buf, len);
-  if (status == yajl_status_ok)
-    return len;
-#if !HAVE_YAJL_V2
-  else if (status == yajl_status_insufficient_data)
-    return len;
-#endif
+  if (len > CJ_MAX_REPLY_SIZE - db->reply_len) {
+    ERROR("curl_json plugin: The reply of %s exceeds %d bytes.",
+          (db->url != NULL) ? db->url : db->sock, CJ_MAX_REPLY_SIZE);
+    return 0; /* abort write callback */
+  }
 
-  unsigned char *msg =
-      yajl_get_error(db->yajl, /* verbose = */ 1,
-                     /* jsonText = */ (unsigned char *)buf, (unsigned int)len);
-  ERROR("curl_json plugin: yajl_parse failed: %s", msg);
-  yajl_free_error(db->yajl, msg);
-  return 0; /* abort write callback */
+  if (len > db->reply_size - db->reply_len) {
+    size_t new_size = 2 * db->reply_size;
+    if (new_size < db->reply_len + len)
+      new_size = db->reply_len + len;
+
+    char *tmp = realloc(db->reply, new_size);
+    if (tmp == NULL) {
+      ERROR("curl_json plugin: realloc failed.");
+      return 0;
+    }
+    db->reply = tmp;
+    db->reply_size = new_size;
+  }
+
+  memcpy(db->reply + db->reply_len, buf, len);
+  db->reply_len += len;
+  return len;
 } /* }}} size_t cj_curl_callback */
 
 static int cj_get_type(cj_key_t *key) {
@@ -228,7 +227,7 @@ static void cj_advance_array(cj_t *db) {
   cj_load_key(db, name);
 }
 
-/* yajl callbacks */
+/* functions called for the elements of a JSON document */
 #define CJ_CB_ABORT 0
 #define CJ_CB_CONTINUE 1
 
@@ -237,7 +236,7 @@ static int cj_cb_null(void *ctx) {
   return CJ_CB_CONTINUE;
 }
 
-static int cj_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
+static int cj_cb_number(void *ctx, const char *number, size_t number_len) {
   cj_t *db = (cj_t *)ctx;
 
   /* Create a null-terminated version of the string. */
@@ -248,7 +247,7 @@ static int cj_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
     if (e != NULL && e->type == KEY) {
       WARNING("curl_json plugin: Value of key \"%s\" has length %zu, which "
               "exceeds buffer limit of %zu bytes.",
-              e->key->path, (size_t)number_len, sizeof(buffer) - 1);
+              e->key->path, number_len, sizeof(buffer) - 1);
     }
     cj_advance_array(ctx);
     return CJ_CB_CONTINUE;
@@ -285,8 +284,7 @@ static int cj_cb_number(void *ctx, const char *number, yajl_len_t number_len) {
 /* Queries the key-tree of the parent context for "in_name" and, if found,
  * updates the "key" field of the current context. Otherwise, "key" is set to
  * NULL. */
-static int cj_cb_map_key(void *ctx, unsigned char const *in_name,
-                         yajl_len_t in_name_len) {
+static int cj_cb_map_key(void *ctx, char const *in_name, size_t in_name_len) {
   cj_t *db = (cj_t *)ctx;
 
   char name[CJ_BUFFER_SIZE];
@@ -297,7 +295,7 @@ static int cj_cb_map_key(void *ctx, unsigned char const *in_name,
     if (parent != NULL && parent->type == TREE) {
       WARNING("curl_json plugin: Map key of length %zu exceeds buffer limit of "
               "%zu bytes.",
-              (size_t)in_name_len, sizeof(name) - 1);
+              in_name_len, sizeof(name) - 1);
     }
     /* Too long to match the configuration: ignore the key and its value. */
     db->state[db->depth].name[0] = 0;
@@ -312,11 +310,6 @@ static int cj_cb_map_key(void *ctx, unsigned char const *in_name,
 
   return CJ_CB_CONTINUE;
 }
-
-static int cj_cb_string(void *ctx, const unsigned char *val, yajl_len_t len) {
-  /* Handle the string as if it was a number. */
-  return cj_cb_number(ctx, (const char *)val, len);
-} /* int cj_cb_string */
 
 static int cj_cb_boolean(void *ctx, int boolVal) {
   if (boolVal)
@@ -336,7 +329,7 @@ static int cj_cb_end(void *ctx) {
 static int cj_cb_start_map(void *ctx) {
   cj_t *db = (cj_t *)ctx;
 
-  if ((db->depth + 1) >= YAJL_MAX_DEPTH) {
+  if ((db->depth + 1) >= JSON_PARSER_MAX_DEPTH) {
     ERROR("curl_json plugin: %s depth exceeds max, aborting.",
           db->url ? db->url : db->sock);
     return CJ_CB_ABORT;
@@ -350,7 +343,7 @@ static int cj_cb_end_map(void *ctx) { return cj_cb_end(ctx); }
 static int cj_cb_start_array(void *ctx) {
   cj_t *db = (cj_t *)ctx;
 
-  if ((db->depth + 1) >= YAJL_MAX_DEPTH) {
+  if ((db->depth + 1) >= JSON_PARSER_MAX_DEPTH) {
     ERROR("curl_json plugin: %s depth exceeds max, aborting.",
           db->url ? db->url : db->sock);
     return CJ_CB_ABORT;
@@ -370,15 +363,68 @@ static int cj_cb_end_array(void *ctx) {
   return cj_cb_end(ctx);
 }
 
-static yajl_callbacks ycallbacks = {
-    cj_cb_null,    /* null */
-    cj_cb_boolean, /* boolean */
-    NULL,          /* integer */
-    NULL,          /* double */
-    cj_cb_number,  cj_cb_string,      cj_cb_start_map, cj_cb_map_key,
-    cj_cb_end_map, cj_cb_start_array, cj_cb_end_array};
+/* cj_walk calls the functions above for "obj" and everything it contains. */
+static int cj_walk(cj_t *db, json_object *obj) {
+  switch (json_object_get_type(obj)) {
+  case json_type_null:
+    return cj_cb_null(db);
 
-/* end yajl callbacks */
+  case json_type_boolean:
+    return cj_cb_boolean(db, json_object_get_boolean(obj));
+
+  case json_type_int:
+  case json_type_double: {
+    /* This is the text of the number in the document. */
+    char const *number = json_object_get_string(obj);
+    if (number == NULL)
+      return CJ_CB_ABORT;
+    return cj_cb_number(db, number, strlen(number));
+  }
+
+  case json_type_string:
+    /* Handle the string as if it was a number. */
+    return cj_cb_number(db, json_object_get_string(obj),
+                        (size_t)json_object_get_string_len(obj));
+
+  case json_type_object: {
+    if (cj_cb_start_map(db) != CJ_CB_CONTINUE)
+      return CJ_CB_ABORT;
+    json_object_object_foreach(obj, key, value) {
+      if (cj_cb_map_key(db, key, strlen(key)) != CJ_CB_CONTINUE ||
+          cj_walk(db, value) != CJ_CB_CONTINUE)
+        return CJ_CB_ABORT;
+    }
+    return cj_cb_end_map(db);
+  }
+
+  case json_type_array:
+    if (cj_cb_start_array(db) != CJ_CB_CONTINUE)
+      return CJ_CB_ABORT;
+    for (size_t i = 0; i < json_object_array_length(obj); i++) {
+      if (cj_walk(db, json_object_array_get_idx(obj, i)) != CJ_CB_CONTINUE)
+        return CJ_CB_ABORT;
+    }
+    return cj_cb_end_array(db);
+  }
+
+  return CJ_CB_ABORT;
+}
+
+/* cj_parse submits the metrics in the reply of the server. */
+static int cj_parse(cj_t *db) {
+  json_object *root = NULL;
+  char errbuf[256];
+  if (json_parser_parse((db->reply != NULL) ? db->reply : "", db->reply_len,
+                        &root, errbuf, sizeof(errbuf)) != 0) {
+    ERROR("curl_json plugin: Parsing the reply of %s failed: %s",
+          (db->url != NULL) ? db->url : db->sock, errbuf);
+    return -1;
+  }
+
+  int status = cj_walk(db, root);
+  json_object_put(root);
+  return (status == CJ_CB_CONTINUE) ? 0 : -1;
+}
 
 static void cj_key_free(cj_key_t *key) /* {{{ */
 {
@@ -941,8 +987,10 @@ static int cj_sock_perform(cj_t *db) /* {{{ */
       close(fd);
       return -1;
     }
-    if (!cj_curl_callback(buffer, red, 1, db))
-      break;
+    if (red > 0 && !cj_curl_callback(buffer, red, 1, db)) {
+      close(fd);
+      return -1;
+    }
   } while (red > 0);
   close(fd);
   return 0;
@@ -994,51 +1042,18 @@ static int cj_curl_perform(cj_t *db) /* {{{ */
 static int cj_perform(cj_t *db) /* {{{ */
 {
   int status;
-  yajl_handle yprev = db->yajl;
-
-  db->yajl = yajl_alloc(&ycallbacks,
-#if HAVE_YAJL_V2
-                        /* alloc funcs = */ NULL,
-#else
-                        /* alloc funcs = */ NULL, NULL,
-#endif
-                        /* context = */ (void *)db);
-  if (db->yajl == NULL) {
-    ERROR("curl_json plugin: yajl_alloc failed.");
-    db->yajl = yprev;
-    return -1;
-  }
 
   if (db->url)
     status = cj_curl_perform(db);
   else
     status = cj_sock_perform(db);
-  if (status < 0) {
-    yajl_free(db->yajl);
-    db->yajl = yprev;
-    return -1;
-  }
+  if (status == 0)
+    status = cj_parse(db);
 
-#if HAVE_YAJL_V2
-  status = yajl_complete_parse(db->yajl);
-#else
-  status = yajl_parse_complete(db->yajl);
-#endif
-  if (status != yajl_status_ok) {
-    unsigned char *errmsg;
-
-    errmsg = yajl_get_error(db->yajl, /* verbose = */ 0,
-                            /* jsonText = */ NULL, /* jsonTextLen = */ 0);
-    ERROR("curl_json plugin: yajl_parse_complete failed: %s", (char *)errmsg);
-    yajl_free_error(db->yajl, errmsg);
-    yajl_free(db->yajl);
-    db->yajl = yprev;
-    return -1;
-  }
-
-  yajl_free(db->yajl);
-  db->yajl = yprev;
-  return 0;
+  sfree(db->reply);
+  db->reply_len = 0;
+  db->reply_size = 0;
+  return (status == 0) ? 0 : -1;
 } /* }}} int cj_perform */
 
 static int cj_read(user_data_t *ud) /* {{{ */

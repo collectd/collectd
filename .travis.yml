@@ -105,6 +105,7 @@ addons:
     - libgps-dev
     - libhiredis-dev
     - libi2c-dev
+    - libjson-c-dev
     - libldap2-dev
     - libltdl-dev
     - liblua50-dev
@@ -139,7 +140,6 @@ addons:
     - libvirt-dev
     - libxen-dev
     - libxml2-dev
-    - libyajl-dev
     - linux-libc-dev
     - perl
     - protobuf-c-compiler
@@ -159,6 +159,7 @@ addons:
     - curl
     - glib
     - hiredis
+    - json-c
     - libdbi
     - libmemcached
     - libmicrohttpd
@@ -185,7 +186,6 @@ addons:
     - rrdtool
     - tokyo-cabinet
     - varnish
-    - yajl
 
 git:
   quiet: true

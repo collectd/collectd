@@ -30,6 +30,7 @@
 #include "plugin.h"
 #include "utils/common/common.h"
 #include "utils/ignorelist/ignorelist.h"
+#include "utils/json/json_writer.h"
 #include "utils_complain.h"
 
 #include <asm/types.h>
@@ -45,15 +46,6 @@
 #include <libmnl/libmnl.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
-
-#include <yajl/yajl_common.h>
-#include <yajl/yajl_gen.h>
-#if HAVE_YAJL_YAJL_VERSION_H
-#include <yajl/yajl_version.h>
-#endif
-#if defined(YAJL_MAJOR) && (YAJL_MAJOR > 1)
-#define HAVE_YAJL_V2 1
-#endif
 
 #define MYPROTO NETLINK_ROUTE
 
@@ -73,11 +65,11 @@
 #define CONNECTIVITY_REPORTING_ENTITY_NAME_FIELD "reportingEntityName"
 #define CONNECTIVITY_REPORTING_ENTITY_NAME_VALUE "collectd connectivity plugin"
 #define CONNECTIVITY_SEQUENCE_FIELD "sequence"
-#define CONNECTIVITY_SEQUENCE_VALUE "0"
+#define CONNECTIVITY_SEQUENCE_VALUE 0
 #define CONNECTIVITY_SOURCE_NAME_FIELD "sourceName"
 #define CONNECTIVITY_START_EPOCH_MICROSEC_FIELD "startEpochMicrosec"
 #define CONNECTIVITY_VERSION_FIELD "version"
-#define CONNECTIVITY_VERSION_VALUE "1.0"
+#define CONNECTIVITY_VERSION_VALUE 1.0
 
 #define CONNECTIVITY_NEW_STATE_FIELD "newState"
 #define CONNECTIVITY_NEW_STATE_FIELD_DOWN_VALUE "outOfService"
@@ -88,7 +80,7 @@
 #define CONNECTIVITY_STATE_CHANGE_FIELDS_FIELD "stateChangeFields"
 #define CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_FIELD                         \
   "stateChangeFieldsVersion"
-#define CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_VALUE "1.0"
+#define CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_VALUE 1.0
 #define CONNECTIVITY_STATE_INTERFACE_FIELD "stateInterface"
 
 /*
@@ -137,247 +129,113 @@ static int config_keys_num = STATIC_ARRAY_SIZE(config_keys);
 
 static int gen_message_payload(int state, int old_state, const char *interface,
                                cdtime_t timestamp, char **buf) {
-  const unsigned char *buf2;
-  yajl_gen g;
+  json_writer_t *w = json_writer_create();
+  if (w == NULL) {
+    ERROR("connectivity plugin: json_writer_create failed");
+    return -1;
+  }
+
   char json_str[DATA_MAX_NAME_LEN];
-
-#if !defined(HAVE_YAJL_V2)
-  yajl_gen_config conf = {0};
-#endif
-
-#if HAVE_YAJL_V2
-  size_t len;
-  g = yajl_gen_alloc(NULL);
-  yajl_gen_config(g, yajl_gen_beautify, 0);
-#else
-  unsigned int len;
-  g = yajl_gen_alloc(&conf, NULL);
-#endif
-
-  yajl_gen_clear(g);
 
   // *** BEGIN common event header ***
 
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_object_open(w);
 
   // domain
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_DOMAIN_FIELD,
-                      strlen(CONNECTIVITY_DOMAIN_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_DOMAIN_VALUE,
-                      strlen(CONNECTIVITY_DOMAIN_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_DOMAIN_FIELD);
+  json_writer_string(w, CONNECTIVITY_DOMAIN_VALUE);
 
   // eventId
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_EVENT_ID_FIELD,
-                      strlen(CONNECTIVITY_EVENT_ID_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
   event_id = event_id + 1;
-  if (snprintf(json_str, sizeof(json_str), "%d", event_id) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, CONNECTIVITY_EVENT_ID_FIELD);
+  json_writer_int64(w, event_id);
 
   // eventName
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_EVENT_NAME_FIELD,
-                      strlen(CONNECTIVITY_EVENT_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "interface %s %s", interface,
-               (state == 0 ? CONNECTIVITY_EVENT_NAME_DOWN_VALUE
-                           : CONNECTIVITY_EVENT_NAME_UP_VALUE)) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_string(g, (u_char *)json_str, strlen(json_str)) !=
-      yajl_gen_status_ok) {
-    goto err;
-  }
+  ssnprintf(json_str, sizeof(json_str), "interface %s %s", interface,
+            (state == 0 ? CONNECTIVITY_EVENT_NAME_DOWN_VALUE
+                        : CONNECTIVITY_EVENT_NAME_UP_VALUE));
+  json_writer_string(w, CONNECTIVITY_EVENT_NAME_FIELD);
+  json_writer_string(w, json_str);
 
   // lastEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_LAST_EPOCH_MICROSEC_FIELD,
-                      strlen(CONNECTIVITY_LAST_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "%" PRIu64,
-               CDTIME_T_TO_US(cdtime())) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, CONNECTIVITY_LAST_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(cdtime()));
 
   // priority
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_PRIORITY_FIELD,
-                      strlen(CONNECTIVITY_PRIORITY_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_PRIORITY_VALUE,
-                      strlen(CONNECTIVITY_PRIORITY_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_PRIORITY_FIELD);
+  json_writer_string(w, CONNECTIVITY_PRIORITY_VALUE);
 
   // reportingEntityName
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_REPORTING_ENTITY_NAME_FIELD,
-                      strlen(CONNECTIVITY_REPORTING_ENTITY_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_REPORTING_ENTITY_NAME_VALUE,
-                      strlen(CONNECTIVITY_REPORTING_ENTITY_NAME_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_REPORTING_ENTITY_NAME_FIELD);
+  json_writer_string(w, CONNECTIVITY_REPORTING_ENTITY_NAME_VALUE);
 
   // sequence
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_SEQUENCE_FIELD,
-                      strlen(CONNECTIVITY_SEQUENCE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, CONNECTIVITY_SEQUENCE_VALUE,
-                      strlen(CONNECTIVITY_SEQUENCE_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_SEQUENCE_FIELD);
+  json_writer_int64(w, CONNECTIVITY_SEQUENCE_VALUE);
 
   // sourceName
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_SOURCE_NAME_FIELD,
-                      strlen(CONNECTIVITY_SOURCE_NAME_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)interface, strlen(interface)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_SOURCE_NAME_FIELD);
+  json_writer_string(w, interface);
 
   // startEpochMicrosec
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_START_EPOCH_MICROSEC_FIELD,
-                      strlen(CONNECTIVITY_START_EPOCH_MICROSEC_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (snprintf(json_str, sizeof(json_str), "%" PRIu64,
-               CDTIME_T_TO_US(timestamp)) < 0) {
-    goto err;
-  }
-
-  if (yajl_gen_number(g, json_str, strlen(json_str)) != yajl_gen_status_ok) {
-    goto err;
-  }
+  json_writer_string(w, CONNECTIVITY_START_EPOCH_MICROSEC_FIELD);
+  json_writer_uint64(w, CDTIME_T_TO_US(timestamp));
 
   // version
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_VERSION_FIELD,
-                      strlen(CONNECTIVITY_VERSION_FIELD)) != yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, CONNECTIVITY_VERSION_VALUE,
-                      strlen(CONNECTIVITY_VERSION_VALUE)) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_VERSION_FIELD);
+  json_writer_double(w, CONNECTIVITY_VERSION_VALUE);
 
   // *** END common event header ***
 
   // *** BEGIN state change fields ***
 
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_STATE_CHANGE_FIELDS_FIELD,
-                      strlen(CONNECTIVITY_STATE_CHANGE_FIELDS_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_map_open(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_STATE_CHANGE_FIELDS_FIELD);
+  json_writer_object_open(w);
 
   // newState
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_NEW_STATE_FIELD,
-                      strlen(CONNECTIVITY_NEW_STATE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  int new_state_len =
-      (state == 0 ? strlen(CONNECTIVITY_NEW_STATE_FIELD_DOWN_VALUE)
-                  : strlen(CONNECTIVITY_NEW_STATE_FIELD_UP_VALUE));
-
-  if (yajl_gen_string(g,
-                      (u_char *)(state == 0
-                                     ? CONNECTIVITY_NEW_STATE_FIELD_DOWN_VALUE
-                                     : CONNECTIVITY_NEW_STATE_FIELD_UP_VALUE),
-                      new_state_len) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_NEW_STATE_FIELD);
+  json_writer_string(w, state == 0 ? CONNECTIVITY_NEW_STATE_FIELD_DOWN_VALUE
+                                   : CONNECTIVITY_NEW_STATE_FIELD_UP_VALUE);
 
   // oldState
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_OLD_STATE_FIELD,
-                      strlen(CONNECTIVITY_OLD_STATE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  int old_state_len =
-      (old_state == 0 ? strlen(CONNECTIVITY_OLD_STATE_FIELD_DOWN_VALUE)
-                      : strlen(CONNECTIVITY_OLD_STATE_FIELD_UP_VALUE));
-
-  if (yajl_gen_string(g,
-                      (u_char *)(old_state == 0
-                                     ? CONNECTIVITY_OLD_STATE_FIELD_DOWN_VALUE
-                                     : CONNECTIVITY_OLD_STATE_FIELD_UP_VALUE),
-                      old_state_len) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_OLD_STATE_FIELD);
+  json_writer_string(w, old_state == 0 ? CONNECTIVITY_OLD_STATE_FIELD_DOWN_VALUE
+                                       : CONNECTIVITY_OLD_STATE_FIELD_UP_VALUE);
 
   // stateChangeFieldsVersion
-  if (yajl_gen_string(g,
-                      (u_char *)CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_FIELD,
-                      strlen(CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_number(g, CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_VALUE,
-                      strlen(CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_VALUE)) !=
-      yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_FIELD);
+  json_writer_double(w, CONNECTIVITY_STATE_CHANGE_FIELDS_VERSION_VALUE);
 
   // stateInterface
-  if (yajl_gen_string(g, (u_char *)CONNECTIVITY_STATE_INTERFACE_FIELD,
-                      strlen(CONNECTIVITY_STATE_INTERFACE_FIELD)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  if (yajl_gen_string(g, (u_char *)interface, strlen(interface)) !=
-      yajl_gen_status_ok)
-    goto err;
-
-  // close state change and header fields
-  if (yajl_gen_map_close(g) != yajl_gen_status_ok ||
-      yajl_gen_map_close(g) != yajl_gen_status_ok)
-    goto err;
+  json_writer_string(w, CONNECTIVITY_STATE_INTERFACE_FIELD);
+  json_writer_string(w, interface);
 
   // *** END state change fields ***
 
-  if (yajl_gen_get_buf(g, &buf2, &len) != yajl_gen_status_ok)
-    goto err;
+  // close state change and header fields
+  json_writer_object_close(w);
+  json_writer_object_close(w);
 
-  *buf = strdup((char *)buf2);
+  /* All errors of the functions above are reported here. */
+  char const *json = NULL;
+  int status = json_writer_get(w, &json);
+  if (status != 0) {
+    ERROR(
+        "connectivity plugin: gen_message_payload failed to generate JSON: %s",
+        STRERROR(status));
+    json_writer_destroy(w);
+    return -1;
+  }
 
+  *buf = strdup(json);
+  json_writer_destroy(w);
   if (*buf == NULL) {
     ERROR("connectivity plugin: strdup failed during gen_message_payload: %s",
           STRERRNO);
-    goto err;
+    return -1;
   }
 
-  yajl_gen_free(g);
-
   return 0;
-
-err:
-  yajl_gen_free(g);
-  ERROR("connectivity plugin: gen_message_payload failed to generate JSON");
-  return -1;
 }
 
 static interface_list_t *add_interface(const char *interface, int status,

@@ -1575,8 +1575,8 @@ Port the embedded webserver should listen on. Defaults to B<9104>.
 
 =head2 Plugin C<ceph>
 
-The ceph plugin collects values from JSON data to be parsed by B<libyajl>
-(L<https://lloyd.github.io/yajl/>) retrieved from ceph daemon admin sockets.
+The ceph plugin collects values from JSON data to be parsed by B<json-c>
+(L<https://github.com/json-c/json-c>) retrieved from ceph daemon admin sockets.
 
 A separate B<Daemon> block must be configured for each ceph daemon to be
 monitored. The following example will read daemon statistics from four
@@ -2213,7 +2213,7 @@ setting accordingly to prevent this from blocking other plugins.
 =head2 Plugin C<curl_json>
 
 The B<curl_json plugin> collects values from JSON data to be parsed by
-B<libyajl> (L<https://lloyd.github.io/yajl/>) retrieved via
+B<json-c> (L<https://github.com/json-c/json-c>) retrieved via
 either B<libcurl> (L<http://curl.haxx.se/>) or read directly from a
 unix socket. The former can be used, for example, to collect values
 from CouchDB documents (which are stored JSON notation), and the
@@ -2265,6 +2265,11 @@ The B<Key> string argument must be in a path format. Each component is
 used to match the key from a JSON map or the index of an JSON
 array. If a path component of a B<Key> is a I<*>E<nbsp>wildcard, the
 values for all map keys or array indices will be collectd.
+
+Metrics are only submitted if the complete reply is a valid JSON document of at
+most 64E<nbsp>MiB. If a map contains the same key more than once, the last value
+is used. Integers that do not fit into 64E<nbsp>bits are limited to the largest
+(or smallest) possible value.
 
 The following options are valid within B<URL> blocks:
 

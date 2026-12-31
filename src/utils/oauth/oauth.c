@@ -24,12 +24,10 @@
 
 #include "plugin.h"
 #include "utils/common/common.h"
+#include "utils/json/json_parser.h"
 #include "utils/oauth/oauth.h"
 
 #include <curl/curl.h>
-
-#include <yajl/yajl_tree.h>
-#include <yajl/yajl_version.h>
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -289,43 +287,49 @@ static int get_assertion(oauth_t *auth, char *buffer,
   return 0;
 } /* }}} int get_assertion */
 
+/* get_string returns the string with the given name, or NULL. */
+static char const *get_string(json_object *root, char const *name) {
+  return json_parser_string(
+      json_parser_find(root, (char const *[]){name, NULL}, json_type_string));
+}
+
 int oauth_parse_json_token(char const *json, /* {{{ */
                            char *out_access_token, size_t access_token_size,
                            cdtime_t *expires_in) {
-  time_t expire_in_seconds = 0;
-  yajl_val root;
-  yajl_val token_val;
-  yajl_val expire_val;
-  char errbuf[1024];
-  const char *token_path[] = {"access_token", NULL};
-  const char *expire_path[] = {"expires_in", NULL};
+  /* The write callback is not called for an empty response body. */
+  if (json == NULL)
+    json = "";
 
-  root = yajl_tree_parse(json, errbuf, sizeof(errbuf));
-  if (root == NULL) {
-    ERROR("utils_oauth: oauth_parse_json_token: parse error %s", errbuf);
+  json_object *root = NULL;
+  char errbuf[256];
+  if (json_parser_parse(json, strlen(json), &root, errbuf, sizeof(errbuf)) !=
+      0) {
+    ERROR("utils_oauth: oauth_parse_json_token: parse error: %s", errbuf);
     return -1;
   }
 
-  token_val = yajl_tree_get(root, token_path, yajl_t_string);
-  if (token_val == NULL) {
+  char const *token = get_string(root, "access_token");
+  if (token == NULL) {
     ERROR("utils_oauth: oauth_parse_json_token: access token field not found");
-    yajl_tree_free(root);
+    json_object_put(root);
     return -1;
   }
-  sstrncpy(out_access_token, YAJL_GET_STRING(token_val), access_token_size);
+  sstrncpy(out_access_token, token, access_token_size);
 
-  expire_val = yajl_tree_get(root, expire_path, yajl_t_number);
-  if (expire_val == NULL) {
-    ERROR("utils_oauth: oauth_parse_json_token: expire field found");
-    yajl_tree_free(root);
+  json_object *expires = NULL;
+  if (!json_object_object_get_ex(root, "expires_in", &expires) ||
+      (!json_object_is_type(expires, json_type_int) &&
+       !json_object_is_type(expires, json_type_double))) {
+    ERROR("utils_oauth: oauth_parse_json_token: expires_in field not found");
+    json_object_put(root);
     return -1;
   }
-  expire_in_seconds = (time_t)YAJL_GET_INTEGER(expire_val);
+  time_t expire_in_seconds = (time_t)json_object_get_int64(expires);
   DEBUG("oauth_parse_json_token: expires_in %lu",
         (unsigned long)expire_in_seconds);
 
   *expires_in = TIME_T_TO_CDTIME_T(expire_in_seconds);
-  yajl_tree_free(root);
+  json_object_put(root);
   return 0;
 } /* }}} int oauth_parse_json_token */
 
@@ -474,46 +478,41 @@ static oauth_t *oauth_create(char const *url, char const *iss,
  * Public
  */
 oauth_google_t oauth_create_google_json(char const *buffer, char const *scope) {
-  char errbuf[1024];
-  yajl_val root = yajl_tree_parse(buffer, errbuf, sizeof(errbuf));
-  if (root == NULL) {
-    ERROR("utils_oauth: oauth_create_google_json: parse error %s", errbuf);
+  json_object *root = NULL;
+  char errbuf[256];
+  if (json_parser_parse(buffer, strlen(buffer), &root, errbuf,
+                        sizeof(errbuf)) != 0) {
+    ERROR("utils_oauth: oauth_create_google_json: parse error: %s", errbuf);
     return (oauth_google_t){NULL};
   }
 
-  yajl_val field_project =
-      yajl_tree_get(root, (char const *[]){"project_id", NULL}, yajl_t_string);
-  if (field_project == NULL) {
+  char const *project_id = get_string(root, "project_id");
+  if (project_id == NULL) {
     ERROR("utils_oauth: oauth_create_google_json: project_id field not found");
-    yajl_tree_free(root);
+    json_object_put(root);
     return (oauth_google_t){NULL};
   }
-  char const *project_id = YAJL_GET_STRING(field_project);
 
-  yajl_val field_iss = yajl_tree_get(
-      root, (char const *[]){"client_email", NULL}, yajl_t_string);
-  if (field_iss == NULL) {
+  char const *iss = get_string(root, "client_email");
+  if (iss == NULL) {
     ERROR(
         "utils_oauth: oauth_create_google_json: client_email field not found");
-    yajl_tree_free(root);
+    json_object_put(root);
     return (oauth_google_t){NULL};
   }
 
-  yajl_val field_token_uri =
-      yajl_tree_get(root, (char const *[]){"token_uri", NULL}, yajl_t_string);
-  char const *token_uri = (field_token_uri != NULL)
-                              ? YAJL_GET_STRING(field_token_uri)
-                              : GOOGLE_TOKEN_URL;
+  char const *token_uri = get_string(root, "token_uri");
+  if (token_uri == NULL)
+    token_uri = GOOGLE_TOKEN_URL;
 
-  yajl_val field_priv_key =
-      yajl_tree_get(root, (char const *[]){"private_key", NULL}, yajl_t_string);
-  if (field_priv_key == NULL) {
+  char const *private_key = get_string(root, "private_key");
+  if (private_key == NULL) {
     ERROR("utils_oauth: oauth_create_google_json: private_key field not found");
-    yajl_tree_free(root);
+    json_object_put(root);
     return (oauth_google_t){NULL};
   }
 
-  BIO *bp = BIO_new_mem_buf(YAJL_GET_STRING(field_priv_key), -1);
+  BIO *bp = BIO_new_mem_buf(private_key, -1);
   EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bp, NULL, NULL, NULL);
   if (pkey == NULL) {
     char errbuf[1024];
@@ -522,16 +521,15 @@ oauth_google_t oauth_create_google_json(char const *buffer, char const *scope) {
         "utils_oauth: oauth_create_google_json: parsing private key failed: %s",
         errbuf);
     BIO_free(bp);
-    yajl_tree_free(root);
+    json_object_put(root);
     return (oauth_google_t){NULL};
   }
 
   BIO_free(bp);
 
-  oauth_t *oauth = oauth_create(token_uri, YAJL_GET_STRING(field_iss), scope,
-                                token_uri, pkey);
+  oauth_t *oauth = oauth_create(token_uri, iss, scope, token_uri, pkey);
   if (oauth == NULL) {
-    yajl_tree_free(root);
+    json_object_put(root);
     return (oauth_google_t){NULL};
   }
 
@@ -540,7 +538,7 @@ oauth_google_t oauth_create_google_json(char const *buffer, char const *scope) {
       .oauth = oauth,
   };
 
-  yajl_tree_free(root);
+  json_object_put(root);
   return ret;
 } /* oauth_google_t oauth_create_google_json */
 
